@@ -392,9 +392,9 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   but not fingerprinted.
 - **Windows artifacts are not yet code-signed.** Authenticode signing through
   SSL.com eSigner is wired into the release workflow (desktop exe, MSI,
-  `setup.exe` and the PowerShell agent scripts), but the configured eSigner
-  credential is currently rejected, so releases ship unsigned and SmartScreen
-  shows an "unknown publisher" warning. Each release run now reports the real
+  `setup.exe` and the PowerShell agent scripts), but eSigner cloud signing is
+  not yet enrolled on our EV certificate (pending with SSL.com), so releases
+  ship unsigned and SmartScreen shows an "unknown publisher" warning. Each release run now reports the real
   signature state of every Windows artifact. The integrity of every artifact is
   still covered by the ML-DSA-65 and Sigstore-signed `SHA256SUMS`.
 - **Packages.** The Python SDK (PyPI) and container images are published. The

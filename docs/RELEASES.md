@@ -134,7 +134,12 @@ Each release run's summary lists the Authenticode status of every Windows
 artifact. If the eSigner step logs `Invalid credentialID parameter`, the
 `ES_CREDENTIAL_ID` secret is not the credential ID shown for the certificate in
 the SSL.com dashboard (Orders -> certificate -> *Signing Credentials*): copy that
-value into the secret and re-run the release.
+value into the secret and re-run the release. If the order has no *Signing
+Credentials* and still offers **activate eSigner cloud signing**, eSigner was
+never enrolled (for example, the certificate was issued onto a YubiKey, which CI
+cannot use): activate it, then store the new credential ID and TOTP secret. If
+activation fails with *"Reissue refused: the reference certificate is revoked"*,
+SSL.com support has to enroll eSigner against the order's valid certificate.
 
 Locally (with WiX installed) you can build the MSI without CI:
 
