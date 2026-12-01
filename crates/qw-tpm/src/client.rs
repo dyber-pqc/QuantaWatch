@@ -371,12 +371,7 @@ impl Tpm {
     }
 
     /// TPM2_Quote: (attest, r, s).
-    pub fn quote(
-        &mut self,
-        ak: u32,
-        nonce: &[u8],
-        pcrs: &[u8],
-    ) -> Result<QuoteParts, TpmError> {
+    pub fn quote(&mut self, ak: u32, nonce: &[u8], pcrs: &[u8]) -> Result<QuoteParts, TpmError> {
         let mut body = Buf::default();
         body.u32(ak)
             .bytes(&Self::empty_pw_auth())
