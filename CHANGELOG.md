@@ -61,6 +61,64 @@ describes the current state of `main`.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `version`.
 
+## [0.1.6] - 2026-12-01
+
+### Added — host agent v2: Windows Server, containers, runtimes, active probing
+
+- **Windows & Windows Server agent** (`deploy/agent/qw-agent.ps1`, Windows
+  PowerShell 5.1 / PowerShell 7). Detects Windows Server editions (Datacenter,
+  Standard, Server Core, domain controllers) and their roles, and reports
+  `osKind: windows-server`. New inventory: CNG ML-KEM / ML-DSA / SLH-DSA
+  availability (queried from `bcrypt.dll`), SChannel protocols / cipher suites
+  / curves, RDP security layer + NLA, WinRM listeners and unencrypted / Basic
+  auth, SMB 1 / signing / encryption ciphers, Kerberos encryption types, NTLM
+  level, LDAP signing and channel binding, AD CS CA keys and hash, DNSSEC
+  signing keys, Hyper-V vTPM / shielding, sshd key exchange, the machine
+  certificate stores, PCR banks from the TCG boot log, all BitLocker volumes,
+  and whether the Secure Boot db carries the *Windows UEFI CA 2023*.
+- **Passive and active modes** (`QW_MODE=passive|active`). Passive reads
+  configuration only and records listening sockets and established crypto
+  peers. Active also handshake-probes each local listener over loopback with a
+  ClientHello that offers `X25519MLKEM768` and an empty key share, so the
+  server's HelloRetryRequest shows whether it negotiates the PQC hybrid. It
+  also runs RDP X.224 negotiation (including whether Standard RDP Security is
+  still accepted) and PostgreSQL SSLRequest.
+- **Containers**: Docker (incl. Windows containers and their isolation mode,
+  and a TCP API exposed without TLS), containerd via `crictl`, Podman and WSL
+  distros. Runtime versions are read from image `ENV`, or probed inside
+  running containers in active mode.
+- **Runtimes**: OpenSSL / LibreSSL builds on the PATH and copies bundled inside
+  applications, .NET and .NET Framework, Java (every JDK `release` file),
+  Node.js and Python (with the OpenSSL they link), and Go. Each is classified
+  by whether it ships PQC.
+- **POSIX agent** (`qw-agent.sh`): proper **macOS** support (Secure Enclave,
+  FileVault, CryptoKit PQC by OS version; macOS was previously misreported as
+  Linux with no disk encryption), plus listeners (`ss` / `lsof` / `netstat` /
+  `/proc/net/tcp`), active `openssl s_client` probing with STARTTLS, sshd key
+  exchange, containers and runtimes.
+- **Scheduled installs**: `install-agent-task.ps1` registers a SYSTEM task with
+  the token held in an ACL-restricted `%ProgramData%\QuantaWatch\agent.json`.
+- **Gateway**: classifies the new report sections (backward compatible with
+  v1 agents). Inventory-only rows no longer drag a host's posture down, and
+  findings now carry the right asset type and remediation per category. The
+  dashboard groups each endpoint's components by section and shows the scan
+  mode and server roles.
+
+### CI / release
+
+- **Windows Server Datacenter validation in CI.** New jobs stand up real roles on
+  GitHub's Windows Server 2022 and 2025 Datacenter runners (IIS with an HTTPS
+  binding, an AD CS root CA, a DNSSEC-signed zone, a Windows container), run the
+  agent in passive and active mode under Windows PowerShell 5.1, PowerShell 7
+  and the `irm | iex` enroll path, and assert on the results. The POSIX agent
+  is run the same way on Ubuntu and macOS runners, and every real report is fed
+  through the gateway classifier.
+- **Agent scripts ship as release assets.** `qw-agent.ps1`,
+  `install-agent-task.ps1` and `qw-agent.sh` are attached to each release and
+  covered by the ML-DSA-65-signed `SHA256SUMS`. The PowerShell scripts are
+  Authenticode-signed when SSL.com eSigner is configured, for hosts that enforce
+  an `AllSigned` execution policy.
+
 ## [0.1.5] - 2026-07-26
 
 ### Fixed
