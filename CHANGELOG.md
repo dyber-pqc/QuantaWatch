@@ -10,6 +10,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0 and has not yet cut a tagged release. This section
 describes the current state of `main`.
 
+### Added — real TPM 2.0 attestation, more fingerprints, wider cloud coverage
+
+- **Hardware-rooted CBOM attestation (`attestation.provider: tpm2`).** A new
+  dependency-free `qw-tpm` crate speaks TPM 2.0 directly (Windows TPM Base
+  Services, Linux `/dev/tpmrm0`, or a `swtpm` simulator). It creates a
+  restricted ECDSA P-256 attestation key in the endorsement hierarchy, stable
+  across reboots, and quotes PCRs 0-7 with the SHA-256 of the ML-DSA-65 quote
+  payload as the nonce. `qw verify-attestation` checks it offline: the AK
+  attributes and qualified name, the `TPMS_ATTEST` magic/type/nonce, the PCR
+  digest, the ECDSA signature, and that the AK is the one named in the
+  ML-DSA-signed measurements (blocks stripping or swapping the hardware quote).
+  Verified against a physical Infineon TPM; CI runs it against `swtpm`. If no
+  TPM is usable the gateway falls back to software attestation with a warning.
+- **Windows agent STARTTLS fingerprinting:** SMTP, IMAP, POP3, FTP, PostgreSQL
+  and **LDAP StartTLS on 389/3268** (domain controllers) are now negotiated and
+  their TLS fingerprinted in active mode, matching the POSIX agent.
+- **AWS load balancers:** the AWS connector now discovers ALB/NLB TLS
+  listeners and classifies their security policy (AWS "PQ" hybrid policies as
+  hybrid, policies still allowing TLS 1.0/1.1 as weak).
+- **Publishing:** the library crates and the `qw` verifier CLI are now
+  publishable to crates.io (`cargo install qw-cli`), and the release workflow
+  publishes them and the TypeScript SDK (with npm provenance) when
+  `CARGO_REGISTRY_TOKEN` / `NPM_TOKEN` are configured.
+
+### Fixed
+
+- `qw verify-attestation` accepts files with a UTF-8 BOM (as written by
+  Windows PowerShell 5.1).
+- **Release signing failures are no longer silent.** The eSigner steps are
+  `continue-on-error`, so a rejected credential (`Invalid credentialID`) shipped
+  unsigned Windows artifacts under a green run. Each release now checks the real
+  Authenticode state of the exe, MSI, `setup.exe` and agent scripts and warns in
+  the run summary.
 ### Cryptographic Posture Management
 
 - **Scanners** — TLS endpoints, X.509 certificates, dependency manifests

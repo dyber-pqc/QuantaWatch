@@ -462,7 +462,9 @@ async fn async_main() -> Result<()> {
             println!("QuantaWatch CBOM Attestation Verifier");
             println!("=====================================");
             let content = std::fs::read_to_string(&path)?;
-            let mut cbom: serde_json::Value = serde_json::from_str(&content)?;
+            // Tolerate a UTF-8 BOM (Windows tools such as PowerShell 5.1 add one).
+            let mut cbom: serde_json::Value =
+                serde_json::from_str(content.trim_start_matches('\u{feff}'))?;
             let att = cbom
                 .as_object_mut()
                 .and_then(|o| o.remove("x-quantawatch-attestation"))
@@ -514,6 +516,43 @@ async fn async_main() -> Result<()> {
                 });
             let chain_ok = !matches!(chain_result, Some(Err(_)));
 
+            // Hardware quote (provider tpm2): a TPM 2.0 quote whose nonce is the
+            // SHA-256 of the exact payload the ML-DSA-65 signature covers.
+            let tpm_result: Option<Result<qw_tpm::QuoteVerdict, String>> =
+                att.get("tpmQuote").filter(|v| !v.is_null()).map(|v| {
+                    serde_json::from_value::<qw_tpm::TpmQuote>(v.clone())
+                        .map_err(|e| format!("malformed tpmQuote: {e}"))
+                        .and_then(|q| qw_tpm::verify_quote(&q, &qw_tpm::sha256(quote.as_bytes())))
+                });
+            // The ML-DSA-signed measurements name the TPM AK. That closes two
+            // holes the nonce alone leaves open: stripping the hardware quote
+            // (downgrade to a software attestation) and attaching a quote from a
+            // *different* TPM over the same, publicly computable, payload.
+            let signed_ak = att["measurements"]
+                .as_array()
+                .and_then(|ms| {
+                    ms.iter()
+                        .find(|m| m["name"].as_str() == Some("tpm-ak-fingerprint"))
+                })
+                .and_then(|m| m["value"].as_str())
+                .map(str::to_string);
+            let tpm_result = match (tpm_result, &signed_ak) {
+                (None, Some(_)) => Some(Err(
+                    "signed measurements name a TPM attestation key but the TPM quote is missing \
+                     (stripped / downgraded)"
+                        .to_string(),
+                )),
+                (Some(Ok(v)), Some(ak)) if &v.ak_fingerprint != ak => Some(Err(format!(
+                    "quote was made by TPM AK {} but the signed measurements name AK {ak}",
+                    v.ak_fingerprint
+                ))),
+                (Some(Ok(_)), None) => Some(Err(
+                    "TPM quote present but its AK is not named in the signed measurements".into(),
+                )),
+                (r, _) => r,
+            };
+            let tpm_ok = !matches!(tpm_result, Some(Err(_)));
+
             println!(
                 "  Type:          {}",
                 att["attestationType"].as_str().unwrap_or("?")
@@ -545,6 +584,9 @@ async fn async_main() -> Result<()> {
                 }
             );
             match &chain_result {
+                None if tpm_result.is_some() => {
+                    println!("  Trust chain:   TPM 2.0 hardware quote (below)")
+                }
                 None => println!("  Trust chain:   none (software self-attested)"),
                 Some(Ok(root)) => println!(
                     "  Trust chain:   VALID — rooted at {}",
@@ -552,8 +594,30 @@ async fn async_main() -> Result<()> {
                 ),
                 Some(Err(e)) => println!("  Trust chain:   INVALID — {e}"),
             }
+            match &tpm_result {
+                None => println!("  TPM quote:     none"),
+                Some(Ok(v)) => {
+                    println!(
+                        "  TPM quote:     VALID — TPM 2.0 quote of PCRs {:?} (SHA-256) bound to this quote",
+                        v.pcr_indices
+                    );
+                    println!("  TPM AK (pin):  {}", v.ak_fingerprint);
+                    println!(
+                        "  TPM boot:      reset count {}, restart count {}",
+                        v.reset_count, v.restart_count
+                    );
+                }
+                Some(Err(e)) => println!("  TPM quote:     INVALID — {e}"),
+            }
             println!();
-            if digest_ok && sig_ok && chain_ok {
+            if digest_ok && sig_ok && chain_ok && tpm_ok {
+                if matches!(tpm_result, Some(Ok(_))) {
+                    println!(
+                        "VERIFIED — the CBOM is authentically attested (ML-DSA-65), unmodified, and \
+                         bound to a genuine TPM 2.0 quote. Pin the TPM AK fingerprint above."
+                    );
+                    return Ok(());
+                }
                 let rooted = matches!(chain_result, Some(Ok(_)));
                 if rooted {
                     println!(

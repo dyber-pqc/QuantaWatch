@@ -5241,6 +5241,7 @@ dependencies = [
  "hex",
  "qw-crypto",
  "qw-scanner",
+ "qw-tpm",
  "serde",
  "serde_json",
  "tokio",
@@ -5260,6 +5261,7 @@ dependencies = [
  "qw-crypto",
  "qw-scanner",
  "qw-store",
+ "qw-tpm",
  "serde_json",
  "tokio",
 ]
@@ -5341,6 +5343,7 @@ dependencies = [
  "qw-policy",
  "qw-scanner",
  "qw-store",
+ "qw-tpm",
  "rcgen",
  "reqwest",
  "russh",
@@ -5484,6 +5487,17 @@ dependencies = [
  "tokio-postgres-rustls",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "qw-tpm"
+version = "0.1.6"
+dependencies = [
+ "hex",
+ "p256",
+ "serde",
+ "sha2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

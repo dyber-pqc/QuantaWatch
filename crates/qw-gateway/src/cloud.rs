@@ -71,13 +71,60 @@ pub fn sigv4_authorization(
     amz_date: &str, // YYYYMMDDT HHMMSSZ
     body: &str,
 ) -> String {
-    let date = &amz_date[..8];
-    let payload_hash = sha256_hex(body.as_bytes());
-
     let canonical_headers = format!(
         "content-type:application/x-amz-json-1.1\nhost:{host}\nx-amz-date:{amz_date}\nx-amz-target:{amz_target}\n"
     );
-    let signed_headers = "content-type;host;x-amz-date;x-amz-target";
+    sigv4_sign(
+        access_key,
+        secret_key,
+        region,
+        service,
+        amz_date,
+        body,
+        &canonical_headers,
+        "content-type;host;x-amz-date;x-amz-target",
+    )
+}
+
+/// SigV4 for the AWS *Query* protocol (form-encoded POST, XML response) used
+/// by ELBv2, EC2, IAM... Shares the signing core with the JSON variant above.
+pub fn sigv4_query_authorization(
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+    service: &str,
+    host: &str,
+    amz_date: &str,
+    body: &str,
+) -> String {
+    let canonical_headers = format!(
+        "content-type:application/x-www-form-urlencoded; charset=utf-8\nhost:{host}\nx-amz-date:{amz_date}\n"
+    );
+    sigv4_sign(
+        access_key,
+        secret_key,
+        region,
+        service,
+        amz_date,
+        body,
+        &canonical_headers,
+        "content-type;host;x-amz-date",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sigv4_sign(
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+    service: &str,
+    amz_date: &str,
+    body: &str,
+    canonical_headers: &str,
+    signed_headers: &str,
+) -> String {
+    let date = &amz_date[..8];
+    let payload_hash = sha256_hex(body.as_bytes());
     let canonical_request =
         format!("POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
 
@@ -748,8 +795,191 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
         }
     }
 
-    tracing::info!(connector = %c.name, discovered = out.len(), "AWS KMS/ACM/PCA connector");
+    // --- ELBv2 (ALB / NLB) TLS listeners: where cloud traffic is decrypted ---
+    out.extend(discover_aws_elbv2(client, &ak, &sk, &region, c).await);
+
+    tracing::info!(connector = %c.name, discovered = out.len(), "AWS KMS/ACM/PCA/ELB connector");
     out
+}
+
+async fn aws_query(
+    client: &reqwest::Client,
+    ak: &str,
+    sk: &str,
+    region: &str,
+    service: &str,
+    body: &str,
+) -> Option<String> {
+    let host = format!("{service}.{region}.amazonaws.com");
+    let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let auth = sigv4_query_authorization(ak, sk, region, service, &host, &amz_date, body);
+    let resp = client
+        .post(format!("https://{host}/"))
+        .header(
+            "Content-Type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )
+        .header("X-Amz-Date", &amz_date)
+        .header("Authorization", auth)
+        .body(body.to_string())
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        tracing::warn!(service, status = %resp.status(), "AWS query API call failed");
+        return None;
+    }
+    resp.text().await.ok()
+}
+
+/// Text of the first `<tag>...</tag>` in `xml`.
+fn xml_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = xml.find(&open)? + open.len();
+    let e = xml[s..].find(&close)? + s;
+    Some(xml[s..e].trim())
+}
+
+/// The top-level `<member>` elements directly inside `<list>` (nested
+/// `<member>` lists such as Certificates / DefaultActions stay inside their
+/// parent).
+fn xml_members<'a>(xml: &'a str, list: &str) -> Vec<&'a str> {
+    let Some(body) = xml_text(xml, list) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let (mut depth, mut start, mut i) = (0usize, 0usize, 0usize);
+    while i < body.len() {
+        if body[i..].starts_with("<member>") {
+            if depth == 0 {
+                start = i + "<member>".len();
+            }
+            depth += 1;
+            i += "<member>".len();
+        } else if body[i..].starts_with("</member>") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                out.push(&body[start..i]);
+            }
+            i += "</member>".len();
+        } else {
+            i += body[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        }
+    }
+    out
+}
+
+/// Classify an ELBv2 TLS security policy by quantum exposure. AWS's "PQ"
+/// policies negotiate a hybrid ML-KEM key exchange; legacy policies that still
+/// allow TLS 1.0 / 1.1 are weak today.
+pub fn elb_policy_pqc(policy: &str) -> (PqcStatus, &'static str) {
+    let p = policy.to_ascii_uppercase();
+    if p.contains("-PQ-") || p.ends_with("-PQ") {
+        (PqcStatus::Hybrid, "TLS1.3")
+    } else if p.contains("TLS13-1-3") {
+        (PqcStatus::ClassicalSecure, "TLS1.3")
+    } else if p.contains("TLS13-1-2") || p.contains("TLS-1-2") || p.contains("FS-1-2") {
+        (PqcStatus::ClassicalSecure, "TLS1.2")
+    } else {
+        // 2016-08 (the long-time default), 2015-*, TLS-1-1, TLS13-1-0/1-1, FS-2018-06 ...
+        (PqcStatus::ClassicalWeak, "TLS1.0")
+    }
+}
+
+/// ALB / NLB listeners terminating TLS, with their security policy.
+async fn discover_aws_elbv2(
+    client: &reqwest::Client,
+    ak: &str,
+    sk: &str,
+    region: &str,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let mut out = Vec::new();
+    let mut marker: Option<String> = None;
+    let mut lbs: Vec<(String, String)> = Vec::new(); // (arn, name)
+    for _ in 0..20 {
+        let mut body = "Action=DescribeLoadBalancers&Version=2015-12-01&PageSize=400".to_string();
+        if let Some(m) = &marker {
+            body.push_str(&format!("&Marker={}", urlencode(m)));
+        }
+        let Some(xml) = aws_query(client, ak, sk, region, "elasticloadbalancing", &body).await
+        else {
+            break;
+        };
+        for lb in xml_members(&xml, "LoadBalancers") {
+            if let (Some(arn), Some(name)) = (
+                xml_text(lb, "LoadBalancerArn"),
+                xml_text(lb, "LoadBalancerName"),
+            ) {
+                lbs.push((arn.to_string(), name.to_string()));
+            }
+        }
+        marker = xml_text(&xml, "NextMarker")
+            .filter(|m| !m.is_empty())
+            .map(str::to_string);
+        if marker.is_none() {
+            break;
+        }
+    }
+    for (lb_arn, lb_name) in lbs.into_iter().take(500) {
+        let body = format!(
+            "Action=DescribeListeners&Version=2015-12-01&LoadBalancerArn={}",
+            urlencode(&lb_arn)
+        );
+        let Some(xml) = aws_query(client, ak, sk, region, "elasticloadbalancing", &body).await
+        else {
+            continue;
+        };
+        out.extend(elb_listener_rows(&xml, &lb_name, c));
+    }
+    out
+}
+
+fn elb_listener_rows(xml: &str, lb_name: &str, c: &ConnectorConfig) -> Vec<AssetRow> {
+    let mut out = Vec::new();
+    for l in xml_members(xml, "Listeners") {
+        let proto = xml_text(l, "Protocol").unwrap_or_default();
+        if !matches!(proto, "HTTPS" | "TLS") {
+            continue;
+        }
+        let Some(arn) = xml_text(l, "ListenerArn") else {
+            continue;
+        };
+        let port = xml_text(l, "Port").unwrap_or("?");
+        let policy = xml_text(l, "SslPolicy").unwrap_or("UNKNOWN");
+        let (pqc, min_tls) = elb_policy_pqc(policy);
+        out.push(AssetRow {
+            id: format!("aws-elb-{lb_name}-{port}"),
+            kind: "load_balancer_listener".into(),
+            address: arn.to_string(),
+            environment: c.environment.clone(),
+            tags: {
+                let mut t = c.tags.clone();
+                t.push(format!("policy:{policy}"));
+                t.push(format!("protocol:{proto}"));
+                t.push(format!("port:{port}"));
+                t.push(format!("lb:{lb_name}"));
+                t
+            },
+            pqc_status: pqc.to_string(),
+            tls_version: Some(min_tls.to_string()),
+            last_scanned: Some(chrono::Utc::now()),
+            source: "aws".into(),
+        });
+    }
+    out
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Azure Key Vault: OAuth client-credentials, then list keys and classify.
@@ -852,5 +1082,87 @@ mod tests {
         let k_signing = hmac(&k_service, b"aws4_request");
         // Expected signing key first bytes from the AWS docs example.
         assert_eq!(hex::encode(&k_signing)[..8], *"c4afb1cc");
+    }
+
+    #[test]
+    fn query_sigv4_signs_form_headers() {
+        let a = sigv4_query_authorization(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "us-east-1",
+            "elasticloadbalancing",
+            "elasticloadbalancing.us-east-1.amazonaws.com",
+            "20150830T123600Z",
+            "Action=DescribeLoadBalancers&Version=2015-12-01",
+        );
+        assert!(a.starts_with(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/elasticloadbalancing/aws4_request"
+        ));
+        assert!(a.contains("SignedHeaders=content-type;host;x-amz-date,"));
+        // Deterministic, and sensitive to the body.
+        let b = sigv4_query_authorization(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "us-east-1",
+            "elasticloadbalancing",
+            "elasticloadbalancing.us-east-1.amazonaws.com",
+            "20150830T123600Z",
+            "Action=DescribeListeners&Version=2015-12-01",
+        );
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn elb_policies_are_classified() {
+        assert_eq!(
+            elb_policy_pqc("ELBSecurityPolicy-TLS13-1-2-PQ-2025-09").0,
+            PqcStatus::Hybrid
+        );
+        assert_eq!(
+            elb_policy_pqc("ELBSecurityPolicy-TLS13-1-2-2021-06").0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            elb_policy_pqc("ELBSecurityPolicy-TLS-1-2-Ext-2018-06").0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            elb_policy_pqc("ELBSecurityPolicy-2016-08").0,
+            PqcStatus::ClassicalWeak
+        );
+        assert_eq!(
+            elb_policy_pqc("ELBSecurityPolicy-TLS13-1-0-2021-06").0,
+            PqcStatus::ClassicalWeak
+        );
+    }
+
+    #[test]
+    fn elb_listener_xml_is_parsed() {
+        let xml = r#"<DescribeListenersResponse><DescribeListenersResult><Listeners>
+          <member><Port>443</Port><Protocol>HTTPS</Protocol>
+            <Certificates><member><CertificateArn>arn:cert</CertificateArn></member></Certificates>
+            <SslPolicy>ELBSecurityPolicy-TLS13-1-2-PQ-2025-09</SslPolicy>
+            <ListenerArn>arn:aws:elasticloadbalancing:us-east-1:1:listener/app/web/1/a</ListenerArn>
+            <DefaultActions><member><Type>forward</Type></member></DefaultActions></member>
+          <member><Port>80</Port><Protocol>HTTP</Protocol>
+            <ListenerArn>arn:aws:elasticloadbalancing:us-east-1:1:listener/app/web/1/b</ListenerArn></member>
+          <member><Port>8443</Port><Protocol>TLS</Protocol>
+            <SslPolicy>ELBSecurityPolicy-2016-08</SslPolicy>
+            <ListenerArn>arn:aws:elasticloadbalancing:us-east-1:1:listener/net/nlb/2/c</ListenerArn></member>
+        </Listeners></DescribeListenersResult></DescribeListenersResponse>"#;
+        assert_eq!(xml_members(xml, "Listeners").len(), 3);
+        let cfg = ConnectorConfig {
+            name: "aws".into(),
+            connector_type: "aws".into(),
+            environment: "prod".into(),
+            endpoints: vec![],
+            tags: vec![],
+        };
+        let rows = elb_listener_rows(xml, "web", &cfg);
+        assert_eq!(rows.len(), 2, "HTTP listener is skipped");
+        assert_eq!(rows[0].pqc_status, "hybrid");
+        assert!(rows[0].tags.contains(&"port:443".to_string()));
+        assert_eq!(rows[1].pqc_status, "classical_weak");
+        assert_eq!(rows[1].tls_version.as_deref(), Some("TLS1.0"));
     }
 }

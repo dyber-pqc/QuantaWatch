@@ -640,8 +640,82 @@ function Get-SslFacts($stream) {
   return $f
 }
 
-function Invoke-ListenerProbe($l) {
-  $addr = "$($l.address)"
+# Ports that upgrade to TLS in-band (STARTTLS-style) and their dialect.
+$StartTlsPorts = @{ 21 = 'ftp'; 25 = 'smtp'; 587 = 'smtp'; 110 = 'pop3'; 143 = 'imap'; 389 = 'ldap'; 3268 = 'ldap'; 5432 = 'postgres' }
+
+function Read-Line($stream, [int]$timeoutMs = 3000) {
+  # One CRLF-terminated line of a text protocol.
+  $sb = New-Object Text.StringBuilder; $one = New-Object byte[] 1
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+    $n = $stream.Read($one, 0, 1)
+    if ($n -le 0) { break }
+    if ($one[0] -eq 10) { break }
+    if ($one[0] -ne 13) { [void]$sb.Append([char]$one[0]) }
+  }
+  return $sb.ToString()
+}
+function Send-Line($stream, [string]$line) {
+  $b = [Text.Encoding]::ASCII.GetBytes("$line`r`n"); $stream.Write($b, 0, $b.Length); $stream.Flush()
+}
+
+function Open-StartTls([string]$addr, [int]$port, [string]$proto) {
+  # Connect and run the protocol's plaintext upgrade; returns the connection
+  # positioned for a TLS ClientHello, or throws with the server's refusal.
+  $c = Open-Probe $addr $port 1500; $s = $c.stream
+  switch ($proto) {
+    'smtp' {
+      $l = Read-Line $s; while ($l -match '^220-') { $l = Read-Line $s }
+      if ($l -notmatch '^220') { throw "SMTP greeting: $l" }
+      Send-Line $s 'EHLO qw-agent.local'
+      $tls = $false
+      do { $l = Read-Line $s; if ($l -match '^250[- ]STARTTLS') { $tls = $true } } while ($l -match '^250-')
+      if (-not $tls) { throw 'SMTP server does not offer STARTTLS' }
+      Send-Line $s 'STARTTLS'; $l = Read-Line $s
+      if ($l -notmatch '^220') { throw "SMTP STARTTLS refused: $l" }
+    }
+    'imap' {
+      $l = Read-Line $s; if ($l -notmatch '^\* OK') { throw "IMAP greeting: $l" }
+      Send-Line $s 'a1 STARTTLS'
+      do { $l = Read-Line $s } while ($l -like '`* *')
+      if ($l -notmatch '^a1 OK') { throw "IMAP STARTTLS refused: $l" }
+    }
+    'pop3' {
+      $l = Read-Line $s; if ($l -notmatch '^\+OK') { throw "POP3 greeting: $l" }
+      Send-Line $s 'STLS'; $l = Read-Line $s
+      if ($l -notmatch '^\+OK') { throw "POP3 STLS refused: $l" }
+    }
+    'ftp' {
+      $l = Read-Line $s; while ($l -match '^220-') { $l = Read-Line $s }
+      if ($l -notmatch '^220') { throw "FTP greeting: $l" }
+      Send-Line $s 'AUTH TLS'; $l = Read-Line $s
+      if ($l -notmatch '^234') { throw "FTP AUTH TLS refused: $l" }
+    }
+    'ldap' {
+      # LDAPv3 ExtendedRequest for StartTLS (OID 1.3.6.1.4.1.1466.20037, RFC 4511).
+      $oid = [Text.Encoding]::ASCII.GetBytes('1.3.6.1.4.1.1466.20037')
+      $req = [byte[]](@(0x30, ($oid.Length + 7), 0x02, 0x01, 0x01, 0x77, ($oid.Length + 2), 0x80, $oid.Length) + $oid)
+      $s.Write($req, 0, $req.Length); $s.Flush()
+      $hdr = Read-Exact $s 2
+      $len = [int]$hdr[1]
+      if ($len -band 0x80) { $nb = $len -band 0x7F; $lb = Read-Exact $s $nb; $len = 0; foreach ($b in $lb) { $len = ($len -shl 8) -bor $b } }
+      $body = Read-Exact $s $len
+      # ExtendedResponse [APPLICATION 24] = 0x78; its first element is resultCode ENUMERATED (0x0A 0x01 code).
+      $i = [Array]::IndexOf($body, [byte]0x78)
+      $code = -1
+      for ($j = $i; $j -ge 0 -and $j -lt $body.Length - 2; $j++) { if ($body[$j] -eq 0x0A -and $body[$j + 1] -eq 0x01) { $code = $body[$j + 2]; break } }
+      if ($code -ne 0) { throw "LDAP StartTLS refused (resultCode $code)" }
+    }
+    'postgres' {
+      $sslReq = [byte[]](0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F); $s.Write($sslReq, 0, 8)
+      $a = Read-Exact $s 1
+      if ($a[0] -ne 0x53) { throw 'PostgreSQL refused SSL' }
+    }
+  }
+  return $c
+}
+
+function Invoke-ListenerProbe($l) {  $addr = "$($l.address)"
   if ($addr -eq '0.0.0.0' -or $addr -eq '*') { $addr = '127.0.0.1' }
   if ($addr -eq '::') { $addr = $(if (@($l.addresses) -contains '0.0.0.0') { '127.0.0.1' } else { '::1' }) }
   $port = [int]$l.port
@@ -667,17 +741,23 @@ function Invoke-ListenerProbe($l) {
       $probe.ok = $true
       return $probe
     }
-    if ($port -eq 5432 -or $l.process -match '^postgres') {
-      $probe.kind = 'tls'
-      $c = Open-Probe $addr $port 1500
-      $sslReq = [byte[]](0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F); $c.stream.Write($sslReq, 0, 8)
-      $a = Read-Exact $c.stream 1
-      if ($a[0] -ne 0x53) { $c.client.Close(); $probe.error = 'PostgreSQL refused SSL'; return $probe }
+    $st = $null
+    if ($StartTlsPorts.ContainsKey($port)) { $st = $StartTlsPorts[$port] }
+    elseif ($l.process -match '^postgres') { $st = 'postgres' }
+    if ($st) {
+      # Upgrade-in-band protocols: negotiate the plaintext STARTTLS step, then
+      # fingerprint the TLS exactly as for a direct-TLS port.
+      $probe.kind = 'tls'; $probe.startTls = $st
+      $c = Open-StartTls $addr $port $st
       $h = Invoke-HelloProbe $c.stream ''; $c.client.Close()
-      $c = Open-Probe $addr $port 1500; $c.stream.Write($sslReq, 0, 8); [void](Read-Exact $c.stream 1)
-      $s = Get-SslFacts $c.stream; $c.client.Close()
-      foreach ($k in $s.Keys) { $probe[$k] = $s[$k] }
-      if ($h.ok) { $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; if ($h.suite) { $probe.cipher = $h.suite } }
+      if (-not $h.ok) { $probe.error = $h.error; return $probe }
+      $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; $probe.cipher = $h.suite
+      try {
+        $c = Open-StartTls $addr $port $st
+        $s = Get-SslFacts $c.stream; $c.client.Close()
+        foreach ($k in @('certSubject', 'certSignatureAlgorithm', 'certKeyAlgorithm', 'certKeyBits', 'certNotAfter')) { if ($s[$k]) { $probe[$k] = $s[$k] } }
+        if (-not $probe.cipher) { $probe.cipher = $s.cipher }
+      } catch { }
       $probe.ok = $true
       return $probe
     }
@@ -709,9 +789,9 @@ function Invoke-ListenerProbe($l) {
   return $probe
 }
 
-# Ports whose protocol is known not to start with TLS (RPC, SMB, Kerberos,
-# plain LDAP, DNS, WinRM-HTTP) - nothing to fingerprint by a direct handshake.
-$skipPorts = @(53, 88, 111, 135, 139, 389, 445, 464, 593, 3268, 5040, 5357, 5985, 47001)
+# Ports whose protocol neither starts with TLS nor upgrades to it (RPC, SMB,
+# Kerberos, DNS, WinRM-HTTP) - nothing to fingerprint.
+$skipPorts = @(53, 88, 111, 135, 139, 445, 464, 593, 5040, 5357, 5985, 47001)
 $rpcProcs = @('lsass', 'wininit', 'services', 'spoolsv', 'svchost', 'dfsrs', 'ismserv', 'dns')
 
 # ---------------------------------------------------------- containers ------

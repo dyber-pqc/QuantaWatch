@@ -3,11 +3,13 @@ name = "qw-cbom"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Cryptographic Bill of Materials (CBOM) generation and posture scoring"
 
 [dependencies]
-qw-scanner = { path = "../qw-scanner" }
-qw-crypto = { path = "../qw-crypto" }
+qw-tpm = { path = "../qw-tpm", version = "0.1" }
+qw-scanner = { path = "../qw-scanner", version = "0.1" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -22,11 +22,16 @@ resilience:
 #   synthetic-tpm - demonstrates a hardware-style AK -> platform-CA certificate
 #                   chain (PQC model of a TPM 2.0 / AWS Nitro quote), verifiable
 #                   by `qw verify-attestation`
-#   tpm2 | nitro | sev-snp | tdx - reserved for real hardware backends
+#   tpm2          - REAL hardware root of trust: the machine's TPM 2.0 signs a
+#                   quote of PCRs 0-7 bound to the ML-DSA-65 CBOM quote (Windows
+#                   via TBS, Linux via /dev/tpmrm0). Verify offline with
+#                   `qw verify-attestation`; pin the reported TPM AK fingerprint.
+#                   Falls back to software (with a warning) if no TPM is usable.
+#   nitro | sev-snp | tdx - reserved for other hardware backends
 #                   (fall back to software until wired)
 attestation:
   provider: software
-
+  # tpm_device: ""          # tpm2 only: "" / auto, "tbs", "/dev/tpmrm0", "swtpm:HOST:PORT"
 # Crypto-agility governance: the target state you're migrating TO, and by when.
 # Evaluated at GET /api/governance (verdict PASS / AT-RISK / FAIL + an agility
 # score); GET /api/governance?gate=1 returns HTTP 422 on FAIL so CI blocks a

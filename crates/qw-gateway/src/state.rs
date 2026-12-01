@@ -70,8 +70,11 @@ impl AppState {
         });
 
         // Select the CBOM attestation root of trust from config.
-        let attestor =
-            crate::attest::build_attestor(&config.attestation.provider, gateway_identity.clone());
+        let attestor = crate::attest::build_attestor(
+            &config.attestation.provider,
+            gateway_identity.clone(),
+            &config.attestation.tpm_device,
+        );
 
         // Initialize policy engine from config
         let policy_yaml = build_policy_yaml(&config);

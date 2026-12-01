@@ -3,10 +3,11 @@ name = "qw-audit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "PQC-signed audit logger for QuantaWatch"
 
 [dependencies]
-qw-crypto = { path = "../qw-crypto" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

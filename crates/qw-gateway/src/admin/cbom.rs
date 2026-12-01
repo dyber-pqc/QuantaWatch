@@ -68,6 +68,8 @@ fn attest(state: &AppState, bom: &CryptoBom) -> Attestation {
         .join(";");
     let quote_payload = format!("{bom_digest}|{nonce}|{measure_str}");
     let signature = hex::encode(attestor.sign(quote_payload.as_bytes()));
+    // Hardware providers bind a TPM quote to this exact payload.
+    let tpm_quote = attestor.hardware_quote(&qw_tpm::sha256(quote_payload.as_bytes()));
 
     Attestation {
         attestation_type: attestor.kind().into(),
@@ -81,6 +83,7 @@ fn attest(state: &AppState, bom: &CryptoBom) -> Attestation {
         signed_at: chrono::Utc::now(),
         note: attestor.note(),
         cert_chain: attestor.cert_chain(),
+        tpm_quote,
     }
 }
 

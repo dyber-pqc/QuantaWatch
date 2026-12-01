@@ -3,6 +3,9 @@ name = "qw-gateway"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+# Shipped as signed binaries / container images, not as a library.
+publish = false
 description = "QuantaWatch gateway proxy server"
 
 [lib]
@@ -20,16 +23,17 @@ default = []
 ml = ["qw-monitor/ml"]
 
 [dependencies]
-qw-crypto = { path = "../qw-crypto" }
-qw-policy = { path = "../qw-policy" }
-qw-monitor = { path = "../qw-monitor" }
-qw-audit = { path = "../qw-audit" }
-qw-scanner = { path = "../qw-scanner" }
-qw-cbom = { path = "../qw-cbom" }
-qw-integrations = { path = "../qw-integrations" }
-qw-store = { path = "../qw-store" }
-qw-graph = { path = "../qw-graph" }
-qw-pki = { path = "../qw-pki" }
+qw-tpm = { path = "../qw-tpm", version = "0.1" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
+qw-policy = { path = "../qw-policy", version = "0.1" }
+qw-monitor = { path = "../qw-monitor", version = "0.1" }
+qw-audit = { path = "../qw-audit", version = "0.1" }
+qw-scanner = { path = "../qw-scanner", version = "0.1" }
+qw-cbom = { path = "../qw-cbom", version = "0.1" }
+qw-integrations = { path = "../qw-integrations", version = "0.1" }
+qw-store = { path = "../qw-store", version = "0.1" }
+qw-graph = { path = "../qw-graph", version = "0.1" }
+qw-pki = { path = "../qw-pki", version = "0.1" }
 
 axum.workspace = true
 tower.workspace = true

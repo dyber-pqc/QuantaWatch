@@ -3,6 +3,7 @@ name = "qw-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "QuantaWatch CLI tools"
 
 [[bin]]
@@ -10,11 +11,12 @@ name = "qw"
 path = "src/main.rs"
 
 [dependencies]
-qw-crypto = { path = "../qw-crypto" }
-qw-audit = { path = "../qw-audit" }
-qw-scanner = { path = "../qw-scanner" }
-qw-cbom = { path = "../qw-cbom" }
-qw-store = { path = "../qw-store" }
+qw-tpm = { path = "../qw-tpm", version = "0.1" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
+qw-audit = { path = "../qw-audit", version = "0.1" }
+qw-scanner = { path = "../qw-scanner", version = "0.1" }
+qw-cbom = { path = "../qw-cbom", version = "0.1" }
+qw-store = { path = "../qw-store", version = "0.1" }
 clap.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

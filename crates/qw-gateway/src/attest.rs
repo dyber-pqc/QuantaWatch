@@ -13,11 +13,14 @@
 //!   checks the chain, so a forged quote requires forging the root — not just
 //!   popping the gateway.
 //!
-//! The hardware provider here builds that chain with an in-process platform CA
-//! (a faithful *model* of the flow, honestly labelled `synthetic-tpm-*`). The
-//! remaining integration is to have the AK live in and be certified by real
-//! silicon (TPM 2.0 quote, AWS Nitro attestation doc, SEV-SNP/TDX report) —
-//! that is one more `Attestor` impl behind this same trait.
+//! * [`Tpm2Attestor`] — a **real** TPM 2.0: the ML-DSA-65 quote is bound, as
+//!   the TPM nonce, to a `TPM2_Quote` of PCRs 0-7 signed by a restricted,
+//!   TPM-resident attestation key (see `qw_tpm`). Remaining step: certify that
+//!   AK against the TPM's endorsement-key certificate.
+//!
+//! The synthetic provider builds an AK chain with an in-process platform CA
+//! (a faithful *model* of the flow, honestly labelled `synthetic-tpm-*`).
+//! AWS Nitro / SEV-SNP / TDX reports would be further `Attestor` impls.
 
 use std::sync::Arc;
 
@@ -44,6 +47,98 @@ pub trait Attestor: Send + Sync {
     fn cert_chain(&self) -> Vec<AttestationCert>;
     /// Human-readable provenance note.
     fn note(&self) -> String;
+    /// A hardware quote bound to `nonce` (= SHA-256 of the signed quote
+    /// payload). Only the `tpm2` provider produces one.
+    fn hardware_quote(&self, _nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
+        None
+    }
+}
+
+/// Real TPM 2.0 provider. The CBOM quote is still signed post-quantum with the
+/// gateway's ML-DSA-65 identity; in addition, the machine's TPM signs a
+/// `TPM2_Quote` over PCRs 0-7 with `qualifyingData = SHA-256(quote payload)`,
+/// using a restricted ECDSA P-256 attestation key derived in the endorsement
+/// hierarchy (stable across reboots). A verifier checks both signatures, the
+/// binding between them, and the PCR digest - offline.
+pub struct Tpm2Attestor {
+    identity: Arc<GatewayIdentity>,
+    device: String,
+    /// Serialise TPM access: one quote at a time.
+    lock: std::sync::Mutex<()>,
+    ak_fingerprint: String,
+    manufacturer: Option<String>,
+    hierarchy: String,
+}
+
+impl Tpm2Attestor {
+    /// Open the TPM and prove it can produce a verifiable quote before
+    /// committing to it as the root of trust.
+    pub fn probe(device: &str, identity: Arc<GatewayIdentity>) -> Result<Self, String> {
+        let nonce = qw_tpm::sha256(b"quantawatch tpm2 provider self-test");
+        let q = qw_tpm::produce_quote(device, &nonce).map_err(|e| e.to_string())?;
+        let v = qw_tpm::verify_quote(&q, &nonce)?;
+        Ok(Self {
+            identity,
+            device: device.to_string(),
+            lock: std::sync::Mutex::new(()),
+            ak_fingerprint: v.ak_fingerprint,
+            manufacturer: q.manufacturer,
+            hierarchy: q.hierarchy,
+        })
+    }
+}
+
+impl Attestor for Tpm2Attestor {
+    fn kind(&self) -> &str {
+        "tpm2-ml-dsa-65"
+    }
+    fn algorithm(&self) -> &str {
+        "ML-DSA-65 + TPM2 quote (ECDSA P-256)"
+    }
+    fn signer_public_key(&self) -> Vec<u8> {
+        self.identity.public_key_bytes()
+    }
+    fn signer_fingerprint(&self) -> String {
+        self.identity.fingerprint.clone()
+    }
+    fn sign(&self, quote: &[u8]) -> Vec<u8> {
+        self.identity.sign(quote).unwrap_or_default()
+    }
+    fn platform_measurements(&self) -> Vec<Measurement> {
+        let mut m = vec![Measurement {
+            name: "tpm-ak-fingerprint".into(),
+            value: self.ak_fingerprint.clone(),
+        }];
+        if let Some(v) = &self.manufacturer {
+            m.push(Measurement {
+                name: "tpm-manufacturer".into(),
+                value: v.clone(),
+            });
+        }
+        m
+    }
+    fn cert_chain(&self) -> Vec<AttestationCert> {
+        Vec::new()
+    }
+    fn note(&self) -> String {
+        format!(
+            "Hardware-rooted: the ML-DSA-65 quote is bound (as the TPM nonce) to a genuine TPM 2.0 \
+             quote of PCRs 0-7 signed by a restricted, TPM-resident ECDSA P-256 attestation key \
+             ({} hierarchy). The AK is not yet certified against the TPM endorsement-key \
+             certificate, so pin its fingerprint on first use.",
+            self.hierarchy
+        )
+    }
+    fn hardware_quote(&self, nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        match qw_tpm::produce_quote(&self.device, nonce) {
+            Ok(q) => Some(q),
+            Err(e) => {
+                tracing::error!(error = %e, "TPM quote failed; attestation will carry no hardware quote");
+                None
+            }
+        }
+    }
 }
 
 /// Software provider: the gateway identity self-signs the quote.
@@ -164,10 +259,31 @@ impl Attestor for HardwareAttestor {
 
 /// Select an attestor from the configured provider name. Unknown or
 /// not-yet-wired hardware backends fall back to software with a warning.
-pub fn build_attestor(provider: &str, identity: Arc<GatewayIdentity>) -> Arc<dyn Attestor> {
+pub fn build_attestor(
+    provider: &str,
+    identity: Arc<GatewayIdentity>,
+    tpm_device: &str,
+) -> Arc<dyn Attestor> {
     match provider {
         "synthetic-tpm" => Arc::new(HardwareAttestor::synthetic()),
-        "tpm2" | "nitro" | "sev-snp" | "tdx" => {
+        "tpm2" => match Tpm2Attestor::probe(tpm_device, identity.clone()) {
+            Ok(a) => {
+                tracing::info!(
+                    device = %a.device,
+                    ak = %&a.ak_fingerprint[..16],
+                    "TPM 2.0 attestation enabled"
+                );
+                Arc::new(a)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "TPM 2.0 attestation unavailable; falling back to software attestation"
+                );
+                Arc::new(SoftwareAttestor::new(identity))
+            }
+        },
+        "nitro" | "sev-snp" | "tdx" => {
             tracing::warn!(
                 provider,
                 "hardware attestation backend not available in this build; falling back to \
@@ -211,11 +327,16 @@ mod tests {
     fn build_attestor_falls_back_to_software_for_unwired_hardware() {
         let id = Arc::new(GatewayIdentity::generate().unwrap());
         assert_eq!(
-            build_attestor("tpm2", id.clone()).kind(),
+            build_attestor("nitro", id.clone(), "").kind(),
+            "software-ml-dsa-65"
+        );
+        // No TPM at this (bogus) device: falls back rather than failing startup.
+        assert_eq!(
+            build_attestor("tpm2", id.clone(), "swtpm:127.0.0.1:1").kind(),
             "software-ml-dsa-65"
         );
         assert_eq!(
-            build_attestor("synthetic-tpm", id).kind(),
+            build_attestor("synthetic-tpm", id, "").kind(),
             "synthetic-tpm-ml-dsa-65"
         );
     }

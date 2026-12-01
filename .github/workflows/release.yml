@@ -174,6 +174,29 @@ jobs:
           malware_block: false
           environment_name: PROD
 
+      # The signing steps are continue-on-error, so a broken eSigner setup used
+      # to ship unsigned files under a green run. Check the real Authenticode
+      # state of every Windows artifact and surface it in the run summary.
+      - name: Verify Authenticode signatures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $files = @(
+            'target/release/quantawatch-desktop.exe', 'target/wix/quantawatch-desktop.msi',
+            'target/inno/quantawatch-desktop-setup.exe', 'deploy/agent/qw-agent.ps1',
+            'deploy/agent/install-agent-task.ps1'
+          ) | Where-Object { Test-Path $_ }
+          $unsigned = @()
+          "### Authenticode signatures" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature -FilePath $f
+            "- ``$f``: **$($s.Status)** $($s.SignerCertificate.Subject)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+            if ($s.Status -ne 'Valid') { $unsigned += $f }
+          }
+          if ($unsigned.Count -gt 0 -and $env:ES_USERNAME) {
+            Write-Host "::warning::eSigner is configured but $($unsigned.Count) file(s) are NOT validly signed: $($unsigned -join ', '). Check the eSigner step logs (e.g. 'Invalid credentialID' means the ES_CREDENTIAL_ID secret is wrong)."
+          }
+
       - name: Warn if eSigner signing is not configured
         if: ${{ runner.os == 'Windows' && env.ES_USERNAME == '' }}
         run: echo "::warning::ES_USERNAME not set - shipping an UNSIGNED desktop exe + MSI + setup.exe. Configure SSL.com eSigner secrets. See docs/RELEASES.md."
@@ -374,6 +397,81 @@ jobs:
             dist/*
             docs/release-signing-key.pub
           generate_release_notes: true
+
+  # Publish the library crates and the `qw` verifier CLI to crates.io, so anyone
+  # can `cargo install qw-cli` and check QuantaWatch evidence without trusting
+  # our binaries. qw-gateway / qw-desktop are `publish = false` (shipped as
+  # signed binaries and images). Gated on CARGO_REGISTRY_TOKEN; versions that
+  # already exist are skipped, so a re-run of the same tag stays green.
+  publish-crates:
+    name: Publish crates to crates.io
+    runs-on: ubuntu-latest
+    needs: build-binaries
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Warn if crates.io publishing is not configured
+        if: ${{ env.CARGO_REGISTRY_TOKEN == '' }}
+        run: echo "::warning::CARGO_REGISTRY_TOKEN not set - skipping crates.io publish. See docs/RELEASES.md."
+
+      - name: Publish workspace crates (dependency order)
+        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          excl=""; todo=0
+          for c in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.publish != []) | .name'); do
+            if curl -fsS -A "quantawatch-release-workflow" "https://crates.io/api/v1/crates/$c/$ver" >/dev/null 2>&1; then
+              echo "$c $ver already on crates.io - skipping"; excl="$excl --exclude $c"
+            else
+              todo=$((todo + 1))
+            fi
+          done
+          if [ "$todo" -eq 0 ]; then echo "All crates already published at $ver."; exit 0; fi
+          # shellcheck disable=SC2086
+          cargo publish --workspace --locked $excl
+
+  # Publish the TypeScript SDK to npm (with provenance). Gated on NPM_TOKEN.
+  publish-npm:
+    name: Publish TypeScript SDK to npm
+    runs-on: ubuntu-latest
+    needs: build-binaries
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Warn if npm publishing is not configured
+        if: ${{ env.NPM_TOKEN == '' }}
+        run: echo "::warning::NPM_TOKEN not set - skipping npm publish. See docs/RELEASES.md."
+
+      - name: Build, test and publish
+        if: ${{ env.NPM_TOKEN != '' }}
+        working-directory: sdk/typescript
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          ver="$(node -p "require('./package.json').version")"
+          if npm view "$name@$ver" version >/dev/null 2>&1; then
+            echo "$name@$ver already on npm - skipping"; exit 0
+          fi
+          npm ci
+          npm run build
+          npm test
+          npm publish --access public --provenance
 
   publish-pypi:
     name: Publish to PyPI

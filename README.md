@@ -343,12 +343,15 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Attestation is software-rooted.** The default provider signs the CBOM quote
-  with the gateway's own ML-DSA-65 key (`software-ml-dsa-65`). A
-  `synthetic-tpm` provider demonstrates the full hardware-style AK &rarr;
-  platform-CA certificate-chain flow, but a **real** TPM 2.0 / AWS Nitro / SEV-SNP
-  quote is not yet wired in. The dashboard and CLI report the actual provider
-  type honestly &mdash; there is no hardware root of trust today.
+- **Attestation: real TPM 2.0, not yet EK-certified.** With
+  `attestation.provider: tpm2` the CBOM quote is ML-DSA-65 signed **and**
+  bound to a genuine TPM 2.0 quote of PCRs 0-7 (Windows TBS or Linux
+  `/dev/tpmrm0`), verified offline by `qw verify-attestation`. The attestation
+  key is a restricted, TPM-resident key in the endorsement hierarchy, but it is
+  not yet certified against the TPM vendor's endorsement-key certificate, so
+  verifiers pin its fingerprint on first use. AWS Nitro / SEV-SNP / TDX
+  reports are not wired in. The default provider is still software
+  (`software-ml-dsa-65`), and every provider reports its actual type.
 - **Detection is pattern + heuristic based by default.** It catches known
   phrasings, obfuscation, and paraphrased overrides. An **optional trained
   classifier** slots in behind the `ml` build feature
@@ -360,19 +363,31 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   (`identity.seed_env`) — sessions, lockouts, and the audit chain are all
   replica-aware, and active/active has been verified with multiple replicas
   behind one store.
-- **Cloud connectors** cover common resource types and read credentials from the
-  environment; they are not exhaustive.
+- **Cloud connectors** cover AWS (KMS, ACM, Private CA, ALB/NLB TLS listener
+  policies), Azure Key Vault, GCP Cloud KMS and Kubernetes TLS secrets, with
+  credentials from the environment. They are not exhaustive (e.g. CloudFront,
+  Azure Application Gateway and GCP load-balancer SSL policies are not covered
+  yet).
 - **Host-agent coverage varies by platform.** The Windows agent is the most
-  complete. Some facts are inferred rather than measured and are labelled as
-  such in the report: SChannel protocol defaults by OS build, TPM algorithm
-  lists, and macOS PQC support by OS version (the macOS agent has no TPM-style
-  firmware log to read). Active probing covers TLS, RDP, PostgreSQL / SMTP /
-  IMAP / LDAP STARTTLS and SSH banners; other protocols are listed but not
-  fingerprinted.
-- **Installers are not yet code-signed.** The Windows MSI / `setup.exe` are
-  unsigned, so SmartScreen shows an "unknown publisher" warning until an
-  Authenticode certificate is wired in. The Python SDK (PyPI) and container
-  images are published; the Rust crates and npm SDK are not yet.
+  complete and is exercised in CI on real Windows Server 2022 and 2025
+  Datacenter runners (IIS, AD CS, DNSSEC); the POSIX agent runs in CI on
+  Ubuntu and macOS. Some facts are inferred rather than measured and are
+  labelled as such in the report: SChannel protocol defaults by OS build, TPM
+  algorithm lists, and macOS PQC support by OS version. Active probing covers
+  direct TLS, RDP, SSH banners and STARTTLS for SMTP / IMAP / POP3 / FTP /
+  LDAP / PostgreSQL; protocols such as SQL Server's TDS-wrapped TLS are listed
+  but not fingerprinted.
+- **Windows artifacts are not yet code-signed.** Authenticode signing through
+  SSL.com eSigner is wired into the release workflow (desktop exe, MSI,
+  `setup.exe` and the PowerShell agent scripts), but the configured eSigner
+  credential is currently rejected, so releases ship unsigned and SmartScreen
+  shows an "unknown publisher" warning. Each release run now reports the real
+  signature state of every Windows artifact. The integrity of every artifact is
+  still covered by the ML-DSA-65 and Sigstore-signed `SHA256SUMS`.
+- **Packages.** The Python SDK (PyPI) and container images are published. The
+  Rust crates (incl. the `qw` verifier, `cargo install qw-cli`) and the npm SDK
+  are publish-ready and wired into the release workflow, pending registry
+  credentials.
 
 ## Development
 

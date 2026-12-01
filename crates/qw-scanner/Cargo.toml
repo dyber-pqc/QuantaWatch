@@ -3,10 +3,11 @@ name = "qw-scanner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Cryptographic asset scanner for QuantaWatch"
 
 [dependencies]
-qw-crypto = { path = "../qw-crypto" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

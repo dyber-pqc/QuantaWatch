@@ -265,6 +265,43 @@ jobs:
           ls -la agent-reports
           QW_AGENT_REPORTS="$PWD/agent-reports" cargo test -p qw-gateway classifies_real_agent_reports -- --nocapture
 
+  # TPM 2.0 attestation against a software TPM (swtpm): create the endorsement
+  # AK, quote PCRs 0-7, read PCRs, verify offline - the same wire protocol a
+  # physical TPM speaks via /dev/tpmrm0 or Windows TBS.
+  tpm-attestation:
+    name: TPM 2.0 attestation (swtpm)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Start swtpm
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq swtpm >/dev/null
+          mkdir -p "$RUNNER_TEMP/tpm"
+          swtpm socket --tpm2 --tpmstate dir="$RUNNER_TEMP/tpm" \
+            --server type=tcp,port=2321 --ctrl type=tcp,port=2322 \
+            --flags not-need-init,startup-clear --daemon
+          sleep 1
+
+      - name: Quote and verify against swtpm
+        env:
+          QW_TEST_TPM: swtpm:127.0.0.1:2321
+        run: cargo test -p qw-tpm -- --nocapture
+
   dashboard-build:
     name: Dashboard Build
     runs-on: ubuntu-latest

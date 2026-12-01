@@ -288,18 +288,23 @@ fn default_circuit_cooldown() -> u64 {
 
 /// CBOM attestation root of trust. `software` (default) self-signs with the
 /// gateway identity; `synthetic-tpm` demonstrates a hardware-style AK→CA
-/// certificate chain; `tpm2`/`nitro`/`sev-snp`/`tdx` are reserved for real
-/// hardware backends (fall back to software until wired).
+/// certificate chain; `tpm2` binds a real TPM 2.0 quote to the ML-DSA-65 quote;
+/// `nitro`/`sev-snp`/`tdx` are reserved (fall back to software until wired).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttestationConfig {
     #[serde(default = "default_attestation_provider")]
     pub provider: String,
+    /// TPM transport for `provider: tpm2`: "" / "auto" (Windows TBS, Linux
+    /// /dev/tpmrm0), "tbs", a device path, or "swtpm:HOST:PORT".
+    #[serde(default)]
+    pub tpm_device: String,
 }
 
 impl Default for AttestationConfig {
     fn default() -> Self {
         Self {
             provider: default_attestation_provider(),
+            tpm_device: String::new(),
         }
     }
 }

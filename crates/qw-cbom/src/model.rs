@@ -50,6 +50,12 @@ pub struct Attestation {
     /// establish that the quote came from a genuine, certified platform.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cert_chain: Vec<AttestationCert>,
+    /// A genuine TPM 2.0 quote (provider `tpm2`): PCRs 0-7 signed by a
+    /// TPM-resident attestation key, with `qualifyingData = SHA-256(quote
+    /// payload)` so it is bound to this exact ML-DSA-65 signed quote. Verified
+    /// offline by `qw_tpm::verify_quote` / `qw verify-attestation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_quote: Option<qw_tpm::TpmQuote>,
 }
 
 /// One link in an attestation key's certificate chain. Each link binds a

@@ -3,6 +3,7 @@ name = "qw-monitor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Prompt security monitor for QuantaWatch"
 
 [features]

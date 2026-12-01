@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:1603ee5a-dd50-03ca-fb24-1b6138f4e1b9",
+  "serialNumber": "urn:uuid:d6854433-1b71-90aa-0a52-0b1586e3e6fe",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -138,6 +138,26 @@
       "x-quantawatch-pqc-status": "pqc_ready"
     },
     {
+      "bomRef": "comp-27a6bb85b4ad317c",
+      "type": "library",
+      "name": "p256",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "algorithmProperties": {
+          "primitive": "unknown",
+          "parameterSetIdentifier": ""
+        }
+      },
+      "evidence": {
+        "scannerId": "dependency",
+        "scanTimestamp": "1970-01-01T00:00:00Z",
+        "source": "crates/qw-tpm/Cargo.toml",
+        "confidence": 0.9
+      },
+      "x-quantawatch-posture-score": 60.0,
+      "x-quantawatch-pqc-status": "classical_secure"
+    },
+    {
       "bomRef": "comp-f5a76106c526c854",
       "type": "library",
       "name": "rustls",
@@ -200,10 +220,10 @@
   ],
   "services": [],
   "x-quantawatch-posture": {
-    "overallScore": 92.2,
-    "totalAssets": 9,
+    "overallScore": 92.0,
+    "totalAssets": 10,
     "byStatus": {
-      "classical_secure": 7,
+      "classical_secure": 8,
       "pqc_ready": 2
     },
     "byCategory": [
@@ -219,8 +239,8 @@
       },
       {
         "category": "Dependencies",
-        "score": 68.88888888888889,
-        "assetCount": 9
+        "score": 68.0,
+        "assetCount": 10
       },
       {
         "category": "Keys & Code",

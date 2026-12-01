@@ -130,6 +130,11 @@ The pipeline signs the desktop exe (before packaging) and both installers via
 eSigner (`environment_name: PROD`, SHA-256, timestamped). No key material touches
 the runner. The MSI's `UpgradeCode` is fixed, so new versions upgrade in place.
 Only `ES_USERNAME` gates the steps; all four are required for signing to succeed.
+Each release run's summary lists the Authenticode status of every Windows
+artifact. If the eSigner step logs `Invalid credentialID parameter`, the
+`ES_CREDENTIAL_ID` secret is not the credential ID shown for the certificate in
+the SSL.com dashboard (Orders -> certificate -> *Signing Credentials*): copy that
+value into the secret and re-run the release.
 
 Locally (with WiX installed) you can build the MSI without CI:
 
@@ -137,4 +142,47 @@ Locally (with WiX installed) you can build the MSI without CI:
 cargo install cargo-wix
 cargo build --release -p qw-desktop
 cargo wix --package qw-desktop --no-build
+```
+
+## Verifying a hardware-rooted (TPM 2.0) CBOM attestation
+
+With `attestation.provider: tpm2` the gateway binds every CBOM quote to the
+machine's TPM: the ML-DSA-65 signature covers the quote payload, and the TPM
+signs a `TPM2_Quote` of PCRs 0-7 whose nonce is the SHA-256 of that payload.
+Verify both, offline, with the published CLI:
+
+```bash
+curl -s https://<gateway>:9091/api/cbom > cbom.json
+qw verify-attestation cbom.json
+```
+
+The verifier checks the ML-DSA-65 signature, that the CBOM is unmodified, that
+the TPM quote is a genuine `TPMS_ATTEST` from a restricted, TPM-resident ECDSA
+P-256 attestation key (AK) that is a primary key of the stated hierarchy, that
+its nonce matches this exact quote, that the PCR values match the quoted
+digest, and that the AK is the one named in the ML-DSA-signed measurements
+(so the hardware quote cannot be stripped or swapped for another TPM's). The
+AK lives in the endorsement hierarchy, so it is stable across reboots: record
+the printed **TPM AK fingerprint** once and compare it on every later
+verification. (Certifying the AK against the TPM vendor's endorsement-key
+certificate is the remaining step.)
+
+## Maintainer: crates.io and npm publishing
+
+The release workflow publishes the library crates plus the `qw` verifier CLI to
+crates.io (`cargo install qw-cli`), and the TypeScript SDK to npm, when these
+repository secrets exist; without them the jobs skip with a warning. Versions
+that are already published are skipped, so re-running a tag is safe.
+
+| Secret | How to get it |
+|--------|---------------|
+| `CARGO_REGISTRY_TOKEN` | crates.io → Account Settings → API Tokens, scopes `publish-new` + `publish-update`. After the first release you can switch to crates.io Trusted Publishing for this workflow and delete the token. |
+| `NPM_TOKEN` | npmjs.com: create the `quantawatch` organization (the SDK is `@quantawatch/sdk`), then an automation / granular token with publish rights to it. Releases publish with npm provenance. |
+
+`qw-gateway` and `qw-desktop` are `publish = false`: they ship as signed
+binaries, installers and container images, not as libraries. Check that every
+other crate still packages with:
+
+```bash
+cargo publish --workspace --dry-run
 ```
