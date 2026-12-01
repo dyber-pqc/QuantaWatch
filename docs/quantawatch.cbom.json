@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:d6854433-1b71-90aa-0a52-0b1586e3e6fe",
+  "serialNumber": "urn:uuid:b63f4f09-1b83-57d3-6858-02b89886090f",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -9,7 +9,7 @@
       {
         "vendor": "Dyber, Inc.",
         "name": "QuantaWatch",
-        "version": "0.1.6",
+        "version": "0.1.7",
         "fingerprint": "cli"
       }
     ]

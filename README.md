@@ -54,8 +54,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   flags crypto libraries by PQC status.
 - **Certificate & code scanners** &mdash; X.509 algorithm/key-size/expiry
   checks, and regex-based detection of hardcoded keys and weak primitives.
-- **Cloud connectors** &mdash; AWS KMS/ACM (SigV4), Azure Key Vault, GCP Cloud
-  KMS discovery from configured credentials.
+- **Cloud connectors** &mdash; AWS KMS, ACM, ACM Private CA and ALB/NLB TLS
+  listener policies (SigV4), Azure Key Vault, GCP Cloud KMS and Kubernetes TLS
+  secrets, discovered from configured credentials.
 - **Host agent** ([`deploy/agent`](deploy/agent/)) &mdash; a read-only script
   for **Windows 10/11, Windows Server 2016&ndash;2025 (incl. Datacenter and
   Server Core), Linux and macOS** that reports the crypto only visible from
@@ -67,7 +68,8 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   and language runtimes &mdash; including OpenSSL copies bundled inside
   applications. **Passive** mode reads configuration only; **active** mode also
   handshake-probes the host's own services over loopback (detecting
-  `X25519MLKEM768`) and looks inside running containers.
+  `X25519MLKEM768`) &mdash; direct TLS, RDP, SSH, and STARTTLS for SMTP / IMAP /
+  POP3 / FTP / LDAP / PostgreSQL &mdash; and looks inside running containers.
 
 ### Prioritize
 - **Posture engine** &mdash; a 0&ndash;100 score weighted across TLS, certs,
@@ -88,7 +90,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 
 ### Govern
 - **Signed CBOM + attestation** &mdash; export a CycloneDX CBOM with an ML-DSA-65
-  attestation quote binding the inventory to a signing key.
+  attestation quote binding the inventory to a signing key, optionally bound to
+  a real **TPM 2.0 quote** of the host's boot measurements
+  (`attestation.provider: tpm2`).
 - **Signed evidence packs** and a **board report** for auditors.
 - **SLOs as code** &mdash; `GET /api/slos?gate=1` returns HTTP 422 when a
   policy objective is breached, so a CI job fails on posture regressions.
@@ -192,9 +196,10 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-scanner`](crates/qw-scanner/) | TLS / dependency / certificate / code scanners, OID resolution |
 | [`qw-cbom`](crates/qw-cbom/) | CycloneDX CBOM, posture scoring, compliance, migration planner |
 | [`qw-integrations`](crates/qw-integrations/) | GitHub / GitLab / Jira / Linear connectors |
-| [`qw-store`](crates/qw-store/) | SQLite persistence, tenant-scoped |
+| [`qw-store`](crates/qw-store/) | Tenant-scoped persistence: embedded SQLite, or shared PostgreSQL / FortressQL for multiple replicas |
 | [`qw-graph`](crates/qw-graph/) | Quantum attack-path engine: crypto security graph + HNDL kill-chains |
 | [`qw-pki`](crates/qw-pki/) | Local hybrid CA: Ed25519 X.509 leaf + ML-DSA-65 binding |
+| [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm) and offline quote verifier |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
 | [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`, `verify-evidence`, `verify-attestation` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
@@ -242,8 +247,9 @@ The verifiers don't trust the gateway &mdash; they recompute and check signature
 # Audit chain: signatures + hash-chain + Merkle roots
 cargo run -p qw-cli -- verify ./audit/audit.jsonl --public-key ./keys/gateway_public.key
 
-# CBOM attestation: re-hash the CBOM and check the ML-DSA-65 quote (and, for a
-# hardware-rooted provider, the attestation-key certificate chain)
+# CBOM attestation: re-hash the CBOM and check the ML-DSA-65 quote; with the
+# tpm2 provider, also the TPM 2.0 quote (AK, nonce, PCR digest, ECDSA signature)
+# and that its AK matches the one named in the signed measurements
 cargo run -p qw-cli -- verify-attestation ./cbom.json
 
 # Signed evidence pack
@@ -313,10 +319,11 @@ helm install quantawatch ./deploy/helm/quantawatch \
 cd deploy/terraform && terraform init && terraform apply
 ```
 
-The gateway persists its signing identity, SQLite store, and audit log to a
-volume, and is currently single-replica (see [Honest status](#honest-status)).
-For multiple replicas, share the identity seed via `identity.seed_env` (a
-Kubernetes Secret / KMS value) so every replica signs as the same gateway. Full
+The gateway persists its signing identity, store, and audit log to a volume.
+The default embedded SQLite store is single-replica; for multiple replicas,
+point every replica at a shared PostgreSQL / FortressQL store and share the
+identity seed via `identity.seed_env` (a Kubernetes Secret / KMS value) so every
+replica signs as the same gateway (see [Honest status](#honest-status)). Full
 deployment guide: [`deploy/README.md`](deploy/README.md).
 
 ## Performance

@@ -31,12 +31,13 @@ publish.
       install-from-registry instructions for unpublished packages, corrected all
       repo URLs, and rewrote README/CHANGELOG to match the current product with an
       explicit "Honest status" section.
-- [x] **Attestation is labelled honestly** in code and UI (`software-ml-dsa-65`;
-      no hardware root of trust claimed). Keep it that way until a real TPM/Nitro
-      quote lands.
+- [x] **Attestation is labelled honestly** in code and UI. Every provider
+      reports its actual type: `software-ml-dsa-65` by default, or
+      `tpm2-ml-dsa-65` when a real TPM 2.0 quote is attached (AK pinned by
+      fingerprint, not yet EK-certified). Nitro / SEV-SNP / TDX are not claimed.
 - [ ] **Re-read the README "Honest status" section** and confirm every limitation
-      still holds (single-replica, heuristic detection, software attestation,
-      unpublished).
+      still holds (TPM AK not EK-certified, no bundled ML model, cloud coverage
+      gaps, unsigned Windows artifacts, crates / npm pending registry tokens).
 
 ## 3. Auditability artifacts
 
