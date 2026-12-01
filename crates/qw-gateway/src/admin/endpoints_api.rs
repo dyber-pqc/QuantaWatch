@@ -25,6 +25,7 @@ use qw_scanner::{
 };
 use qw_store::{EndpointComponent, EndpointRow};
 
+use super::endpoint_host::{classify_host, comp, HostSections};
 use crate::auth::{tenant_of, AuthContext};
 use crate::state::AppState;
 
@@ -75,6 +76,10 @@ pub struct EndpointReport {
     ssh_host_keys: Vec<SshHostKey>,
     #[serde(default)]
     certificates: Vec<CertInfo>,
+    /// v2 sections: OS crypto, TLS config, services, listeners, containers,
+    /// runtimes (see `endpoint_host`). Absent in v1 reports.
+    #[serde(flatten)]
+    host: HostSections,
 }
 
 #[derive(Deserialize, Default)]
@@ -88,6 +93,9 @@ struct Tpm {
     manufacturer: Option<String>,
     #[serde(default)]
     algorithms: Vec<String>,
+    /// "tpm" (default) | "secure-enclave" (Apple) | "pluton"
+    #[serde(default)]
+    kind: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +106,11 @@ struct SecureBoot {
     #[serde(default)]
     #[allow(dead_code)] // accepted wire field, not read yet
     setup_mode: Option<bool>,
+    /// Windows: whether the UEFI db already trusts "Windows UEFI CA 2023". The
+    /// Microsoft 2011 Secure Boot CAs expired June–Oct 2026; a db without the
+    /// 2023 CA cannot accept newly-signed boot managers.
+    #[serde(default)]
+    ca2023: Option<bool>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -142,29 +155,18 @@ struct CertInfo {
     #[serde(default)]
     signature_algorithm: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)] // accepted wire field, not read yet
     not_after: Option<String>,
+    /// RSA | ECC | ML-DSA ...
+    #[serde(default)]
+    key_algorithm: Option<String>,
+    #[serde(default)]
+    key_bits: Option<u32>,
+    /// Where it was found, e.g. "LocalMachine\\My".
+    #[serde(default)]
+    store: Option<String>,
 }
 
 // ---- Classification ----
-
-fn comp(
-    category: &str,
-    name: &str,
-    detail: String,
-    algorithm: Option<String>,
-    pqc: &str,
-    sev: &str,
-) -> EndpointComponent {
-    EndpointComponent {
-        category: category.to_string(),
-        name: name.to_string(),
-        detail,
-        algorithm,
-        pqc_status: pqc.to_string(),
-        severity: sev.to_string(),
-    }
-}
 
 fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
     let mut out = Vec::new();
@@ -191,6 +193,16 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
                 format!("Boot chain signed with {alg}. Classical signatures are forgeable by a quantum computer, and boot-signing keys can only be rotated by a firmware update — a slow, hardware-pinned migration."),
                 Some(alg), "classical_secure", "high",
             ));
+            if sb.ca2023 == Some(false) {
+                out.push(comp(
+                    "secure_boot",
+                    "Secure Boot CA 2023 rollover",
+                    "The UEFI db does not yet trust 'Windows UEFI CA 2023'. Microsoft's 2011 Secure Boot CAs expired in June–Oct 2026, so this machine cannot accept boot managers and DBX revocations signed under the new CA. Apply the Secure Boot certificate update (KB5025885 / AvailableUpdates) before the next boot-manager servicing.".into(),
+                    Some("Microsoft PCA 2011 (RSA-2048)".into()),
+                    "classical_weak",
+                    "high",
+                ));
+            }
         }
     }
 
@@ -204,6 +216,17 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
                 None,
                 "unknown",
                 "medium",
+            ));
+        } else if t.kind.as_deref() == Some("secure-enclave") {
+            let algs = if t.algorithms.is_empty() {
+                "ECC P-256".to_string()
+            } else {
+                t.algorithms.join(", ")
+            };
+            out.push(comp(
+                "tpm", "Secure Enclave",
+                format!("Apple Secure Enclave root of trust offers {algs}. Keys generated in the enclave are classical elliptic-curve keys — quantum-vulnerable and not re-keyable to PQC without new silicon."),
+                Some(algs), "classical_secure", "medium",
             ));
         } else {
             let algs = if t.algorithms.is_empty() {
@@ -295,30 +318,60 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
     for c in &r.certificates {
         let sig = c.signature_algorithm.clone().unwrap_or_default();
         let sl = sig.to_lowercase();
-        let (pqc, sev) = if sl.contains("ml-dsa") || sl.contains("dilithium") {
-            ("pqc_ready", "info")
-        } else if sl.contains("sha1") {
-            ("classical_weak", "medium")
-        } else if sl.is_empty() {
-            ("unknown", "low")
-        } else {
-            ("classical_secure", "info")
-        };
+        let key_alg = c.key_algorithm.clone().unwrap_or_default();
+        let bits = c.key_bits.unwrap_or(0);
+        let short_rsa = key_alg.to_lowercase().contains("rsa") && bits > 0 && bits < 2048;
+        let expired = c
+            .not_after
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t < chrono::Utc::now())
+            .unwrap_or(false);
+        let (pqc, sev) =
+            if sl.contains("ml-dsa") || sl.contains("mldsa") || sl.contains("dilithium") {
+                ("pqc_ready", "info")
+            } else if sl.contains("sha1") || sl.contains("md5") || short_rsa {
+                ("classical_weak", "medium")
+            } else if sl.is_empty() {
+                ("unknown", "low")
+            } else {
+                ("classical_secure", "info")
+            };
         let subj = c.subject.clone().unwrap_or_else(|| "(certificate)".into());
+        let mut detail = format!(
+            "Signature: {}",
+            if sig.is_empty() {
+                "unknown".into()
+            } else {
+                sig.clone()
+            }
+        );
+        if !key_alg.is_empty() {
+            detail.push_str(&format!(
+                "; key {key_alg}{}",
+                if bits > 0 {
+                    format!("-{bits}")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if let Some(s) = &c.store {
+            detail.push_str(&format!("; store {s}"));
+        }
+        if let Some(na) = &c.not_after {
+            detail.push_str(&format!(
+                "; {} {na}",
+                if expired { "EXPIRED" } else { "expires" }
+            ));
+        }
         out.push(comp(
             "certificate",
             &subj,
-            format!(
-                "Signature: {}",
-                if sig.is_empty() {
-                    "unknown".into()
-                } else {
-                    sig.clone()
-                }
-            ),
+            detail,
             Some(sig),
             pqc,
-            sev,
+            if expired && sev == "info" { "low" } else { sev },
         ));
     }
 
@@ -338,7 +391,39 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
         ));
     }
 
+    // v2: OS crypto provider, TLS stack, services, listeners, containers,
+    // runtimes.
+    classify_host(&r.host, &mut out);
+
     out
+}
+
+fn asset_type_for(category: &str) -> CryptoAssetType {
+    match category {
+        "certificate" => CryptoAssetType::Certificate,
+        "runtime" | "crypto_library" | "container" => CryptoAssetType::CryptoLibrary,
+        "adcs" | "dnssec" => CryptoAssetType::SigningKey,
+        "disk_encryption" => CryptoAssetType::DataStore,
+        "listener" => CryptoAssetType::TlsConnection,
+        _ => CryptoAssetType::ProtocolEndpoint,
+    }
+}
+
+fn remediation_for(category: &str) -> &'static str {
+    match category {
+        "secure_boot" | "tpm" | "measured_boot" => "Track as a firmware/boot-chain migration item — plan a PQC-capable firmware/TPM refresh.",
+        "disk_encryption" => "Symmetric at-rest crypto only needs a 256-bit key: re-encrypt with AES-256 (XTS).",
+        "tls_config" => "Harden the OS TLS stack: disable SSL/TLS<1.2 and static-RSA/weak suites, enable TLS 1.3 and a hybrid ML-KEM group (X25519MLKEM768) where the OS supports it.",
+        "os_crypto" => "Update the OS to a release whose crypto provider ships ML-KEM/ML-DSA (Windows 11 24H2+/Server 2025 with current updates; OpenSSL 3.5 on Linux).",
+        "service" => "Apply the service hardening in the finding (Group Policy / registry), then re-run the agent to confirm.",
+        "adcs" => "Plan a CA re-key: classical floor RSA-3072+/SHA-256 now, a hybrid or ML-DSA hierarchy as relying parties gain support.",
+        "dnssec" => "Roll the zone keys to a SHA-256 algorithm (ECDSAP256SHA256); track PQC DNSSEC standardization.",
+        "virtualization" => "Enable a virtual TPM and VM state / live-migration encryption (shielded or encryption-supported VMs).",
+        "listener" => "Upgrade the service's TLS library/config to negotiate X25519MLKEM768, or front it with the QuantaWatch PQC overlay.",
+        "container_engine" => "Never expose the container API on TCP without mutual TLS; prefer the local named pipe / unix socket.",
+        "container" | "runtime" | "crypto_library" => "Upgrade the runtime / base image to a PQC-capable release (OpenSSL 3.5 LTS, Go 1.24+, Java 24+, .NET 10) and rebuild.",
+        _ => "Migrate to NIST PQC (ML-KEM / ML-DSA) or AES-256 as appropriate.",
+    }
 }
 
 fn components_to_findings(hostname: &str, comps: &[EndpointComponent]) -> Vec<Finding> {
@@ -362,24 +447,35 @@ fn components_to_findings(hostname: &str, comps: &[EndpointComponent]) -> Vec<Fi
             };
             Finding {
                 id: uuid::Uuid::new_v4().to_string(),
-                category: if c.pqc_status == "classical_weak" { FindingCategory::WeakAlgorithm } else { FindingCategory::MissingPqc },
+                category: if c.pqc_status == "classical_weak" {
+                    FindingCategory::WeakAlgorithm
+                } else {
+                    FindingCategory::MissingPqc
+                },
                 severity: sev,
                 title: format!("{} on {hostname}: {}", c.category.replace('_', " "), c.name),
                 description: c.detail.clone(),
                 asset: CryptoAsset {
                     id: uuid::Uuid::new_v4().to_string(),
-                    asset_type: CryptoAssetType::ProtocolEndpoint,
+                    asset_type: asset_type_for(&c.category),
                     name: format!("{} ({hostname})", c.name),
                     algorithm: c.algorithm.clone(),
                     key_length: None,
                     protocol_version: None,
-                    location: AssetLocation { source_type: "endpoint-agent".into(), path: format!("endpoint/{hostname}"), line: None },
+                    location: AssetLocation {
+                        source_type: "endpoint-agent".into(),
+                        path: format!("endpoint/{hostname}"),
+                        line: None,
+                    },
                     discovered_by: "host-agent".into(),
                     discovered_at: chrono::Utc::now(),
                 },
-                remediation: Some("Track as a firmware/boot-chain migration item — plan a PQC-capable firmware/TPM refresh; symmetric (disk) crypto only needs a 256-bit key.".into()),
+                remediation: Some(remediation_for(&c.category).into()),
                 pqc_status: pqc,
-                metadata: std::collections::HashMap::from([("category".to_string(), c.category.clone())]),
+                metadata: std::collections::HashMap::from([(
+                    "category".to_string(),
+                    c.category.clone(),
+                )]),
             }
         })
         .collect()
@@ -417,7 +513,9 @@ pub async fn enroll_info(State(state): State<AppState>) -> impl IntoResponse {
         "reportPath": "/api/endpoints/report",
         "linux": format!("QW_URL='<gateway-url>' QW_TOKEN='{token}' sh -c \"$(curl -fsSL '<gateway-url>/api/endpoints/agent.sh')\""),
         "windows": format!("$env:QW_URL='<gateway-url>'; $env:QW_TOKEN='{token}'; irm '<gateway-url>/api/endpoints/agent.ps1' | iex"),
-        "note": "The agent gathers TPM, Secure Boot, measured-boot, disk-encryption and host-key crypto and POSTs it. Run the Windows line in an elevated PowerShell. The token authenticates the report; it grants report-only access, not admin.",
+        "windowsActive": format!("$env:QW_URL='<gateway-url>'; $env:QW_TOKEN='{token}'; $env:QW_MODE='active'; irm '<gateway-url>/api/endpoints/agent.ps1' | iex"),
+        "linuxActive": format!("QW_URL='<gateway-url>' QW_TOKEN='{token}' QW_MODE=active sh -c \"$(curl -fsSL '<gateway-url>/api/endpoints/agent.sh')\""),
+        "note": "Passive mode (default) reads firmware/boot-chain, OS TLS and service configuration, certificate stores, listening ports, containers and language runtimes without sending a packet. Active mode additionally handshake-probes this host's own listening services over loopback and looks inside running containers. Works on Windows 10/11, Windows Server 2016-2025 (incl. Datacenter and Server Core), Linux and macOS. Run the Windows line in an elevated PowerShell. The token authenticates the report; it grants report-only access, not admin.",
     }))
 }
 
@@ -501,8 +599,11 @@ pub async fn report(
 
     let tenant = qw_store::DEFAULT_TENANT.to_string();
     let components = classify(&body);
+    // Pure inventory rows (info severity, unknown posture — "3 listening
+    // ports", "Docker 29.2") don't get to drag the host's posture down.
     let worst = components
         .iter()
+        .filter(|c| !(c.severity == "info" && c.pqc_status == "unknown"))
         .map(|c| c.pqc_status.as_str())
         .min_by_key(|s| pqc_rank(s))
         .unwrap_or("unknown")
@@ -583,4 +684,83 @@ pub async fn report(
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PQC: [&str; 5] = [
+        "pqc_ready",
+        "hybrid",
+        "classical_secure",
+        "classical_weak",
+        "unknown",
+    ];
+    const SEV: [&str; 5] = ["critical", "high", "medium", "low", "info"];
+
+    /// CI feeds this the reports real agents produced on Windows Server
+    /// Datacenter, Ubuntu and macOS runners (`QW_AGENT_REPORTS=<dir>`), so the
+    /// classifier is exercised against genuine output, not just fixtures.
+    /// Without the variable it is a no-op.
+    #[test]
+    fn classifies_real_agent_reports() {
+        let Ok(dir) = std::env::var("QW_AGENT_REPORTS") else {
+            return;
+        };
+        let mut seen = 0;
+        let mut paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read {dir}: {e}"))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let bytes = std::fs::read(&p).unwrap();
+            let raw: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("{}: invalid JSON: {e}", p.display()));
+            let r: EndpointReport = serde_json::from_value(raw).unwrap_or_else(|e| {
+                panic!("{}: does not match the report schema: {e}", p.display())
+            });
+            let comps = classify(&r);
+            let findings = components_to_findings(&r.hostname, &comps);
+            eprintln!(
+                "{}: {} [{}] -> {} components, {} findings",
+                p.display(),
+                r.hostname,
+                r.os_kind.as_deref().unwrap_or("?"),
+                comps.len(),
+                findings.len()
+            );
+            for c in &comps {
+                assert!(PQC.contains(&c.pqc_status.as_str()), "{c:?}");
+                assert!(SEV.contains(&c.severity.as_str()), "{c:?}");
+                eprintln!(
+                    "    [{}/{}] {}: {}",
+                    c.severity, c.pqc_status, c.category, c.name
+                );
+            }
+            assert!(!comps.is_empty(), "{}: no components", p.display());
+            let has = |cat: &str| comps.iter().any(|c| c.category == cat);
+            assert!(has("runtime"), "{}: no runtime components", p.display());
+            if r.os_kind.as_deref() == Some("windows-server") {
+                for cat in ["tls_config", "service", "listener", "certificate"] {
+                    assert!(
+                        has(cat),
+                        "{}: Windows Server report lacks {cat}",
+                        p.display()
+                    );
+                }
+                if r.host
+                    .service_config
+                    .as_ref()
+                    .is_some_and(|s| !s.adcs.is_empty())
+                {
+                    assert!(has("adcs"), "{}: AD CS not classified", p.display());
+                }
+            }
+            seen += 1;
+        }
+        assert!(seen > 0, "no *.json reports in {dir}");
+    }
 }

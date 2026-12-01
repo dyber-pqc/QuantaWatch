@@ -1,25 +1,109 @@
 # QuantaWatch host agent
 
-A tiny, read-only collector that reports a host's **firmware / boot-chain
-crypto** — the TPM, Secure Boot, measured-boot PCR bank, disk encryption, and
-SSH host keys — which no network or SSH scan can see. It POSTs the inventory to
+A read-only collector that reports the cryptography you can only see from
+**inside** a host: the firmware and boot chain, the OS crypto provider and TLS
+stack, crypto-bearing services, what every listening port actually negotiates,
+container engines and images, and language runtimes. It POSTs one JSON report to
 the gateway, which classifies its post-quantum posture.
+
+| Platform | Script | Notes |
+|---|---|---|
+| Windows 10 / 11 | `qw-agent.ps1` | Windows PowerShell 5.1 or PowerShell 7+ |
+| Windows Server 2016 / 2019 / 2022 / 2025 | `qw-agent.ps1` | Standard, Datacenter, Azure Edition, **Server Core**, domain controllers |
+| Windows Server 2012 R2 | `qw-agent.ps1` | best effort, needs WMF 5.1 |
+| Linux | `qw-agent.sh` | POSIX sh + curl; uses openssl, ss, docker / podman / crictl when present |
+| macOS 12+ | `qw-agent.sh` | Apple silicon and Intel (T2) |
+
+## Passive vs active
+
+| | **passive** (default) | **active** (`QW_MODE=active`) |
+|---|---|---|
+| Network traffic | none, apart from the report | loopback handshakes to **this host's own** listeners |
+| Firmware / boot chain | TPM / Secure Enclave, Secure Boot (+ Windows UEFI CA 2023), PCR banks, BitLocker / LUKS / FileVault | same |
+| OS crypto | CNG / OpenSSL / CryptoKit ML-KEM & ML-DSA availability | same |
+| TLS stack | SChannel protocols, cipher suites, curves · OpenSSL groups | same |
+| Services | RDP, WinRM, SMB, Kerberos, NTLM, LDAP, AD CS, DNSSEC, Hyper-V, sshd | same |
+| Listeners | every listening TCP port, its process, loopback vs exposed | **+ TLS / RDP / STARTTLS / SSH fingerprint**, including whether `X25519MLKEM768` is negotiated |
+| Peers | established connections to TLS / SSH ports | same |
+| Containers | engines, running containers, runtime versions from image `ENV` | **+ read-only version probe inside running containers** (`QW_CONTAINER_EXEC=0` to skip) |
+| Runtimes | OpenSSL (incl. copies bundled in apps), .NET, Java, Node.js, Python, Go | same |
+
+Active mode never touches another host. Remote targets are scanned by the
+gateway's own network / TLS / SSH scanners, scoped to authorized targets.
 
 ## Enroll
 
-In the dashboard: **Endpoints → Enroll agent** to get the enrollment token, or:
+In the dashboard: **Endpoints → Enroll an agent** shows ready-to-copy commands
+with your enrollment token, or:
 
     curl -H "Authorization: Bearer <admin-token>" https://<gateway>:9091/api/endpoints/enroll
 
-## Run
+The token only allows submitting reports. It can't read or change anything else.
 
-Linux/Unix (POSIX sh + curl):
+## Run once
 
-    QW_URL=https://<gateway>:9091 QW_TOKEN=<token> sh qw-agent.sh
+Windows / Windows Server (elevated PowerShell):
 
-Windows (elevated PowerShell):
+    $env:QW_URL='https://<gateway>:9091'; $env:QW_TOKEN='<token>'; $env:QW_MODE='active'; .\qw-agent.ps1
 
-    $env:QW_URL='https://<gateway>:9091'; $env:QW_TOKEN='<token>'; .\qw-agent.ps1
+Linux / macOS (root recommended):
 
-Schedule it (cron / Task Scheduler) to keep posture current. The token grants
-report-only access — it cannot read or change anything else.
+    QW_URL=https://<gateway>:9091 QW_TOKEN=<token> QW_MODE=active sh qw-agent.sh
+
+To inspect the report without sending it, set `QW_DRYRUN=1` (and `QW_OUT=report.json`
+to save it).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `QW_URL`, `QW_TOKEN` | — | gateway admin URL and enrollment token |
+| `QW_MODE` | `passive` | `passive` or `active` |
+| `QW_DRYRUN` | `0` | `1` = print the report, don't POST |
+| `QW_OUT` | — | also write the report JSON to this file |
+| `QW_MAX_PROBES` | `64` | cap on listeners probed in active mode |
+| `QW_CONTAINER_EXEC` | `1` | `0` = never exec inside containers |
+| `QW_SKIP_BUNDLED` | `0` | `1` = skip the scan for app-bundled OpenSSL (faster) |
+| `QW_INSECURE` | `0` | `1` = accept an untrusted gateway certificate (labs only) |
+
+On Windows the same keys can live in `%ProgramData%\QuantaWatch\agent.json`
+(`url`, `token`, `mode`, `insecure`, ...).
+
+## Schedule it
+
+**Windows / Windows Server** registers a SYSTEM scheduled task. The token goes
+into `agent.json` with an ACL that allows only SYSTEM and Administrators, never
+onto the task's command line:
+
+    .\install-agent-task.ps1 -Url https://<gateway>:9091 -Token <token> -Mode active -Every Daily -At 03:00 -RunNow
+    .\install-agent-task.ps1 -Uninstall
+
+A SYSTEM task sees machine-wide engines (Docker Engine / containerd on Windows
+Server, Hyper-V) but not per-user ones (Docker Desktop, WSL distros). To cover
+those, run the agent interactively or as that user.
+
+**Linux** (cron, as root):
+
+    0 3 * * * QW_URL=https://<gateway>:9091 QW_TOKEN=<token> QW_MODE=active sh /opt/quantawatch/qw-agent.sh >/dev/null 2>&1
+
+**macOS**: run the same command from a `launchd` daemon (`/Library/LaunchDaemons`)
+with `StartCalendarInterval`.
+
+## Privileges
+
+Everything is read-only. Without elevation the agent still runs, but it skips
+what the OS reserves for administrators (TPM, BitLocker, Secure Boot variables,
+the measured-boot log, `sshd -T`, other users' process names) and says so in
+the report's `warnings`. PowerShell **Constrained Language Mode** (AppLocker /
+WDAC) blocks the .NET calls behind the CNG PQC check and active handshakes.
+Those are reported as unavailable, and the rest of the inventory still works.
+
+## What is inferred rather than measured
+
+- **SChannel protocol state** when the registry has no explicit setting comes
+  from the OS build defaults (TLS 1.0/1.1 off from 24H2 / Server 2025; TLS 1.3
+  on from Server 2022 / Windows 11). Such rows are marked `"source": "default"`.
+- **TPM algorithm lists** are the TPM 2.0 / 1.2 baseline; the PCR banks are
+  read from the TCG boot log.
+- **macOS PQC support** (CryptoKit ML-KEM / ML-DSA, hybrid TLS in
+  Network.framework) is inferred from the macOS version (26+).
+- **Bundled OpenSSL 3.x** found only by file name (no version resource) is
+  reported without a version rather than guessed.

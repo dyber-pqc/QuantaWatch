@@ -107,6 +107,164 @@ jobs:
       - name: Desktop main-thread crypto self-check
         run: cargo run -q -p qw-desktop -- --selfcheck
 
+  # Host agent on real Windows Server Datacenter. GitHub's windows-2022 /
+  # windows-2025 runners ARE Windows Server Datacenter and run elevated, so this
+  # stands up real roles (IIS HTTPS, an AD CS root CA, a DNSSEC-signed zone, a
+  # Windows container) and runs the agent in passive and active mode under both
+  # Windows PowerShell 5.1 and PowerShell 7 - including the `irm | iex` path the
+  # dashboard's enroll command uses.
+  agent-windows-server:
+    name: Agent - ${{ matrix.os }} Datacenter
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Stand up server roles (IIS HTTPS, AD CS, DNSSEC, container)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\test\setup-windows-server-roles.ps1
+
+      - name: Agent passive - Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\reports" | Out-Null
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'passive'; $env:QW_OUT = "$env:RUNNER_TEMP\reports\${{ matrix.os }}-ps51-passive.json"
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent exited $LASTEXITCODE" }
+
+      - name: Agent active - Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'active'; $env:QW_OUT = "$env:RUNNER_TEMP\reports\${{ matrix.os }}-ps51-active.json"
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent exited $LASTEXITCODE" }
+
+      - name: Agent active - PowerShell 7
+        shell: pwsh
+        run: |
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'active'; $env:QW_SKIP_BUNDLED = '1'; $env:QW_OUT = "$env:RUNNER_TEMP\reports\${{ matrix.os }}-pwsh-active.json"
+          pwsh -NoProfile -File deploy/agent/qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent exited $LASTEXITCODE" }
+
+      - name: Agent via irm | iex path (enroll one-liner)
+        shell: powershell
+        run: |
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'passive'; $env:QW_SKIP_BUNDLED = '1'; $env:QW_OUT = "$env:RUNNER_TEMP\reports\${{ matrix.os }}-iex-passive.json"
+          Get-Content -Raw deploy\agent\qw-agent.ps1 | Invoke-Expression | Out-Null
+          if (-not (Test-Path $env:QW_OUT)) { throw 'iex run produced no report' }
+          Write-Host 'caller session survived the iex run'
+
+      - name: Validate reports
+        shell: pwsh
+        run: |
+          $fail = 0
+          Get-ChildItem "$env:RUNNER_TEMP\reports" -Filter *.json | ForEach-Object {
+            $mode = if ($_.Name -like '*-active.json') { 'active' } else { 'passive' }
+            pwsh -NoProfile -File deploy/agent/test/validate-report.ps1 -Report $_.FullName -Mode $mode -Expect "$env:RUNNER_TEMP\qw-expect.json" -RequireDatacenter
+            if ($LASTEXITCODE -ne 0) { $fail++ }
+          }
+          if ($fail -gt 0) { throw "$fail report(s) failed validation" }
+
+      - name: Upload agent reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-reports-${{ matrix.os }}
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: warn
+
+  # The POSIX agent on real Linux and macOS runners, passive and active (as
+  # root), with a local TLS server and a running container to fingerprint.
+  agent-unix:
+    name: Agent - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Start a local TLS server (and a container on Linux)
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 1 -subj /CN=qw-ci >/dev/null 2>&1
+          (openssl s_server -accept 18443 -key "$RUNNER_TEMP/k.pem" -cert "$RUNNER_TEMP/c.pem" -quiet </dev/null >/dev/null 2>&1 &)
+          docker_ok=false
+          if [ "$RUNNER_OS" = Linux ] && docker run -d --name qw-ci-py python:3.12-slim sleep 3600 >/dev/null; then docker_ok=true; fi
+          sleep 2
+          printf '{"tls":18443,"docker":%s}\n' "$docker_ok" > "$RUNNER_TEMP/qw-expect.json"
+          cat "$RUNNER_TEMP/qw-expect.json"
+          mkdir -p "$RUNNER_TEMP/reports"
+
+      - name: Agent passive (unprivileged)
+        run: QW_DRYRUN=1 QW_MODE=passive QW_OUT="$RUNNER_TEMP/reports/${{ matrix.os }}-sh-passive.json" sh deploy/agent/qw-agent.sh >/dev/null
+
+      - name: Agent active (root)
+        run: |
+          out="$RUNNER_TEMP/reports/${{ matrix.os }}-sh-active.json"
+          sudo env PATH="$PATH" QW_DRYRUN=1 QW_MODE=active QW_OUT="$out" sh deploy/agent/qw-agent.sh >/dev/null
+          sudo chown "$(id -u)" "$out"
+
+      - name: Validate reports
+        shell: pwsh
+        run: |
+          $fail = 0
+          Get-ChildItem "$env:RUNNER_TEMP/reports" -Filter *.json | ForEach-Object {
+            $mode = if ($_.Name -like '*-active.json') { 'active' } else { 'passive' }
+            pwsh -NoProfile -File deploy/agent/test/validate-report.ps1 -Report $_.FullName -Mode $mode -Expect "$env:RUNNER_TEMP/qw-expect.json"
+            if ($LASTEXITCODE -ne 0) { $fail++ }
+          }
+          if ($fail -gt 0) { throw "$fail report(s) failed validation" }
+
+      - name: Upload agent reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-reports-${{ matrix.os }}
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: warn
+
+  # Feed every real report above through the gateway's classifier.
+  agent-classify:
+    name: Agent - gateway classifies real reports
+    needs: [agent-windows-server, agent-unix]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Download agent reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: agent-reports-*
+          merge-multiple: true
+          path: agent-reports
+
+      - name: Classify
+        run: |
+          ls -la agent-reports
+          QW_AGENT_REPORTS="$PWD/agent-reports" cargo test -p qw-gateway classifies_real_agent_reports -- --nocapture
+
   dashboard-build:
     name: Dashboard Build
     runs-on: ubuntu-latest

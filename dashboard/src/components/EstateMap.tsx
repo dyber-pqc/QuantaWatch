@@ -13,10 +13,13 @@ const PQC_HEX: Record<string, string> = {
 };
 const pqcHex = (s?: string) => PQC_HEX[s ?? "unknown"] ?? "#8a94a6";
 const ICON = { host: "🖥", service: "🔌", container: "🐳", endpoint: "🖥", component: "🔒" } as const;
-const OS_ICON = (k?: string) => (k === "windows" ? "🪟" : k === "macos" ? "🍎" : k === "linux" ? "🐧" : "🖥");
+const OS_ICON = (k?: string) => (k === "windows" ? "🪟" : k === "windows-server" ? "🗄️" : k === "macos" ? "🍎" : k === "linux" ? "🐧" : "🖥");
 const CAT_ICON: Record<string, string> = {
   secure_boot: "🛡️", tpm: "🔐", measured_boot: "📏", disk_encryption: "💽",
   ssh_host_key: "🔑", certificate: "📜", crypto_library: "📦",
+  os_crypto: "🧮", tls_config: "🔒", service: "⚙️", adcs: "🏛️", dnssec: "🌐",
+  virtualization: "🧱", listener: "📡", container_engine: "🐳", container: "📦",
+  runtime: "🧰", network_peer: "↗️",
 };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const fixable = (s?: string) => s === "classical_weak" || s === "classical_secure" || s === "unknown";

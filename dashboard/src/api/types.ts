@@ -749,6 +749,8 @@ export interface EnrollInfo {
   reportPath: string;
   linux: string;
   windows: string;
+  linuxActive?: string;
+  windowsActive?: string;
   note: string;
 }
 

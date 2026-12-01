@@ -22,8 +22,34 @@ const CAT_ICON: Record<string, string> = {
   ssh_host_key: "🔑",
   certificate: "📜",
   crypto_library: "📦",
+  os_crypto: "🧮",
+  tls_config: "🔒",
+  service: "⚙️",
+  adcs: "🏛️",
+  dnssec: "🌐",
+  virtualization: "🧱",
+  listener: "📡",
+  container_engine: "🐳",
+  container: "📦",
+  runtime: "🧰",
+  network_peer: "↗️",
 };
-const OS_ICON = (k: string) => (k === "windows" ? "🪟" : k === "macos" ? "🍎" : k === "linux" ? "🐧" : "🖥️");
+const OS_ICON = (k: string) =>
+  k === "windows" ? "🪟" : k === "windows-server" ? "🗄️" : k === "macos" ? "🍎" : k === "linux" ? "🐧" : "🖥️";
+
+// Components are grouped into sections so a server with dozens of runtimes,
+// listeners and certificates stays scannable.
+const SECTIONS: { label: string; cats: string[] }[] = [
+  { label: "Firmware & boot chain", cats: ["secure_boot", "tpm", "measured_boot", "disk_encryption"] },
+  { label: "OS crypto & TLS stack", cats: ["os_crypto", "tls_config"] },
+  { label: "Services", cats: ["service", "adcs", "dnssec", "virtualization", "ssh_host_key"] },
+  { label: "Network", cats: ["listener", "network_peer"] },
+  { label: "Containers", cats: ["container_engine", "container"] },
+  { label: "Runtimes & libraries", cats: ["runtime", "crypto_library"] },
+  { label: "Certificates", cats: ["certificate"] },
+];
+const PQC_ORDER: Record<string, number> = { classical_weak: 0, classical_secure: 1, unknown: 2, hybrid: 3, pqc_ready: 4 };
+const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 
 // Per-component-type knowledge: what it is, why it's quantum-exposed, and the
 // concrete path to post-quantum. `effort` sets expectations honestly — some of
@@ -114,6 +140,110 @@ const COMPONENT_KB: Record<string, ComponentKb> = {
   },
 };
 
+Object.assign(COMPONENT_KB, {
+  os_crypto: {
+    what: "The operating system's crypto provider (Windows CNG, OpenSSL on Linux, Apple CryptoKit) — what every app that uses platform crypto APIs gets.",
+    quantumRisk: "If the provider has no ML-KEM / ML-DSA, applications built on it cannot negotiate post-quantum key exchange or produce PQC signatures, no matter how they are configured.",
+    steps: [
+      "Windows: move to Windows 11 24H2+ / Windows Server 2025 with current cumulative updates (CNG ML-KEM / ML-DSA).",
+      "Linux: move to a distro release that ships OpenSSL 3.5 LTS as the system library.",
+      "macOS: macOS 26+ adds ML-KEM / ML-DSA to CryptoKit and hybrid TLS to Network.framework.",
+    ],
+    effort: "software",
+  },
+  tls_config: {
+    what: "The system TLS stack's policy — SChannel on Windows, the OpenSSL / crypto-policies default on Linux: enabled protocol versions, cipher-suite order and key-exchange groups.",
+    quantumRisk: "Every service that uses the system stack (IIS, RDP, WinRM, LDAPS, SQL Server, .NET Framework apps) inherits it. Classical-only key-exchange groups mean recorded sessions are harvest-now-decrypt-later exposed; static-RSA suites are exposed even without a quantum computer once the key leaks.",
+    steps: [
+      "Disable SSL 2/3 and TLS 1.0/1.1; require TLS 1.2+ with TLS 1.3 enabled (Group Policy → SSL Configuration Settings, or IISCrypto).",
+      "Remove static-RSA (TLS_RSA_*), 3DES, RC4 and NULL suites from the cipher-suite order.",
+      "Enable a hybrid group (X25519MLKEM768) as soon as the OS stack offers it; front legacy services with the QuantaWatch PQC overlay meanwhile.",
+    ],
+    effort: "config",
+  },
+  service: {
+    what: "A crypto-bearing OS service: RDP, WinRM, SMB, Kerberos, NTLM, LDAP or sshd.",
+    quantumRisk: "These protocols authenticate administrators and move sensitive data. Legacy modes (Standard RDP Security, SMBv1, RC4 Kerberos, NTLMv1, unencrypted WinRM) are broken today; the rest use classical key exchange that a quantum adversary can decrypt later.",
+    steps: [
+      "Apply the specific hardening named in the finding via Group Policy (or sshd_config) and re-run the agent.",
+      "Prefer TLS-protected transports (RDP TLS + NLA, WinRM HTTPS, SMB 3 encryption with AES-256-GCM).",
+      "For sshd, add mlkem768x25519-sha256 (OpenSSH 9.9+) to KexAlgorithms.",
+    ],
+    effort: "config",
+  },
+  adcs: {
+    what: "An Active Directory Certificate Services CA — it signs the certificates your domain trusts (smart cards, machines, web servers, code signing).",
+    quantumRisk: "A CA key is the highest-value forge-later target: once a quantum computer can derive it, an attacker can mint any certificate the domain will accept. CA keys also live for 10–20 years — longer than any plausible quantum timeline.",
+    steps: [
+      "Inventory every template and relying party that chains to this CA.",
+      "Raise the classical floor now (RSA-3072+ / SHA-256) on the next CA renewal.",
+      "Plan a hybrid or ML-DSA CA hierarchy alongside the existing one, and migrate templates as relying parties gain support.",
+    ],
+    effort: "software",
+  },
+  dnssec: {
+    what: "A DNSSEC zone-signing or key-signing key on this DNS server.",
+    quantumRisk: "DNSSEC signatures are RSA/ECDSA. A quantum adversary could forge zone data; SHA-1 based algorithms are already deprecated.",
+    steps: [
+      "Roll SHA-1 algorithms (RSASHA1, NSEC3RSASHA1) to ECDSAP256SHA256 or RSASHA256.",
+      "Track IETF work on PQC DNSSEC algorithms; signature size is the open problem.",
+    ],
+    effort: "config",
+  },
+  virtualization: {
+    what: "Hyper-V guests hosted on this server and how their state is protected.",
+    quantumRisk: "Without a virtual TPM and state / live-migration encryption, a guest's memory and disk keys can be read off the host or the migration network.",
+    steps: [
+      "Enable a virtual TPM and 'Encrypt state and VM migration traffic' (or shielded VMs with a Host Guardian Service).",
+      "Use BitLocker inside guests, sealed to the vTPM.",
+    ],
+    effort: "config",
+  },
+  listener: {
+    what: "A TCP service listening on this host. In active mode the agent completes a handshake over loopback to see what it actually negotiates — including whether it accepts the X25519MLKEM768 hybrid.",
+    quantumRisk: "A service negotiating classical (EC)DHE produces traffic an adversary can record today and decrypt once a quantum computer exists.",
+    steps: [
+      "Upgrade the service's TLS library (OpenSSL 3.5, Go 1.24+, current SChannel) so it offers X25519MLKEM768.",
+      "Or front it with the QuantaWatch PQC overlay to terminate hybrid TLS in front of the unmodified service.",
+      "Replace weak certificates (SHA-1, RSA < 2048) and retire TLS < 1.2.",
+    ],
+    effort: "software",
+  },
+  network_peer: {
+    what: "Established outbound connections from this host to TLS / SSH ports, observed passively from the socket table.",
+    quantumRisk: "Each peer is a channel whose key exchange is set by the remote side. Peers you own are worth scanning to find classical-only endpoints.",
+    steps: ["Add the peers you own as scan targets (Estate → Targets) to fingerprint their key exchange."],
+    effort: "config",
+  },
+  container_engine: {
+    what: "A container runtime on this host — Docker, containerd, Podman or WSL.",
+    quantumRisk: "An engine API exposed over TCP without mutual TLS is root-equivalent remote control in plaintext — a present-day weakness, not just a quantum one.",
+    steps: [
+      "Serve the engine API only on its local socket / named pipe.",
+      "If remote access is required, require mutual TLS (tlsverify) and restrict it by firewall.",
+    ],
+    effort: "config",
+  },
+  container: {
+    what: "A running container and the crypto runtimes inside its image (read from image metadata, or probed inside the container in active mode).",
+    quantumRisk: "Base images freeze a TLS library at build time. An image built on OpenSSL 1.1 or 3.0 will never negotiate post-quantum key exchange until it is rebuilt.",
+    steps: [
+      "Rebuild the image on a base that ships OpenSSL 3.5 (or BoringSSL / Go 1.24+ for static binaries).",
+      "Pin base-image digests in CI and fail builds on PQC regressions with the QuantaWatch SLO gate.",
+    ],
+    effort: "software",
+  },
+  runtime: {
+    what: "A language runtime or crypto library on this host — OpenSSL builds (including copies bundled inside applications), .NET, Java, Node.js, Python, Go.",
+    quantumRisk: "Applications inherit their runtime's crypto. Runtimes without ML-KEM / ML-DSA cannot negotiate PQC; end-of-life builds (OpenSSL 1.0/1.1) carry known classical weaknesses as well.",
+    steps: [
+      "OpenSSL → 3.5 LTS; Go → 1.24+; Java → 24+; .NET → 10 (LTS); Node.js / Python → builds linked against OpenSSL 3.5.",
+      "For bundled libcrypto copies, update the owning application (the path shows which one).",
+    ],
+    effort: "software",
+  },
+} satisfies Record<string, ComponentKb>);
+
 function kbFor(category: string): ComponentKb {
   return (
     COMPONENT_KB[category] ?? {
@@ -159,7 +289,7 @@ function EnrollCard() {
       <Group justify="space-between">
         <Box>
           <Text fw={700} c="gray.1">Enroll an agent</Text>
-          <Text size="12px" c="dimmed">Install the read-only agent on a host to inventory its firmware / boot-chain crypto (TPM, Secure Boot, measured boot, disk encryption).</Text>
+          <Text size="12px" c="dimmed">Install the read-only agent on Windows, Windows Server (incl. Datacenter / Server Core), Linux or macOS to inventory firmware, OS TLS, services, listeners, containers and runtimes.</Text>
         </Box>
         <Button size="xs" radius={2} color="brand" variant={open ? "light" : "filled"} onClick={() => setOpen((v) => !v)}>
           {open ? "Hide" : "Show install command"}
@@ -169,9 +299,13 @@ function EnrollCard() {
         <Stack gap="sm" mt="md">
           {!data ? <Spinner className="py-4" /> : (
             <>
-              <CopyLine label="Linux / Unix (POSIX sh + curl)" value={data.linux.replace("<gateway-url>", window.location.origin)} />
-              <CopyLine label="Windows (elevated PowerShell)" value={data.windows.replace("<gateway-url>", window.location.origin)} />
-              <Text size="11px" c="dimmed">{data.note} Agent scripts live in <Code style={{ fontSize: 11 }}>deploy/agent/</Code>. Schedule it (cron / Task Scheduler) to keep posture current.</Text>
+              <CopyLine label="Linux / macOS — passive (POSIX sh + curl)" value={data.linux.split("<gateway-url>").join(window.location.origin)} />
+              <CopyLine label="Windows / Windows Server — passive (elevated PowerShell)" value={data.windows.split("<gateway-url>").join(window.location.origin)} />
+              {data.linuxActive && <CopyLine label="Linux / macOS — active (also handshake-probes local services)" value={data.linuxActive.split("<gateway-url>").join(window.location.origin)} />}
+              {data.windowsActive && <CopyLine label="Windows / Windows Server — active" value={data.windowsActive.split("<gateway-url>").join(window.location.origin)} />}
+              <Text size="11px" c="dimmed">
+                {data.note} Agent scripts live in <Code style={{ fontSize: 11 }}>deploy/agent/</Code>. For server fleets, <Code style={{ fontSize: 11 }}>install-agent-task.ps1</Code> registers a SYSTEM scheduled task (cron on Linux / launchd on macOS) to keep posture current.
+              </Text>
             </>
           )}
         </Stack>
@@ -274,9 +408,30 @@ function ComponentDetail({ host, component, onClose }: { host: string; component
   );
 }
 
+interface InventoryMeta {
+  scanMode?: string;
+  platform?: { edition?: string; serverCore?: boolean; roles?: string[]; productType?: string };
+  warnings?: string[];
+}
+
+function groupComponents(components: EndpointComponent[]) {
+  const sorted = [...components].sort(
+    (a, b) =>
+      (PQC_ORDER[a.pqcStatus] ?? 2) - (PQC_ORDER[b.pqcStatus] ?? 2) ||
+      (SEV_ORDER[a.severity] ?? 4) - (SEV_ORDER[b.severity] ?? 4),
+  );
+  const known = new Set(SECTIONS.flatMap((s) => s.cats));
+  const groups = SECTIONS.map((s) => ({ label: s.label, items: sorted.filter((c) => s.cats.includes(c.category)) }));
+  const other = sorted.filter((c) => !known.has(c.category));
+  if (other.length) groups.push({ label: "Other", items: other });
+  return groups.filter((g) => g.items.length > 0);
+}
+
 function EndpointCard({ e, onDelete }: { e: Endpoint; onDelete: () => void }) {
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState<EndpointComponent | null>(null);
+  const inv = (e.inventory ?? {}) as InventoryMeta;
+  const roles = inv.platform?.roles ?? [];
   return (
     <Box style={{ border: "1px solid var(--mantine-color-dark-4)", borderLeft: `3px solid var(--mantine-color-${PQC_COLOR[e.pqcStatus] ?? "gray"}-6)`, borderRadius: 2, background: "var(--mantine-color-dark-6)" }}>
       <Group justify="space-between" wrap="nowrap" px="md" py="sm" style={{ cursor: "pointer" }} onClick={() => setOpen((v) => !v)}>
@@ -284,10 +439,19 @@ function EndpointCard({ e, onDelete }: { e: Endpoint; onDelete: () => void }) {
           <Text fz={20} style={{ flexShrink: 0 }}>{OS_ICON(e.osKind)}</Text>
           <Box style={{ minWidth: 0 }}>
             <Text size="14px" fw={700} c="gray.1" truncate>{e.hostname}</Text>
-            <Text size="11px" c="dimmed" truncate>{e.os}</Text>
+            <Text size="11px" c="dimmed" truncate>
+              {e.os}
+              {inv.platform?.serverCore ? " · Server Core" : ""}
+              {roles.length > 0 ? ` · ${roles.slice(0, 4).join(", ")}${roles.length > 4 ? ` +${roles.length - 4}` : ""}` : ""}
+            </Text>
           </Box>
         </Group>
         <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
+          {inv.scanMode && (
+            <Badge color={inv.scanMode === "active" ? "brand" : "gray"} radius={2} size="xs" variant="outline">
+              {inv.scanMode}
+            </Badge>
+          )}
           {e.findingsCount > 0 && <Badge color="rose" radius={2} size="xs" variant="light">{e.findingsCount} findings</Badge>}
           <PqcBadge status={e.pqcStatus} />
           <ActionIcon size="sm" radius={2} variant="subtle" color="gray" onClick={(ev) => { ev.stopPropagation(); onDelete(); }}>
@@ -303,8 +467,22 @@ function EndpointCard({ e, onDelete }: { e: Endpoint; onDelete: () => void }) {
           {e.components.length === 0 ? (
             <Text size="12px" c="dimmed">No crypto components reported.</Text>
           ) : (
-            e.components.map((c, i) => <ComponentRow key={`${c.category}-${i}`} c={c} onClick={() => setSel(c)} />)
+            groupComponents(e.components).map((g) => (
+              <Stack key={g.label} gap={6}>
+                <Text size="10px" fw={700} tt="uppercase" c="dimmed" mt={6} style={{ letterSpacing: "0.08em" }}>
+                  {g.label} · {g.items.length}
+                </Text>
+                {g.items.map((c, i) => (
+                  <ComponentRow key={`${c.category}-${c.name}-${i}`} c={c} onClick={() => setSel(c)} />
+                ))}
+              </Stack>
+            ))
           )}
+          {(inv.warnings ?? []).map((w, i) => (
+            <Text key={i} size="11px" c="yellow.5">
+              Agent note: {w}
+            </Text>
+          ))}
           <Text ff="monospace" size="10px" c="dark.3" mt={2}>
             {e.agentVersion ?? "agent"} · last report {new Date(e.lastReport).toLocaleString()}
           </Text>
@@ -325,7 +503,7 @@ export default function EndpointsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Endpoints"
-        subtitle="Firmware & boot-chain crypto reported by host agents — the TPM, Secure Boot, measured boot and disk encryption that a network or SSH scan can't see"
+        subtitle="Crypto reported from inside each host — firmware & boot chain, OS TLS stack, services, listeners, containers and runtimes that a network scan can't see"
       />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">

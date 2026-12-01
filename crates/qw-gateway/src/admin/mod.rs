@@ -10,6 +10,7 @@ pub mod connections_api;
 pub mod connectors_api;
 pub mod crypto_policies;
 pub mod ct_api;
+pub mod endpoint_host;
 pub mod endpoints_api;
 pub mod evidence;
 pub mod frameworks;

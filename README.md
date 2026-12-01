@@ -56,6 +56,18 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   checks, and regex-based detection of hardcoded keys and weak primitives.
 - **Cloud connectors** &mdash; AWS KMS/ACM (SigV4), Azure Key Vault, GCP Cloud
   KMS discovery from configured credentials.
+- **Host agent** ([`deploy/agent`](deploy/agent/)) &mdash; a read-only script
+  for **Windows 10/11, Windows Server 2016&ndash;2025 (incl. Datacenter and
+  Server Core), Linux and macOS** that reports the crypto only visible from
+  inside a host: TPM / Secure Enclave, Secure Boot (incl. the 2023 CA
+  rollover), BitLocker / LUKS / FileVault, the OS crypto provider's ML-KEM /
+  ML-DSA support, the SChannel / OpenSSL TLS policy, RDP / WinRM / SMB /
+  Kerberos / NTLM / LDAP / AD CS / DNSSEC / Hyper-V / sshd settings,
+  certificate stores, listening services, container engines and their images,
+  and language runtimes &mdash; including OpenSSL copies bundled inside
+  applications. **Passive** mode reads configuration only; **active** mode also
+  handshake-probes the host's own services over loopback (detecting
+  `X25519MLKEM768`) and looks inside running containers.
 
 ### Prioritize
 - **Posture engine** &mdash; a 0&ndash;100 score weighted across TLS, certs,
@@ -350,6 +362,13 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   behind one store.
 - **Cloud connectors** cover common resource types and read credentials from the
   environment; they are not exhaustive.
+- **Host-agent coverage varies by platform.** The Windows agent is the most
+  complete. Some facts are inferred rather than measured and are labelled as
+  such in the report: SChannel protocol defaults by OS build, TPM algorithm
+  lists, and macOS PQC support by OS version (the macOS agent has no TPM-style
+  firmware log to read). Active probing covers TLS, RDP, PostgreSQL / SMTP /
+  IMAP / LDAP STARTTLS and SSH banners; other protocols are listed but not
+  fingerprinted.
 - **Installers are not yet code-signed.** The Windows MSI / `setup.exe` are
   unsigned, so SmartScreen shows an "unknown publisher" warning until an
   Authenticode certificate is wired in. The Python SDK (PyPI) and container

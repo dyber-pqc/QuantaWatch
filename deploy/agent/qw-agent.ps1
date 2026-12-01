@@ -1,64 +1,963 @@
-# QuantaWatch host agent (Windows) — read-only firmware/boot-chain crypto
-# collector. Gathers TPM, Secure Boot, BitLocker and SSH host-key crypto and
-# POSTs it to the gateway. Run from an elevated PowerShell:
+# QuantaWatch host agent (Windows / Windows Server) - read-only crypto inventory.
+#
+# Supported: Windows 10/11 and Windows Server 2016, 2019, 2022, 2025 (Standard,
+# Datacenter, Server Core, Azure Edition) on Windows PowerShell 5.1 or
+# PowerShell 7+. Server 2012 R2 works best-effort with WMF 5.1 installed.
+#
+# PASSIVE mode (default) sends no packets anywhere except the final report. It
+# reads: TPM / Secure Boot / measured boot / BitLocker, the CNG post-quantum
+# providers, the SChannel TLS configuration, crypto-bearing services (RDP,
+# WinRM, SMB, Kerberos, NTLM, LDAP, AD CS, DNSSEC, Hyper-V, OpenSSH), machine
+# certificate stores, the listening-socket table and established crypto peers,
+# container engines (Docker, containerd, Podman, WSL) and their image metadata,
+# and installed language runtimes / bundled OpenSSL builds.
+#
+# ACTIVE mode additionally handshake-probes THIS host's own listening services
+# over loopback (TLS ClientHello offering X25519MLKEM768, RDP X.224
+# negotiation, PostgreSQL SSLRequest, SSH banner) and runs read-only version
+# commands inside running containers. It never probes other hosts.
+#
+# Run from an elevated PowerShell (non-elevated runs work but skip TPM,
+# BitLocker, Secure Boot and some service settings):
 #
 #   $env:QW_URL='https://gateway:9091'; $env:QW_TOKEN='<token>'; .\qw-agent.ps1
-if (-not $env:QW_URL -or -not $env:QW_TOKEN) {
-  Write-Error "set QW_URL and QW_TOKEN environment variables first"; exit 2
+#
+# Settings (environment variables, or %ProgramData%\QuantaWatch\agent.json with
+# keys url / token / mode / insecure):
+#   QW_URL, QW_TOKEN      gateway URL and enrollment token (required to report)
+#   QW_MODE               passive (default) | active
+#   QW_DRYRUN=1           print the report, do not POST it
+#   QW_OUT=<path>         also write the report JSON to a file
+#   QW_MAX_PROBES=<n>     cap on listeners probed in active mode (default 64)
+#   QW_CONTAINER_EXEC=0   in active mode, do not exec inside containers
+#   QW_SKIP_BUNDLED=1     skip the Program Files scan for bundled OpenSSL DLLs
+#   QW_INSECURE=1         accept an untrusted gateway certificate (labs only)
+#
+# Exit codes: 0 ok, 2 missing configuration, 3 report rejected / unreachable.
+
+# Everything runs in a child scope so `irm ... | iex` leaves the caller's
+# session (preferences, variables) untouched, and errors return instead of
+# `exit`ing the caller's shell; a script-file run still sets the exit code.
+& {
+$QwIsFile = [bool]$PSCommandPath
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$AgentVersion = 'qw-agent/2.0'
+
+# ---------------------------------------------------------------- settings --
+$cfg = $null
+$cfgPath = Join-Path $env:ProgramData 'QuantaWatch\agent.json'
+if (Test-Path $cfgPath) { try { $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch { $cfg = $null } }
+function Get-Setting([string]$envName, [string]$cfgName, $default) {
+  $v = [Environment]::GetEnvironmentVariable($envName)
+  if ($v) { return $v }
+  if ($cfg -and $cfg.$cfgName) { return [string]$cfg.$cfgName }
+  return $default
+}
+$QwUrl      = Get-Setting 'QW_URL' 'url' $null
+$QwToken    = Get-Setting 'QW_TOKEN' 'token' $null
+$Mode       = (Get-Setting 'QW_MODE' 'mode' 'passive').ToLowerInvariant()
+$DryRun     = (Get-Setting 'QW_DRYRUN' 'dryRun' '0') -eq '1'
+$OutFile    = Get-Setting 'QW_OUT' 'out' $null
+$MaxProbes  = [int](Get-Setting 'QW_MAX_PROBES' 'maxProbes' '64')
+$ExecInside = (Get-Setting 'QW_CONTAINER_EXEC' 'containerExec' '1') -ne '0'
+$SkipBundled= (Get-Setting 'QW_SKIP_BUNDLED' 'skipBundled' '0') -eq '1'
+$Insecure   = (Get-Setting 'QW_INSECURE' 'insecure' '0') -eq '1'
+if ($Mode -ne 'active') { $Mode = 'passive' }
+
+if (-not $DryRun -and (-not $QwUrl -or -not $QwToken)) {
+  Write-Error -ErrorAction Continue "set QW_URL and QW_TOKEN (or QW_DRYRUN=1 to only print the report)"
+  if ($QwIsFile) { exit 2 } else { return }
+}
+
+$warnings = New-Object System.Collections.Generic.List[string]
+$isAdmin = $false
+try {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch { }
+if (-not $isAdmin) { $warnings.Add('not elevated: TPM, BitLocker, Secure Boot, measured-boot log and some service settings may be missing') }
+$langMode = "$($ExecutionContext.SessionState.LanguageMode)"
+if ($langMode -ne 'FullLanguage') { $warnings.Add("PowerShell $langMode mode: .NET-based probes (CNG PQC check, active handshakes) are unavailable") }
+
+# ----------------------------------------------------------------- helpers --
+function Get-Reg([string]$path, [string]$name) {
+  try { $p = Get-ItemProperty -Path $path -Name $name -ErrorAction Stop; return $p.$name } catch { return $null }
+}
+function Test-Cmd([string]$name) { return [bool](Get-Command $name -ErrorAction SilentlyContinue) }
+function Invoke-Native([string]$exe, [string[]]$argv) {
+  # Run a native command, return stdout+stderr lines as strings; never throws.
+  try { return @(& $exe @argv 2>&1 | ForEach-Object { "$_" }) } catch { return @() }
+}
+function ConvertTo-IsoDate($d) { if ($d) { try { return ([datetime]$d).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { } }; return $null }
+
+$EcCurveBits = @{ '1.2.840.10045.3.1.7' = 256; '1.3.132.0.34' = 384; '1.3.132.0.35' = 521; '1.3.101.110' = 255; '1.3.101.112' = 255 }
+$PqcOids = @{
+  '2.16.840.1.101.3.4.3.17' = 'ML-DSA-44'; '2.16.840.1.101.3.4.3.18' = 'ML-DSA-65'; '2.16.840.1.101.3.4.3.19' = 'ML-DSA-87'
+  '2.16.840.1.101.3.4.4.1' = 'ML-KEM-512'; '2.16.840.1.101.3.4.4.2' = 'ML-KEM-768'; '2.16.840.1.101.3.4.4.3' = 'ML-KEM-1024'
+}
+function Get-CertFacts($c) {
+  # X509Certificate2 -> the fields the gateway classifies.
+  $sig = "$($c.SignatureAlgorithm.FriendlyName)"
+  if (-not $sig -and $PqcOids.ContainsKey("$($c.SignatureAlgorithm.Value)")) { $sig = $PqcOids["$($c.SignatureAlgorithm.Value)"] }
+  if (-not $sig) { $sig = "$($c.SignatureAlgorithm.Value)" }
+  $keyOid = "$($c.PublicKey.Oid.Value)"
+  $keyAlg = "$($c.PublicKey.Oid.FriendlyName)"
+  if ($PqcOids.ContainsKey($keyOid)) { $keyAlg = $PqcOids[$keyOid] }
+  $bits = $null
+  try { $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c); if ($rsa) { $bits = $rsa.KeySize } } catch { }
+  if (-not $bits) {
+    try { $ec = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c); if ($ec) { $bits = $ec.KeySize } } catch { }
+  }
+  if (-not $bits -and $keyAlg -match 'ECC|EC') {
+    try {
+      $raw = $c.PublicKey.EncodedParameters.RawData
+      foreach ($k in $EcCurveBits.Keys) {
+        $der = [Security.Cryptography.CryptoConfig]::EncodeOID($k)
+        if ([BitConverter]::ToString($der) -eq [BitConverter]::ToString($raw)) { $bits = $EcCurveBits[$k] }
+      }
+    } catch { }
+  }
+  return [ordered]@{
+    subject            = "$($c.Subject)"
+    signatureAlgorithm = $sig
+    keyAlgorithm       = $keyAlg
+    keyBits            = $bits
+    notAfter           = (ConvertTo-IsoDate $c.NotAfter)
+    thumbprint         = "$($c.Thumbprint)"
+  }
+}
+
+# ---------------------------------------------------------------- platform --
+$os  = Get-CimInstance Win32_OperatingSystem
+$cs  = Get-CimInstance Win32_ComputerSystem
+$cvKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$build = [int]("0" + "$($os.BuildNumber)")
+$productType = switch ([int]$os.ProductType) { 2 { 'domain_controller' } 3 { 'server' } default { 'workstation' } }
+$isServer = $productType -ne 'workstation'
+$installType = "$(Get-Reg $cvKey 'InstallationType')"
+$ubr = Get-Reg $cvKey 'UBR'
+$isVm = [bool]($cs.HypervisorPresent -and ("$($cs.Model) $($cs.Manufacturer)" -match 'Virtual|VMware|KVM|QEMU|Xen|HVM|Amazon EC2|Google|OpenStack|Parallels'))
+
+# Server roles: Get-WindowsFeature where available, otherwise infer from services.
+$roles = New-Object System.Collections.Generic.List[string]
+if ($isServer -and (Test-Cmd 'Get-WindowsFeature')) {
+  try { Get-WindowsFeature -ErrorAction Stop | Where-Object { $_.Installed -and $_.FeatureType -eq 'Role' } | ForEach-Object { $roles.Add($_.Name) } } catch { }
+}
+if ($roles.Count -eq 0) {
+  $svcRole = @{ NTDS = 'AD-Domain-Services'; CertSvc = 'ADCS-Cert-Authority'; DNS = 'DNS'; W3SVC = 'Web-Server'; vmms = 'Hyper-V'; TermServLicensing = 'RDS-Licensing'; adfssrv = 'ADFS-Federation'; IAS = 'NPAS'; HgClientService = 'HostGuardian'; ClusSvc = 'Failover-Clustering'; MSSQLSERVER = 'SQL-Server' }
+  foreach ($k in $svcRole.Keys) { if (Get-Service -Name $k -ErrorAction SilentlyContinue) { $roles.Add($svcRole[$k]) } }
 }
 
 $report = [ordered]@{
   hostname     = $env:COMPUTERNAME
-  os           = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
-  osKind       = "windows"
-  agentVersion = "qw-agent/1.0"
+  fqdn         = $(try { [Net.Dns]::GetHostEntry('').HostName } catch { $env:COMPUTERNAME })
+  os           = "$($os.Caption)".Trim()
+  osKind       = $(if ($isServer) { 'windows-server' } else { 'windows' })
+  agentVersion = $AgentVersion
+  scanMode     = $Mode
+  platform     = [ordered]@{
+    family        = 'windows'
+    edition       = "$(Get-Reg $cvKey 'EditionID')"
+    build         = $(if ($ubr) { "$build.$ubr" } else { "$build" })
+    displayVersion= "$(Get-Reg $cvKey 'DisplayVersion')"
+    productType   = $productType
+    serverCore    = ($installType -eq 'Server Core')
+    virtualMachine= $isVm
+    roles         = $roles.ToArray()
+    elevated      = $isAdmin
+    languageMode  = $langMode
+    psVersion     = "$($PSVersionTable.PSVersion)"
+  }
 }
 
-# --- TPM ---
+# --------------------------------------------------------------------- TPM --
+$tpmVersion = $null
 try {
   $tpm  = Get-Tpm -ErrorAction Stop
-  $wtpm = Get-CimInstance -Namespace 'root/cimv2/security/microsofttpm' -Class Win32_Tpm -ErrorAction SilentlyContinue
-  $ver  = if ($wtpm -and $wtpm.SpecVersion) { ($wtpm.SpecVersion -split ',')[0].Trim() } else { "2.0" }
-  $report.tpm = @{ present = [bool]$tpm.TpmPresent; version = $ver; manufacturer = "$($wtpm.ManufacturerIdTxt)"; algorithms = @("rsa2048","ecc-p256","sha256") }
-} catch { $report.tpm = @{ present = $false } }
+  # Unelevated, Get-Tpm returns an empty object instead of throwing.
+  if ($null -eq $tpm -or $null -eq $tpm.TpmPresent) { throw 'TPM state not readable' }
+  $wtpm = Get-CimInstance -Namespace 'root/cimv2/security/microsofttpm' -ClassName Win32_Tpm
+  $tpmVersion = if ($wtpm -and $wtpm.SpecVersion) { ($wtpm.SpecVersion -split ',')[0].Trim() } else { '2.0' }
+  $algs = if ($tpmVersion -like '1.2*') { @('rsa2048', 'sha1') } else { @('rsa2048', 'ecc-p256', 'sha256') }
+  $report.tpm = [ordered]@{ present = [bool]$tpm.TpmPresent; version = $tpmVersion; manufacturer = "$($wtpm.ManufacturerIdTxt)".Trim(); algorithms = $algs; kind = 'tpm' }
+} catch {
+  # Get-Tpm needs elevation: unprivileged, "unknown" is the honest answer, so
+  # the section is left out rather than reported as "no TPM".
+  if ($isAdmin) { $report.tpm = @{ present = $false } }
+}
 
-# --- Secure Boot ---
-try { $report.secureBoot = @{ enabled = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } }
-catch { $report.secureBoot = @{ enabled = $false } }
-
-# --- Measured boot (TPM 2.0 uses the SHA-256 PCR bank) ---
-$report.measuredBoot = @{ present = $true; pcrBank = "SHA-256" }
-
-# --- Disk encryption (BitLocker) ---
+# ------------------------------------------------------------- Secure Boot --
 try {
-  $bl     = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
-  $on     = ($bl.ProtectionStatus -eq 'On') -or ("$($bl.VolumeStatus)" -like 'FullyEncrypted*')
-  $method = "$($bl.EncryptionMethod)"
-  $bits   = if ($method -match '256') { 256 } elseif ($method -match '128') { 128 } else { 256 }
-  $report.diskEncryption = @{ enabled = [bool]$on; kind = "BitLocker"; cipher = $method; keyBits = $bits }
-} catch { $report.diskEncryption = @{ enabled = $false } }
+  $sb = [bool](Confirm-SecureBootUEFI -ErrorAction Stop)
+  $sbo = [ordered]@{ enabled = $sb; signatureAlgorithm = 'RSA-2048/SHA-256' }
+  try {
+    $db = Get-SecureBootUEFI -Name db -ErrorAction Stop
+    $txt = [Text.Encoding]::ASCII.GetString($db.Bytes)
+    $sbo.ca2023 = ($txt -match 'Windows UEFI CA 2023')
+    $sbo.dbCertificates = @(@('Microsoft Windows Production PCA 2011', 'Windows UEFI CA 2023', 'Microsoft UEFI CA 2023', 'Microsoft Corporation UEFI CA 2011') | Where-Object { $txt.Contains($_) })
+  } catch { }
+  $report.secureBoot = $sbo
+} catch {
+  # PlatformNotSupported = legacy BIOS (genuinely no Secure Boot); access
+  # denied = not elevated (unknown, so omit).
+  if ($_.Exception -is [PlatformNotSupportedException] -or ($isAdmin -and $_.Exception -isnot [UnauthorizedAccessException])) {
+    $report.secureBoot = @{ enabled = $false; note = 'Secure Boot unsupported (legacy BIOS) or disabled' }
+  }
+}
 
-# --- SSH host keys (OpenSSH server, if installed) ---
-$keys   = @()
-$sshDir = Join-Path $env:ProgramData "ssh"
-if (Test-Path $sshDir) {
-  Get-ChildItem (Join-Path $sshDir "ssh_host_*_key.pub") -ErrorAction SilentlyContinue | ForEach-Object {
-    $line = & ssh-keygen -lf $_.FullName 2>$null
-    if ($line) {
-      $parts = ($line -split '\s+')
-      $bits  = [int]($parts[0])
-      $typ   = ($parts[-1] -replace '[()]','')
-      switch ($typ) { 'RSA' { $typ = 'ssh-rsa' } 'ED25519' { $typ = 'ssh-ed25519' } 'ECDSA' { $typ = 'ecdsa-sha2' } }
-      $keys += @{ type = $typ; bits = $bits }
+# ---------------------------------------------------- measured boot (PCRs) --
+# The first event of the TCG boot log (Spec ID Event03) lists the active PCR
+# hash banks. Fall back to the TPM spec version if the log is unreadable.
+$banks = New-Object System.Collections.Generic.List[string]
+try {
+  $log = Get-ChildItem (Join-Path $env:SystemRoot 'Logs\MeasuredBoot\*.log') -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($log) {
+    $fs = [IO.File]::OpenRead($log.FullName); $buf = New-Object byte[] 512; [void]$fs.Read($buf, 0, 512); $fs.Close()
+    $evSize = [BitConverter]::ToUInt32($buf, 28); $ev = 32
+    if ([Text.Encoding]::ASCII.GetString($buf, $ev, 15) -eq 'Spec ID Event03') {
+      $n = [BitConverter]::ToUInt32($buf, $ev + 24)
+      for ($i = 0; $i -lt $n -and $i -lt 8; $i++) {
+        $id = [BitConverter]::ToUInt16($buf, $ev + 28 + 4 * $i)
+        switch ($id) { 4 { $banks.Add('SHA-1') } 11 { $banks.Add('SHA-256') } 12 { $banks.Add('SHA-384') } 13 { $banks.Add('SHA-512') } 18 { $banks.Add('SM3-256') } }
+      }
     }
   }
+} catch { }
+if ($banks.Count -gt 0) {
+  $report.measuredBoot = [ordered]@{ present = $true; pcrBank = ($banks -join ', '); source = 'tcg-log' }
+} elseif ($report.tpm.present) {
+  $report.measuredBoot = [ordered]@{ present = $true; pcrBank = $(if ($tpmVersion -like '1.2*') { 'SHA-1' } else { 'SHA-256' }); source = 'tpm-version' }
+}
+
+# ------------------------------------------------- disk encryption (BitLocker)
+try {
+  $vols = @(Get-BitLockerVolume -ErrorAction Stop)
+  $sys = $vols | Where-Object { $_.MountPoint -eq $env:SystemDrive } | Select-Object -First 1
+  $vinfo = @($vols | ForEach-Object { [ordered]@{ mountPoint = "$($_.MountPoint)"; volumeType = "$($_.VolumeType)"; protection = "$($_.ProtectionStatus)"; method = "$($_.EncryptionMethod)" } })
+  if ($sys) {
+    $on = ("$($sys.ProtectionStatus)" -eq 'On') -or ("$($sys.VolumeStatus)" -like 'FullyEncrypted*')
+    $method = "$($sys.EncryptionMethod)"
+    $bits = if ($method -match '256') { 256 } elseif ($method -match '128') { 128 } else { 256 }
+    $report.diskEncryption = [ordered]@{ enabled = [bool]$on; kind = 'BitLocker'; cipher = $method; keyBits = $bits; volumes = $vinfo }
+  }
+} catch {
+  # No BitLocker cmdlet = feature not installed (common on Windows Server):
+  # report unencrypted. A failure while unprivileged is "unknown": omit.
+  if (-not (Test-Cmd 'Get-BitLockerVolume') -or $isAdmin) {
+    $report.diskEncryption = [ordered]@{ enabled = $false; kind = 'none'; note = 'BitLocker not installed or not enabled; hypervisor / SAN-level encryption is not visible to the agent' }
+  }
+}
+
+# ---------------------------------------------- OS crypto provider (CNG PQC) --
+# Ask CNG directly whether the ML-KEM / ML-DSA / SLH-DSA providers exist
+# (Windows 11 24H2+ / Server 2025 with the Nov-2025+ updates).
+$osCrypto = [ordered]@{ provider = 'CNG'; mlKem = $null; mlDsa = $null; slhDsa = $null }
+if ($langMode -eq 'FullLanguage') {
+  try {
+    if (-not ('QwBcrypt' -as [type])) {
+      Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class QwBcrypt {
+  [DllImport("bcrypt.dll", CharSet = CharSet.Unicode)]
+  static extern int BCryptOpenAlgorithmProvider(out IntPtr h, string alg, string impl, uint flags);
+  [DllImport("bcrypt.dll")]
+  static extern int BCryptCloseAlgorithmProvider(IntPtr h, uint flags);
+  public static bool Has(string alg) {
+    IntPtr h; int s = BCryptOpenAlgorithmProvider(out h, alg, null, 0);
+    if (s == 0) { BCryptCloseAlgorithmProvider(h, 0); return true; }
+    return false;
+  }
+}
+'@
+    }
+    $osCrypto.mlKem  = [QwBcrypt]::Has('ML-KEM')
+    $osCrypto.mlDsa  = [QwBcrypt]::Has('ML-DSA')
+    $osCrypto.slhDsa = [QwBcrypt]::Has('SLH-DSA')
+    $osCrypto.detail = "Windows build $build."
+  } catch { $warnings.Add('CNG PQC check unavailable (Add-Type blocked)') }
+}
+$report.osCrypto = $osCrypto
+
+# --------------------------------------------------- SChannel TLS settings --
+$schRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
+$protoDefaults = [ordered]@{
+  'SSL 2.0' = $false
+  'SSL 3.0' = $false
+  # TLS 1.0/1.1 ship disabled by default from Windows 11 24H2 / Server 2025.
+  'TLS 1.0' = ($build -lt 26100)
+  'TLS 1.1' = ($build -lt 26100)
+  'TLS 1.2' = $true
+  # SChannel TLS 1.3: Windows Server 2022 (20348) and Windows 11 (22000) onward.
+  'TLS 1.3' = ($build -ge 20348)
+}
+$protocols = foreach ($p in $protoDefaults.Keys) {
+  $en = Get-Reg "$schRoot\$p\Server" 'Enabled'
+  $dbd = Get-Reg "$schRoot\$p\Server" 'DisabledByDefault'
+  if ($null -ne $en -or $null -ne $dbd) {
+    $enabled = (($null -eq $en) -or ($en -ne 0)) -and (($null -eq $dbd) -or ($dbd -eq 0))
+    [ordered]@{ name = $p; enabled = [bool]$enabled; source = 'registry' }
+  } else {
+    [ordered]@{ name = $p; enabled = [bool]$protoDefaults[$p]; source = 'default' }
+  }
+}
+$suites = @()
+if (Test-Cmd 'Get-TlsCipherSuite') { $suites = @(Get-TlsCipherSuite | ForEach-Object { $_ } | ForEach-Object { "$($_.Name)" } | Where-Object { $_ }) }
+if ($suites.Count -eq 0) {
+  $f = Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' 'Functions'
+  if (-not $f) { $f = Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' 'Functions' }
+  if ($f) { $suites = @(("$f" -split '[,\s]+') | Where-Object { $_ }) }
+}
+$groups = @()
+if (Test-Cmd 'Get-TlsEccCurve') { $groups = @(Get-TlsEccCurve | ForEach-Object { $_ } | ForEach-Object { "$_" } | Where-Object { $_ }) }
+$report.tlsConfig = [ordered]@{ stack = 'SChannel'; protocols = @($protocols); cipherSuites = $suites; groups = $groups }
+
+# ---------------------------------------------------------------- services --
+$svc = [ordered]@{}
+
+# RDP (Group Policy overrides the listener setting).
+$tsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+$rdpTcp = "$tsKey\WinStations\RDP-Tcp"
+$tsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+$rdpPort = Get-Reg $rdpTcp 'PortNumber'; if (-not $rdpPort) { $rdpPort = 3389 }
+$deny = Get-Reg $tsKey 'fDenyTSConnections'
+$polDeny = Get-Reg $tsPol 'fDenyTSConnections'; if ($null -ne $polDeny) { $deny = $polDeny }
+$layer = Get-Reg $tsPol 'SecurityLayer'; if ($null -eq $layer) { $layer = Get-Reg $rdpTcp 'SecurityLayer' }
+$nla = Get-Reg $tsPol 'UserAuthentication'; if ($null -eq $nla) { $nla = Get-Reg $rdpTcp 'UserAuthentication' }
+$minEnc = Get-Reg $tsPol 'MinEncryptionLevel'; if ($null -eq $minEnc) { $minEnc = Get-Reg $rdpTcp 'MinEncryptionLevel' }
+$svc.rdp = [ordered]@{
+  enabled            = ($deny -eq 0)
+  port               = [int]$rdpPort
+  securityLayer      = $(switch ($layer) { 0 { 'rdp' } 2 { 'tls' } default { 'negotiate' } })
+  nla                = $(if ($null -eq $nla) { $true } else { [bool]$nla })
+  minEncryptionLevel = $minEnc
+}
+
+# WinRM: listeners from the WSMan provider when possible, else the registry.
+if (Get-Service -Name WinRM -ErrorAction SilentlyContinue) {
+  $wl = New-Object System.Collections.Generic.List[object]
+  try {
+    Get-ChildItem WSMan:\localhost\Listener -ErrorAction Stop | ForEach-Object {
+      $keys = @($_.Keys); $t = ($keys | Where-Object { $_ -like 'Transport=*' }) -replace 'Transport=', ''
+      $port = (Get-ChildItem "WSMan:\localhost\Listener\$($_.Name)\Port" -ErrorAction SilentlyContinue).Value
+      $wl.Add([ordered]@{ transport = "$t"; port = $(if ($port) { [int]$port } else { $null }) })
+    }
+  } catch {
+    Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener' -ErrorAction SilentlyContinue | ForEach-Object {
+      $t = ($_.PSChildName -split '\+')[-1]
+      $wl.Add([ordered]@{ transport = "$t"; port = (Get-Reg $_.PSPath 'Port') })
+    }
+  }
+  $wsSvc = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Service'
+  $wsPol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service'
+  $unenc = Get-Reg $wsPol 'AllowUnencryptedTraffic'; if ($null -eq $unenc) { $unenc = Get-Reg $wsSvc 'allow_unencrypted' }
+  $basic = Get-Reg $wsPol 'AllowBasic'; if ($null -eq $basic) { $basic = Get-Reg $wsSvc 'auth_basic' }
+  try { $u = (Get-Item WSMan:\localhost\Service\AllowUnencrypted -ErrorAction Stop).Value; $unenc = ($u -eq 'true') } catch { }
+  try { $b = (Get-Item WSMan:\localhost\Service\Auth\Basic -ErrorAction Stop).Value; $basic = ($b -eq 'true') } catch { }
+  if ($wl.Count -gt 0) {
+    $svc.winrm = [ordered]@{ listeners = $wl.ToArray(); allowUnencrypted = [bool]$unenc; basicAuth = [bool]$basic }
+  }
+}
+
+# SMB server.
+try {
+  $smb = Get-SmbServerConfiguration -ErrorAction Stop
+  $svc.smb = [ordered]@{
+    smb1           = [bool]$smb.EnableSMB1Protocol
+    encryptData    = [bool]$smb.EncryptData
+    requireSigning = [bool]$smb.RequireSecuritySignature
+    ciphers        = $(if ($smb.PSObject.Properties['EncryptionCiphers']) { "$($smb.EncryptionCiphers)" } else { $null })
+  }
+} catch { }
+
+# Kerberos / NTLM.
+$svc.kerberos = [ordered]@{ supportedEncryptionTypes = (Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters' 'SupportedEncryptionTypes') }
+$svc.ntlm = [ordered]@{ lmCompatibilityLevel = (Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' 'LmCompatibilityLevel') }
+
+# Domain controller: LDAP signing / channel binding.
+if ($productType -eq 'domain_controller') {
+  $ntds = 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters'
+  $svc.ldap = [ordered]@{ serverIntegrity = (Get-Reg $ntds 'LDAPServerIntegrity'); channelBinding = (Get-Reg $ntds 'LdapEnforceChannelBinding') }
+}
+
+# AD CS: the CA's signing key and hash.
+$caKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+if (Test-Path $caKey) {
+  $cas = New-Object System.Collections.Generic.List[object]
+  Get-ChildItem $caKey -ErrorAction SilentlyContinue | ForEach-Object {
+    $name = $_.PSChildName; $csp = Join-Path $_.PSPath 'CSP'
+    $hash = Get-Reg $csp 'CNGHashAlgorithm'; if (-not $hash) { $hash = Get-Reg $csp 'HashAlgorithm' }
+    $ca = [ordered]@{ name = $name; hashAlgorithm = "$hash"; provider = "$(Get-Reg $csp 'Provider')" }
+    $thumbs = @(Get-Reg $_.PSPath 'CACertHash')
+    if ($thumbs.Count -gt 0) {
+      $tp = ("$($thumbs[-1])" -replace '[^0-9A-Fa-f]', '')
+      $cert = Get-Item "Cert:\LocalMachine\My\$tp" -ErrorAction SilentlyContinue
+      if ($cert) { $f = Get-CertFacts $cert; $ca.keyAlgorithm = $f.keyAlgorithm; $ca.keyBits = $f.keyBits; $ca.notAfter = $f.notAfter }
+    }
+    $cas.Add($ca)
+  }
+  if ($cas.Count -gt 0) { $svc.adcs = $cas.ToArray() }
+}
+
+# DNSSEC (DNS Server role).
+if ((Get-Service -Name DNS -ErrorAction SilentlyContinue) -and (Test-Cmd 'Get-DnsServerZone')) {
+  $keys = New-Object System.Collections.Generic.List[object]
+  Get-DnsServerZone -ErrorAction SilentlyContinue | Where-Object { $_.IsSigned } | ForEach-Object {
+    $z = $_.ZoneName
+    Get-DnsServerSigningKey -ZoneName $z -ErrorAction SilentlyContinue | ForEach-Object {
+      $keys.Add([ordered]@{ zone = $z; algorithm = "$($_.CryptoAlgorithm)"; keyType = "$($_.KeyType)"; keyLength = $_.KeyLength })
+    }
+  }
+  if ($keys.Count -gt 0) { $svc.dnssec = $keys.ToArray() }
+}
+
+# Hyper-V guests: vTPM / shielding / state + migration encryption.
+if ((Get-Service -Name vmms -ErrorAction SilentlyContinue) -and (Test-Cmd 'Get-VM')) {
+  $vms = New-Object System.Collections.Generic.List[object]
+  Get-VM -ErrorAction SilentlyContinue | Select-Object -First 200 | ForEach-Object {
+    $sec = Get-VMSecurity -VMName $_.Name -ErrorAction SilentlyContinue
+    $vms.Add([ordered]@{ name = "$($_.Name)"; state = "$($_.State)"; vtpm = [bool]$sec.TpmEnabled; shielded = [bool]$sec.Shielded; encryptState = [bool]$sec.EncryptStateAndVmMigrationTraffic })
+  }
+  if ($vms.Count -gt 0) { $svc.hyperv = [ordered]@{ vms = $vms.ToArray() } }
+}
+
+# OpenSSH server: effective key-exchange list.
+$sshd = Get-Command sshd -ErrorAction SilentlyContinue
+if (-not $sshd) { $p = Join-Path $env:SystemRoot 'System32\OpenSSH\sshd.exe'; if (Test-Path $p) { $sshd = Get-Item $p } }
+if ($sshd -and (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
+  $exe = if ($sshd.Source) { $sshd.Source } else { $sshd.FullName }
+  $kex = @()
+  $t = Invoke-Native $exe @('-T') | Where-Object { $_ -match '^kexalgorithms ' } | Select-Object -First 1
+  if ($t) { $kex = @(($t -replace '^kexalgorithms ', '') -split ',') }
+  if ($kex.Count -eq 0) {
+    $conf = Join-Path $env:ProgramData 'ssh\sshd_config'
+    $line = Get-Content $conf -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*KexAlgorithms\s' } | Select-Object -First 1
+    if ($line) { $kex = @(($line -replace '^\s*KexAlgorithms\s+', '').Trim() -split ',') }
+  }
+  $ver = (Invoke-Native 'ssh' @('-V') | Select-Object -First 1)
+  $svc.sshd = [ordered]@{ kexAlgorithms = $kex; version = "$ver" }
+}
+$report.serviceConfig = $svc
+
+# ------------------------------------------------------------ SSH host keys --
+$keys = @()
+$sshDir = Join-Path $env:ProgramData 'ssh'
+if (Test-Path $sshDir) {
+  $keys = @(Get-ChildItem (Join-Path $sshDir 'ssh_host_*_key.pub') -ErrorAction SilentlyContinue | ForEach-Object {
+    $line = Invoke-Native 'ssh-keygen' @('-lf', $_.FullName) | Select-Object -First 1
+    if ($line -and $line -match '^\d+') {
+      $parts = ($line -split '\s+'); $typ = ($parts[-1] -replace '[()]', '')
+      switch ($typ) { 'RSA' { $typ = 'ssh-rsa' } 'ED25519' { $typ = 'ssh-ed25519' } 'ECDSA' { $typ = 'ecdsa-sha2' } }
+      [ordered]@{ type = $typ; bits = [int]$parts[0] }
+    }
+  })
 }
 $report.sshHostKeys = $keys
 
-$json = $report | ConvertTo-Json -Depth 6
-Write-Host $json
-Invoke-RestMethod -Method Post -Uri "$($env:QW_URL)/api/endpoints/report" `
-  -ContentType 'application/json' `
-  -Headers @{ 'X-QW-Agent-Token' = $env:QW_TOKEN } `
-  -Body $json | Out-Null
-Write-Host "  -> reported to $env:QW_URL"
+# ------------------------------------------------- machine certificate stores
+$certs = New-Object System.Collections.Generic.List[object]
+foreach ($store in @('My', 'Remote Desktop', 'WebHosting')) {
+  Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Select-Object -First 150 | ForEach-Object {
+    $f = Get-CertFacts $_; $f.store = "LocalMachine\$store"; $certs.Add($f)
+  }
+}
+$report.certificates = $certs.ToArray()
+
+# ------------------------------------------------ listeners + crypto peers --
+$procNames = @{}
+function Get-ProcName([int]$id) {
+  if (-not $procNames.ContainsKey($id)) { $procNames[$id] = "$((Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName)" }
+  return $procNames[$id]
+}
+$listen = @{}
+if (Test-Cmd 'Get-NetTCPConnection') {
+  Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+    $port = [int]$_.LocalPort; $addr = "$($_.LocalAddress)"
+    $loop = ($addr -eq '127.0.0.1' -or $addr -eq '::1')
+    if (-not $listen.ContainsKey($port)) {
+      $listen[$port] = [ordered]@{ port = $port; address = $addr; addresses = @($addr); process = (Get-ProcName $_.OwningProcess); exposed = (-not $loop) }
+    } else {
+      $l = $listen[$port]; $l.addresses = @($l.addresses + $addr | Select-Object -Unique)
+      if (-not $loop) { $l.exposed = $true }
+    }
+  }
+} else {
+  # Fallback for hosts without the NetTCPIP module.
+  Invoke-Native 'netstat' @('-ano', '-p', 'TCP') | Where-Object { $_ -match '^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)' } | ForEach-Object {
+    $addr = $Matches[1]; $port = [int]$Matches[2]; $procId = [int]$Matches[3]
+    if (-not $listen.ContainsKey($port)) { $listen[$port] = [ordered]@{ port = $port; address = $addr; addresses = @($addr); process = (Get-ProcName $procId); exposed = ($addr -ne '127.0.0.1') } }
+  }
+}
+
+$cryptoPorts = @(22, 443, 465, 636, 853, 989, 990, 993, 995, 1433, 2376, 3269, 3389, 5061, 5432, 5986, 6443, 8443, 9443)
+$peers = @{}
+if (Test-Cmd 'Get-NetTCPConnection') {
+  Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object {
+    $cryptoPorts -contains [int]$_.RemotePort -and "$($_.RemoteAddress)" -notmatch '^(127\.|::1$|0\.0\.0\.0)'
+  } | ForEach-Object {
+    $k = "$($_.RemoteAddress):$($_.RemotePort)"
+    if ($peers.ContainsKey($k)) { $peers[$k]['count'] = $peers[$k]['count'] + 1 } else { $peers[$k] = [ordered]@{ remote = $k; process = (Get-ProcName $_.OwningProcess); count = 1 } }
+  }
+}
+$report.connections = @($peers.Values | Sort-Object { - $_['count'] } | Select-Object -First 50)
+
+# ---------------------------------------------------------- active probing --
+$TlsVersions = @{ 0x0304 = 'TLS 1.3'; 0x0303 = 'TLS 1.2'; 0x0302 = 'TLS 1.1'; 0x0301 = 'TLS 1.0'; 0x0300 = 'SSL 3.0' }
+$TlsGroups = @{ 0x11EC = 'X25519MLKEM768'; 0x11EB = 'SecP256r1MLKEM768'; 0x11ED = 'SecP384r1MLKEM1024'; 0x6399 = 'X25519Kyber768Draft00'; 0x001D = 'X25519'; 0x0017 = 'secp256r1'; 0x0018 = 'secp384r1'; 0x0019 = 'secp521r1'; 0x0100 = 'ffdhe2048'; 0x0101 = 'ffdhe3072' }
+$TlsSuites = @{
+  0x1301 = 'TLS_AES_128_GCM_SHA256'; 0x1302 = 'TLS_AES_256_GCM_SHA384'; 0x1303 = 'TLS_CHACHA20_POLY1305_SHA256'
+  0xC02B = 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256'; 0xC02C = 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384'
+  0xC02F = 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'; 0xC030 = 'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384'
+  0xCCA8 = 'TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256'; 0xCCA9 = 'TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256'
+  0xC023 = 'TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256'; 0xC024 = 'TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384'
+  0xC027 = 'TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256'; 0xC028 = 'TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384'
+  0xC009 = 'TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA'; 0xC00A = 'TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA'
+  0xC013 = 'TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA'; 0xC014 = 'TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA'
+  0x009E = 'TLS_DHE_RSA_WITH_AES_128_GCM_SHA256'; 0x009F = 'TLS_DHE_RSA_WITH_AES_256_GCM_SHA384'
+  0x009C = 'TLS_RSA_WITH_AES_128_GCM_SHA256'; 0x009D = 'TLS_RSA_WITH_AES_256_GCM_SHA384'
+  0x003C = 'TLS_RSA_WITH_AES_128_CBC_SHA256'; 0x003D = 'TLS_RSA_WITH_AES_256_CBC_SHA256'
+  0x002F = 'TLS_RSA_WITH_AES_128_CBC_SHA'; 0x0035 = 'TLS_RSA_WITH_AES_256_CBC_SHA'
+  0x000A = 'TLS_RSA_WITH_3DES_EDE_CBC_SHA'; 0x0005 = 'TLS_RSA_WITH_RC4_128_SHA'; 0x0004 = 'TLS_RSA_WITH_RC4_128_MD5'
+}
+$HrrRandom = 'CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C'
+
+function Put8($b, [int]$v) { $b.Add([byte]($v -band 0xFF)) }
+function Put16($b, [int]$v) { $b.Add([byte](($v -shr 8) -band 0xFF)); $b.Add([byte]($v -band 0xFF)) }
+function New-Buf { return , (New-Object 'System.Collections.Generic.List[byte]') }
+function Read-Exact($s, [int]$n) {
+  $buf = New-Object byte[] $n; $off = 0
+  while ($off -lt $n) { $r = $s.Read($buf, $off, $n - $off); if ($r -le 0) { throw 'connection closed' }; $off += $r }
+  return , $buf
+}
+
+function New-ClientHello([string]$sni) {
+  # A TLS 1.3-capable ClientHello that offers the PQC hybrid groups first and an
+  # EMPTY key_share, so a TLS 1.3 server must answer with a HelloRetryRequest
+  # naming the group it picked - no key material needed to learn whether it
+  # speaks X25519MLKEM768. TLS 1.2-only servers answer with a plain ServerHello.
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  $rand = New-Object byte[] 32; $rng.GetBytes($rand)
+  $sid = New-Object byte[] 32; $rng.GetBytes($sid)
+  $ext = New-Buf
+  if ($sni -and $sni -notmatch '^[0-9.:]+$') {
+    $n = [Text.Encoding]::ASCII.GetBytes($sni)
+    Put16 $ext 0x0000; Put16 $ext ($n.Length + 5); Put16 $ext ($n.Length + 3); Put8 $ext 0; Put16 $ext $n.Length; $ext.AddRange($n)
+  }
+  $groups = @(0x11EC, 0x11EB, 0x11ED, 0x6399, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101)
+  Put16 $ext 0x000A; Put16 $ext (2 + 2 * $groups.Count); Put16 $ext (2 * $groups.Count); foreach ($g in $groups) { Put16 $ext $g }
+  Put16 $ext 0x000B; Put16 $ext 2; Put8 $ext 1; Put8 $ext 0
+  $sigs = @(0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0904, 0x0905, 0x0906, 0x0201, 0x0203)
+  Put16 $ext 0x000D; Put16 $ext (2 + 2 * $sigs.Count); Put16 $ext (2 * $sigs.Count); foreach ($s in $sigs) { Put16 $ext $s }
+  Put16 $ext 0x002B; Put16 $ext 9; Put8 $ext 8; Put16 $ext 0x0304; Put16 $ext 0x0303; Put16 $ext 0x0302; Put16 $ext 0x0301
+  Put16 $ext 0x002D; Put16 $ext 2; Put8 $ext 1; Put8 $ext 1
+  Put16 $ext 0x0033; Put16 $ext 2; Put16 $ext 0
+  Put16 $ext 0xFF01; Put16 $ext 1; Put8 $ext 0
+  $body = New-Buf
+  Put16 $body 0x0303; $body.AddRange($rand); Put8 $body 32; $body.AddRange($sid)
+  $cs = @($TlsSuites.Keys | Sort-Object { if ($_ -ge 0x1301 -and $_ -le 0x1303) { 0 } else { 1 } })
+  Put16 $body (2 * $cs.Count); foreach ($c in $cs) { Put16 $body $c }
+  Put8 $body 1; Put8 $body 0
+  Put16 $body $ext.Count; $body.AddRange($ext.ToArray())
+  $hs = New-Buf; Put8 $hs 1; Put8 $hs (($body.Count -shr 16) -band 0xFF); Put16 $hs ($body.Count -band 0xFFFF); $hs.AddRange($body.ToArray())
+  $rec = New-Buf; Put8 $rec 0x16; Put16 $rec 0x0301; Put16 $rec $hs.Count; $rec.AddRange($hs.ToArray())
+  return , $rec.ToArray()
+}
+
+function Invoke-HelloProbe($stream, [string]$sni) {
+  $hello = New-ClientHello $sni
+  $stream.Write($hello, 0, $hello.Length); $stream.Flush()
+  $hdr = Read-Exact $stream 5
+  if ($hdr[0] -eq 0x15) { $a = Read-Exact $stream 2; return @{ ok = $false; error = "TLS alert $($a[1])" } }
+  if ($hdr[0] -ne 0x16) { return @{ ok = $false; error = 'not TLS' } }
+  $len = ([int]$hdr[3] -shl 8) -bor $hdr[4]
+  if ($len -lt 40 -or $len -gt 18432) { return @{ ok = $false; error = 'bad record' } }
+  $r = Read-Exact $stream $len
+  if ($r[0] -ne 2) { return @{ ok = $false; error = 'no ServerHello' } }
+  $p = 4
+  $ver = ([int]$r[$p] -shl 8) -bor $r[$p + 1]; $p += 2
+  $hrr = ([BitConverter]::ToString($r, $p, 32) -replace '-', '') -eq $HrrRandom; $p += 32
+  $p += 1 + $r[$p]
+  $suite = ([int]$r[$p] -shl 8) -bor $r[$p + 1]; $p += 3
+  $group = $null
+  if ($p + 2 -le $r.Length) {
+    $end = $p + 2 + (([int]$r[$p] -shl 8) -bor $r[$p + 1]); $p += 2
+    while ($p + 4 -le $end -and $p + 4 -le $r.Length) {
+      $t = ([int]$r[$p] -shl 8) -bor $r[$p + 1]; $l = ([int]$r[$p + 2] -shl 8) -bor $r[$p + 3]; $p += 4
+      if ($t -eq 0x002B -and $l -ge 2) { $ver = ([int]$r[$p] -shl 8) -bor $r[$p + 1] }
+      if ($t -eq 0x0033 -and $l -ge 2) { $group = ([int]$r[$p] -shl 8) -bor $r[$p + 1] }
+      $p += $l
+    }
+  }
+  $kx = $null
+  if ($null -ne $group) { $kx = $TlsGroups[[int]$group]; if (-not $kx) { $kx = ('group 0x{0:X4}' -f $group) } }
+  elseif ($TlsSuites.ContainsKey([int]$suite)) {
+    $n = $TlsSuites[[int]$suite]
+    $kx = if ($n -match '_ECDHE_') { 'ECDHE' } elseif ($n -match '_DHE_') { 'DHE' } elseif ($n -match '^TLS_RSA_') { 'RSA (static)' } else { $null }
+  }
+  return @{ ok = $true; version = $TlsVersions[[int]$ver]; suite = $TlsSuites[[int]$suite]; keyExchange = $kx; hrr = $hrr }
+}
+
+function Open-Probe([string]$addr, [int]$port, [int]$timeoutMs) {
+  $ip = [Net.IPAddress]::Parse($addr)
+  $c = New-Object Net.Sockets.TcpClient($ip.AddressFamily)
+  $iar = $c.BeginConnect($ip, $port, $null, $null)
+  if (-not $iar.AsyncWaitHandle.WaitOne($timeoutMs)) { $c.Close(); throw 'connect timeout' }
+  $c.EndConnect($iar)
+  $s = $c.GetStream(); $s.ReadTimeout = 3000; $s.WriteTimeout = 3000
+  return @{ client = $c; stream = $s }
+}
+
+function Invoke-RdpNegotiate($stream, [int]$requested) {
+  # X.224 Connection Request + RDP_NEG_REQ (MS-RDPBCGR 2.2.1.1).
+  $req = [byte[]](0x03, 0x00, 0x00, 0x13, 0x0E, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, ($requested -band 0xFF), 0x00, 0x00, 0x00)
+  $stream.Write($req, 0, $req.Length); $stream.Flush()
+  $h = Read-Exact $stream 4
+  $len = ([int]$h[2] -shl 8) -bor $h[3]
+  $rest = Read-Exact $stream ($len - 4)
+  if ($rest.Length -ge 15) {
+    $neg = $rest[($rest.Length - 8)..($rest.Length - 1)]
+    $val = [BitConverter]::ToUInt32([byte[]]$neg, 4)
+    if ($neg[0] -eq 2) { return @{ type = 'rsp'; value = $val } }
+    if ($neg[0] -eq 3) { return @{ type = 'failure'; value = $val } }
+  }
+  return @{ type = 'none'; value = 0 }
+}
+
+function Get-SslFacts($stream) {
+  $cb = [Net.Security.RemoteCertificateValidationCallback] { param($s, $c, $ch, $e) return $true }
+  $ssl = New-Object Net.Security.SslStream($stream, $false, $cb)
+  $protos = [Security.Authentication.SslProtocols]::Tls12 -bor [Security.Authentication.SslProtocols]::Tls11 -bor [Security.Authentication.SslProtocols]::Tls
+  try { $protos = $protos -bor [Security.Authentication.SslProtocols]::Tls13 } catch { }
+  $ssl.AuthenticateAsClient('localhost', $null, $protos, $false)
+  $f = [ordered]@{ tlsVersion = "$($ssl.SslProtocol)" -replace '^Tls', 'TLS ' -replace 'TLS 1(\d)', 'TLS 1.$1' -replace '^TLS $', 'TLS 1.0' }
+  try { if ($ssl.NegotiatedCipherSuite) { $f.cipher = "$($ssl.NegotiatedCipherSuite)" } } catch { }
+  if (-not $f.cipher) { $f.cipher = "$($ssl.CipherAlgorithm)-$($ssl.CipherStrength)" }
+  if ($ssl.RemoteCertificate) {
+    $c2 = New-Object Security.Cryptography.X509Certificates.X509Certificate2($ssl.RemoteCertificate)
+    $cf = Get-CertFacts $c2
+    $f.certSubject = $cf.subject; $f.certSignatureAlgorithm = $cf.signatureAlgorithm; $f.certKeyAlgorithm = $cf.keyAlgorithm; $f.certKeyBits = $cf.keyBits; $f.certNotAfter = $cf.notAfter
+  }
+  $ssl.Dispose()
+  return $f
+}
+
+function Invoke-ListenerProbe($l) {
+  $addr = "$($l.address)"
+  if ($addr -eq '0.0.0.0' -or $addr -eq '*') { $addr = '127.0.0.1' }
+  if ($addr -eq '::') { $addr = $(if (@($l.addresses) -contains '0.0.0.0') { '127.0.0.1' } else { '::1' }) }
+  $port = [int]$l.port
+  $probe = [ordered]@{ kind = 'none'; ok = $false }
+  try {
+    if ($port -eq [int]$rdpPort -or $l.process -eq 'TermService') {
+      $probe.kind = 'rdp'
+      # 1) Will the server accept Standard RDP Security (RC4) at all?
+      $c = Open-Probe $addr $port 1500
+      $n0 = Invoke-RdpNegotiate $c.stream 0; $c.client.Close()
+      $std = ($n0.type -eq 'none') -or ($n0.type -eq 'rsp' -and $n0.value -eq 0)
+      # 2) TLS + CredSSP: fingerprint the TLS layer.
+      $c = Open-Probe $addr $port 1500
+      $n = Invoke-RdpNegotiate $c.stream 11
+      if ($n.type -eq 'rsp' -and $n.value -ne 0) {
+        $h = Invoke-HelloProbe $c.stream ''; $c.client.Close()
+        $c = Open-Probe $addr $port 1500; [void](Invoke-RdpNegotiate $c.stream 11)
+        $s = Get-SslFacts $c.stream; foreach ($k in $s.Keys) { $probe[$k] = $s[$k] }
+        if ($h.ok) { $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; if ($h.suite) { $probe.cipher = $h.suite } }
+      }
+      $c.client.Close()
+      $probe.rdpSecurity = $(if ($std) { 'standard' } elseif ($n.value -band 10) { 'credssp' } else { 'tls' })
+      $probe.ok = $true
+      return $probe
+    }
+    if ($port -eq 5432 -or $l.process -match '^postgres') {
+      $probe.kind = 'tls'
+      $c = Open-Probe $addr $port 1500
+      $sslReq = [byte[]](0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F); $c.stream.Write($sslReq, 0, 8)
+      $a = Read-Exact $c.stream 1
+      if ($a[0] -ne 0x53) { $c.client.Close(); $probe.error = 'PostgreSQL refused SSL'; return $probe }
+      $h = Invoke-HelloProbe $c.stream ''; $c.client.Close()
+      $c = Open-Probe $addr $port 1500; $c.stream.Write($sslReq, 0, 8); [void](Read-Exact $c.stream 1)
+      $s = Get-SslFacts $c.stream; $c.client.Close()
+      foreach ($k in $s.Keys) { $probe[$k] = $s[$k] }
+      if ($h.ok) { $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; if ($h.suite) { $probe.cipher = $h.suite } }
+      $probe.ok = $true
+      return $probe
+    }
+    # Generic: does the server talk first (SSH / SMTP / FTP banner)?
+    $c = Open-Probe $addr $port 1500
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $c.stream.DataAvailable -and $sw.ElapsedMilliseconds -lt 400) { Start-Sleep -Milliseconds 40 }
+    if ($c.stream.DataAvailable) {
+      $buf = New-Object byte[] 256; $n = $c.stream.Read($buf, 0, 256); $c.client.Close()
+      $banner = (([Text.Encoding]::ASCII.GetString($buf, 0, $n) -split "`r?`n")[0] -replace '[^\x20-\x7E]', '').Trim()
+      if ($banner -like 'SSH-*') { $probe.kind = 'ssh'; $probe.banner = $banner; $probe.ok = $true }
+      else { $probe.kind = 'plaintext'; $probe.banner = $banner.Substring(0, [Math]::Min(80, $banner.Length)) }
+      return $probe
+    }
+    $h = Invoke-HelloProbe $c.stream 'localhost'; $c.client.Close()
+    if (-not $h.ok) { $probe.error = $h.error; return $probe }
+    $probe.kind = 'tls'; $probe.ok = $true
+    $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; $probe.cipher = $h.suite
+    try {
+      $c = Open-Probe $addr $port 1500
+      $s = Get-SslFacts $c.stream; $c.client.Close()
+      foreach ($k in @('certSubject', 'certSignatureAlgorithm', 'certKeyAlgorithm', 'certKeyBits', 'certNotAfter')) { if ($s[$k]) { $probe[$k] = $s[$k] } }
+      if (-not $probe.cipher) { $probe.cipher = $s.cipher }
+    } catch { }
+  } catch {
+    $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+    $probe.error = "$($ex.Message)".Split("`n")[0]
+  }
+  return $probe
+}
+
+# Ports whose protocol is known not to start with TLS (RPC, SMB, Kerberos,
+# plain LDAP, DNS, WinRM-HTTP) - nothing to fingerprint by a direct handshake.
+$skipPorts = @(53, 88, 111, 135, 139, 389, 445, 464, 593, 3268, 5040, 5357, 5985, 47001)
+$rpcProcs = @('lsass', 'wininit', 'services', 'spoolsv', 'svchost', 'dfsrs', 'ismserv', 'dns')
+
+# ---------------------------------------------------------- containers ------
+$engines = New-Object System.Collections.Generic.List[object]
+$items = New-Object System.Collections.Generic.List[object]
+$portToContainer = @{}
+
+function Get-EnvRuntimes([string[]]$envs) {
+  # Official images advertise their runtime versions in ENV.
+  $map = @{ OPENSSL_VERSION = 'openssl'; JAVA_VERSION = 'java'; NODE_VERSION = 'node'; PYTHON_VERSION = 'python'; GOLANG_VERSION = 'go'; GO_VERSION = 'go'; DOTNET_VERSION = 'dotnet'; ASPNET_VERSION = 'dotnet'; RUBY_VERSION = 'ruby'; PHP_VERSION = 'php' }
+  $out = @()
+  foreach ($e in $envs) {
+    $kv = "$e" -split '=', 2
+    if ($kv.Count -eq 2 -and $map.ContainsKey($kv[0]) -and $kv[1]) {
+      $out += [ordered]@{ name = $map[$kv[0]]; version = $kv[1]; source = 'image-env' }
+    }
+  }
+  return $out
+}
+
+# Read-only version probe run inside Linux containers / WSL distros. Contains
+# no double quotes on purpose: Windows PowerShell 5.1 does not escape them when
+# passing arguments to native executables.
+$probeScript = "echo '== openssl'; openssl version 2>&1 | head -1; echo '== node'; node -p process.versions.openssl 2>&1 | head -1; echo '== python'; python3 -c 'import ssl;print(ssl.OPENSSL_VERSION)' 2>&1 | head -1; echo '== java'; java -version 2>&1 | head -1; echo '== go'; go version 2>&1 | head -1; echo '== libs'; ls /usr/lib/*/libssl.so.* /lib/*/libssl.so.* /usr/lib/libssl.so.* /lib/libssl.so.* 2>/dev/null | head -5"
+
+function Convert-ExecOutput([string[]]$lines) {
+  $rts = @(); $cur = ''
+  foreach ($ln in $lines) {
+    if ($ln -like '== *') { $cur = $ln.Substring(3).Trim(); continue }
+    if (-not $ln -or $ln -match 'not found|No such file|command not found|executable file') { continue }
+    switch ($cur) {
+      'openssl' { if ($ln -match '^(OpenSSL|LibreSSL)\s+(\S+)') { $rts += [ordered]@{ name = $Matches[1].ToLower(); version = $Matches[2]; source = 'exec' } } }
+      'node' { if ($ln -match '^\d+\.\d+') { $rts += [ordered]@{ name = 'node'; tlsLibrary = "OpenSSL $ln"; source = 'exec' } } }
+      'python' { if ($ln -match '(OpenSSL|LibreSSL)\s+\S+') { $rts += [ordered]@{ name = 'python'; tlsLibrary = $Matches[0]; source = 'exec' } } }
+      'java' { if ($ln -match 'version "([^"]+)"') { $rts += [ordered]@{ name = 'java'; version = $Matches[1]; source = 'exec' } } }
+      'go' { if ($ln -match 'go(\d+\.\d+(\.\d+)?)') { $rts += [ordered]@{ name = 'go'; version = $Matches[1]; source = 'exec' } } }
+      'libs' { if ($ln -match 'libssl\.so\.(1\.0|1\.1|3)') { if (-not ($rts | Where-Object { $_.name -eq 'openssl' })) { $rts += [ordered]@{ name = 'openssl'; version = $(if ($Matches[1] -eq '3') { $null } else { $Matches[1] }); path = $ln; source = 'exec' } } } }
+    }
+  }
+  return $rts
+}
+
+if (Test-Cmd 'docker') {
+  $info = $null
+  try { $info = (Invoke-Native 'docker' @('info', '--format', '{{json .}}') | Select-Object -First 1) | ConvertFrom-Json } catch { }
+  if ($info -and $info.ServerVersion) {
+    $remote = $null; $remoteTls = $null
+    $dj = Join-Path $env:ProgramData 'docker\config\daemon.json'
+    if (Test-Path $dj) {
+      try {
+        $d = Get-Content $dj -Raw | ConvertFrom-Json
+        $tcp = @($d.hosts) | Where-Object { "$_" -like 'tcp://*' } | Select-Object -First 1
+        if ($tcp) { $remote = "$tcp"; $remoteTls = [bool]($d.tlsverify -or $d.tls) }
+      } catch { }
+    }
+    foreach ($ds in @((Join-Path $env:APPDATA 'Docker\settings-store.json'), (Join-Path $env:APPDATA 'Docker\settings.json'))) {
+      if (-not $remote -and (Test-Path $ds)) {
+        try { $s = Get-Content $ds -Raw | ConvertFrom-Json; if ($s.exposeDockerAPIOnTCP2375 -or $s.ExposeDockerAPIOnTCP2375) { $remote = 'tcp://localhost:2375'; $remoteTls = $false } } catch { }
+      }
+    }
+    $engines.Add([ordered]@{ name = 'docker'; version = "$($info.ServerVersion)"; osType = "$($info.OSType)"; isolation = "$($info.Isolation)"; remoteApi = $remote; remoteApiTls = $remoteTls })
+    $ps = Invoke-Native 'docker' @('ps', '--no-trunc', '--format', '{{json .}}') | Select-Object -First 50
+    foreach ($line in $ps) {
+      try { $ct = $line | ConvertFrom-Json } catch { continue }
+      if (-not $ct.ID) { continue }
+      $name = "$($ct.Names)"
+      $rts = @()
+      try {
+        $envs = (Invoke-Native 'docker' @('image', 'inspect', "$($ct.Image)", '--format', '{{json .Config.Env}}') | Select-Object -First 1) | ConvertFrom-Json
+        $rts = @(Get-EnvRuntimes @($envs))
+      } catch { }
+      if ($Mode -eq 'active' -and $ExecInside -and "$($info.OSType)" -eq 'linux') {
+        $out = Invoke-Native 'docker' @('exec', "$($ct.ID)", 'sh', '-c', $probeScript)
+        $ex = @(Convert-ExecOutput $out)
+        if ($ex.Count -gt 0) { $rts = @($ex) + @($rts | Where-Object { $n = $_.name; -not ($ex | Where-Object { $_.name -eq $n }) }) }
+      }
+      $items.Add([ordered]@{ name = $name; image = "$($ct.Image)"; engine = 'docker'; ports = "$($ct.Ports)"; state = "$($ct.State)"; runtimes = @($rts) })
+      foreach ($m in [regex]::Matches("$($ct.Ports)", ':(\d+)->')) { $portToContainer[[int]$m.Groups[1].Value] = $name }
+    }
+  }
+}
+
+if (Test-Cmd 'crictl') {
+  try {
+    $v = (Invoke-Native 'crictl' @('version') | Where-Object { $_ -match 'RuntimeVersion' } | Select-Object -First 1) -replace '.*RuntimeVersion:\s*', ''
+    $engines.Add([ordered]@{ name = 'containerd'; version = "$v"; osType = 'windows' })
+    $j = (Invoke-Native 'crictl' @('ps', '-o', 'json')) -join "`n" | ConvertFrom-Json
+    foreach ($ct in @($j.containers) | Select-Object -First 50) {
+      $items.Add([ordered]@{ name = "$($ct.metadata.name)"; image = "$($ct.image.image)"; engine = 'containerd'; state = "$($ct.state)"; runtimes = @() })
+    }
+  } catch { }
+}
+
+if (Test-Cmd 'podman') {
+  try {
+    $pv = ((Invoke-Native 'podman' @('version', '--format', '{{.Client.Version}}')) | Select-Object -First 1)
+    $j = (Invoke-Native 'podman' @('ps', '--format', 'json')) -join "`n" | ConvertFrom-Json
+    $engines.Add([ordered]@{ name = 'podman'; version = "$pv"; osType = 'linux' })
+    foreach ($ct in @($j) | Select-Object -First 50) {
+      $items.Add([ordered]@{ name = "$(@($ct.Names)[0])"; image = "$($ct.Image)"; engine = 'podman'; state = "$($ct.State)"; runtimes = @() })
+    }
+  } catch { }
+}
+
+if (Test-Cmd 'wsl.exe') {
+  $prevEnc = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = [Text.Encoding]::Unicode
+    $lines = Invoke-Native 'wsl.exe' @('-l', '-v') | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ }
+    [Console]::OutputEncoding = $prevEnc
+    $distros = @($lines | Select-Object -Skip 1 | ForEach-Object {
+      $parts = ($_ -replace '^\*\s*', '') -split '\s+'
+      if ($parts.Count -ge 3) { [ordered]@{ name = $parts[0]; state = $parts[1]; version = $parts[2] } }
+    })
+    if ($distros.Count -gt 0) {
+      $engines.Add([ordered]@{ name = 'wsl'; version = $null; osType = 'linux' })
+      foreach ($d in $distros) {
+        if ($d.name -like 'docker-desktop*') { continue }
+        $rts = @()
+        if ($Mode -eq 'active' -and $ExecInside -and $d.state -eq 'Running') {
+          $rts = @(Convert-ExecOutput (Invoke-Native 'wsl.exe' @('-d', $d.name, '-e', 'sh', '-c', $probeScript)))
+        }
+        $items.Add([ordered]@{ name = $d.name; image = "WSL$($d.version) distro"; engine = 'wsl'; state = $d.state; runtimes = $rts })
+      }
+    }
+  } catch { } finally { [Console]::OutputEncoding = $prevEnc }
+}
+if ($engines.Count -gt 0 -or $items.Count -gt 0) { $report.containers = [ordered]@{ engines = $engines.ToArray(); items = $items.ToArray() } }
+
+# ---------------------------------------------- listeners: annotate + probe --
+$listeners = New-Object System.Collections.Generic.List[object]
+$probed = 0
+foreach ($port in ($listen.Keys | Sort-Object)) {
+  $l = $listen[$port]
+  if ($portToContainer.ContainsKey($port)) { $l.container = $portToContainer[$port] }
+  if ($Mode -eq 'active' -and $langMode -eq 'FullLanguage' -and $probed -lt $MaxProbes) {
+    $skip = ($skipPorts -contains $port) -or ($port -ge 49152 -and $rpcProcs -contains $l.process)
+    if (-not $skip) { $l.probe = Invoke-ListenerProbe $l; $probed++ }
+  }
+  $l.Remove('addresses')
+  $listeners.Add($l)
+}
+$report.listeners = $listeners.ToArray()
+
+# ------------------------------------------------------------ runtimes ------
+$runtimes = New-Object System.Collections.Generic.List[object]
+function Add-Runtime($h) { if ($h) { $runtimes.Add($h) } }
+
+if (Test-Cmd 'openssl') {
+  $v = Invoke-Native 'openssl' @('version') | Select-Object -First 1
+  if ($v -match '^(OpenSSL|LibreSSL)\s+(\S+)') { Add-Runtime ([ordered]@{ name = $Matches[1].ToLower(); version = $Matches[2]; path = (Get-Command openssl).Source; source = 'path' }) }
+}
+if (-not $SkipBundled) {
+  # Applications that ship their own OpenSSL - the long tail of stale libcrypto.
+  $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:SystemDrive 'ProgramData\chocolatey'), (Join-Path $env:SystemDrive 'tools')) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+  $found = 0
+  foreach ($root in $roots) {
+    $hits = Invoke-Native 'cmd.exe' @('/d', '/c', "dir /s /b /a-d `"$root\libcrypto*.dll`" `"$root\libeay32.dll`" 2>nul")
+    foreach ($h in $hits) {
+      if ($found -ge 100 -or -not (Test-Path -LiteralPath $h)) { continue }
+      $fi = Get-Item -LiteralPath $h
+      $ver = "$($fi.VersionInfo.ProductVersion)".Trim()
+      if (-not $ver -or $ver -notmatch '^\d') {
+        $ver = if ($fi.Name -match 'libeay32') { '1.0.2' } elseif ($fi.Name -match '1_1') { '1.1.1' } else { $null }
+      }
+      Add-Runtime ([ordered]@{ name = 'openssl'; version = $ver; path = $h; source = 'bundled' }); $found++
+    }
+  }
+}
+
+# .NET (Core / 5+): runtime folders, no execution needed.
+$netRoots = @((Join-Path $env:ProgramFiles 'dotnet\shared\Microsoft.NETCore.App'))
+if (Test-Cmd 'dotnet') { $netRoots += (Join-Path (Split-Path (Get-Command dotnet).Source) 'shared\Microsoft.NETCore.App') }
+$netSeen = @{}
+foreach ($r in ($netRoots | Select-Object -Unique)) {
+  Get-ChildItem $r -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    if (-not $netSeen.ContainsKey($_.Name)) { $netSeen[$_.Name] = 1; Add-Runtime ([ordered]@{ name = 'dotnet'; version = $_.Name; path = $_.FullName; source = 'path' }) }
+  }
+}
+$ndp = Get-Reg 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' 'Release'
+if ($ndp) {
+  $fx = if ($ndp -ge 533320) { '4.8.1' } elseif ($ndp -ge 528040) { '4.8' } elseif ($ndp -ge 461808) { '4.7.2' } elseif ($ndp -ge 461308) { '4.7.1' } elseif ($ndp -ge 460798) { '4.7' } else { '4.6' }
+  Add-Runtime ([ordered]@{ name = 'dotnet-framework'; version = $fx; source = 'registry' })
+}
+
+# Java: every JDK/JRE install's `release` file (Oracle, Adoptium, Microsoft, Zulu, Corretto ...).
+$javaSeen = @{}
+$javaDirs = @()
+foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+  $javaDirs += @(Get-ChildItem -Path (Join-Path $pf '*\*\release') -File -ErrorAction SilentlyContinue)
+}
+if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'release'))) { $javaDirs += Get-Item (Join-Path $env:JAVA_HOME 'release') }
+foreach ($rf in $javaDirs) {
+  $line = Get-Content $rf.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^JAVA_VERSION=' } | Select-Object -First 1
+  if ($line) {
+    $jv = ($line -replace '^JAVA_VERSION=', '').Trim('"')
+    $dir = $rf.DirectoryName
+    if (-not $javaSeen.ContainsKey($dir)) { $javaSeen[$dir] = 1; Add-Runtime ([ordered]@{ name = 'java'; version = $jv; path = $dir; source = 'path' }) }
+  }
+}
+
+if (Test-Cmd 'node') {
+  $o = Invoke-Native 'node' @('-p', "process.version+' '+process.versions.openssl") | Select-Object -First 1
+  if ($o -match '^v?(\S+)\s+(\S+)') { Add-Runtime ([ordered]@{ name = 'node'; version = $Matches[1]; tlsLibrary = "OpenSSL $($Matches[2])"; path = (Get-Command node).Source; source = 'path' }) }
+}
+foreach ($py in @('python', 'python3', 'py')) {
+  $cmd = Get-Command $py -ErrorAction SilentlyContinue
+  if (-not $cmd -or $cmd.Source -match 'WindowsApps') { continue }
+  $o = Invoke-Native $cmd.Source @('-c', 'import ssl,sys;print(sys.version.split()[0]);print(ssl.OPENSSL_VERSION)')
+  if ($o.Count -ge 2 -and $o[0] -match '^\d') { Add-Runtime ([ordered]@{ name = 'python'; version = $o[0]; tlsLibrary = $o[1]; path = $cmd.Source; source = 'path' }); break }
+}
+$goVer = $null
+$gv = Join-Path $env:ProgramFiles 'Go\VERSION'
+if (Test-Path $gv) { $goVer = (Get-Content $gv -TotalCount 1) }
+elseif (Test-Cmd 'go') { $goVer = ((Invoke-Native 'go' @('version') | Select-Object -First 1) -replace '^go version\s+', '' -split '\s')[0] }
+if ($goVer) { Add-Runtime ([ordered]@{ name = 'go'; version = "$goVer"; source = 'path' }) }
+$report.runtimes = $runtimes.ToArray()
+
+$report.warnings = $warnings.ToArray()
+
+# ------------------------------------------------------------------ report --
+$json = $report | ConvertTo-Json -Depth 10
+if ($OutFile) { [IO.File]::WriteAllText($OutFile, $json, (New-Object Text.UTF8Encoding($false))) }
+if ($DryRun) { Write-Output $json; return }
+
+Write-Host "QuantaWatch agent $AgentVersion - $($report.hostname) ($($report.os)), $Mode mode"
+Write-Host ("  {0} listeners ({1} probed), {2} certificates, {3} runtimes, {4} containers" -f $listeners.Count, $probed, $certs.Count, $runtimes.Count, $items.Count)
+foreach ($w in $warnings) { Write-Host "  note: $w" }
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$irmArgs = @{
+  Method      = 'Post'
+  Uri         = "$($QwUrl.TrimEnd('/'))/api/endpoints/report"
+  ContentType = 'application/json; charset=utf-8'
+  Headers     = @{ 'X-QW-Agent-Token' = $QwToken }
+  Body        = [Text.Encoding]::UTF8.GetBytes($json)
+}
+if ($Insecure) {
+  if ($PSVersionTable.PSVersion.Major -ge 6) { $irmArgs.SkipCertificateCheck = $true }
+  else { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+}
+try {
+  $resp = Invoke-RestMethod @irmArgs -ErrorAction Stop
+  Write-Host "  -> reported to $QwUrl : posture $($resp.pqcStatus), $($resp.components) components, $($resp.findings) findings"
+} catch {
+  Write-Error -ErrorAction Continue "report failed: $($_.Exception.Message)"
+  if ($QwIsFile) { exit 3 } else { return }
+}
+}

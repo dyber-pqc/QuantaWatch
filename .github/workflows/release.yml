@@ -141,6 +141,39 @@ jobs:
           malware_block: false
           environment_name: PROD
 
+      # Authenticode-sign the Windows host-agent scripts too: hardened Windows
+      # Server / Datacenter hosts often enforce an AllSigned execution policy
+      # (by GPO, which overrides -ExecutionPolicy Bypass on the scheduled task).
+      - name: Sign host agent script (SSL.com eSigner)
+        if: ${{ runner.os == 'Windows' && env.ES_USERNAME != '' }}
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@v1.3.2
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/deploy/agent/qw-agent.ps1
+          override: true
+          malware_block: false
+          environment_name: PROD
+
+      - name: Sign agent task installer (SSL.com eSigner)
+        if: ${{ runner.os == 'Windows' && env.ES_USERNAME != '' }}
+        continue-on-error: true
+        uses: sslcom/esigner-codesign@v1.3.2
+        with:
+          command: sign
+          username: ${{ secrets.ES_USERNAME }}
+          password: ${{ secrets.ES_PASSWORD }}
+          credential_id: ${{ secrets.ES_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ES_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/deploy/agent/install-agent-task.ps1
+          override: true
+          malware_block: false
+          environment_name: PROD
+
       - name: Warn if eSigner signing is not configured
         if: ${{ runner.os == 'Windows' && env.ES_USERNAME == '' }}
         run: echo "::warning::ES_USERNAME not set - shipping an UNSIGNED desktop exe + MSI + setup.exe. Configure SSL.com eSigner secrets. See docs/RELEASES.md."
@@ -168,6 +201,8 @@ jobs:
             target/release/quantawatch-desktop.exe
             target/wix/quantawatch-desktop.msi
             target/inno/quantawatch-desktop-setup.exe
+            deploy/agent/qw-agent.ps1
+            deploy/agent/install-agent-task.ps1
 
   docker:
     name: Docker Build & Push (${{ matrix.component }})
@@ -285,9 +320,19 @@ jobs:
           for d in artifacts/*/; do
             plat="$(basename "$d")"
             find "$d" -type f | while read -r f; do
-              cp "$f" "dist/${plat}-$(basename "$f")"
+              case "$(basename "$f")" in
+                # Host-agent scripts keep their own names (they are the same
+                # on every platform; the Windows bundle carries the signed .ps1).
+                qw-agent.ps1|install-agent-task.ps1) cp "$f" "dist/$(basename "$f")" ;;
+                *) cp "$f" "dist/${plat}-$(basename "$f")" ;;
+              esac
             done
           done
+          # The POSIX host agent (Linux / macOS).
+          cp deploy/agent/qw-agent.sh dist/qw-agent.sh
+          # Fall back to the unsigned scripts if the Windows bundle lacked them.
+          [ -f dist/qw-agent.ps1 ] || cp deploy/agent/qw-agent.ps1 dist/
+          [ -f dist/install-agent-task.ps1 ] || cp deploy/agent/install-agent-task.ps1 dist/
           cd dist
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
