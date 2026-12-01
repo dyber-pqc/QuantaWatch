@@ -228,7 +228,9 @@ elif have netstat; then PEERS_RAW=$(netstat -an -p tcp 2>/dev/null | awk '/ESTAB
 PEERS_RAW=$(printf '%s\n' "$PEERS_RAW" | grep -vE '^(127\.|\[::1\]|::1)' | while read -r peer; do
   [ -n "$peer" ] || continue
   pp=${peer##*:}
-  case "$CRYPTO_PORTS" in *" $pp "*) printf '%s\n' "$peer" ;; esac
+  # Leading "(" on the pattern: bash 3.2 (macOS /bin/sh) mis-parses a bare
+  # `pat)` inside $( ... ) as the end of the command substitution.
+  case "$CRYPTO_PORTS" in (*" $pp "*) printf '%s\n' "$peer" ;; esac
 done | sort | uniq -c | sort -rn | head -50)
 printf '%s\n' "$PEERS_RAW" | while read -r cnt peer; do
   [ -n "${peer:-}" ] && printf '{"remote":%s,"count":%s}\n' "$(jstr "$peer")" "$(jnum "$cnt")"
