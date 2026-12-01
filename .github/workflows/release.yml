@@ -50,12 +50,12 @@ jobs:
       # --locked: build exactly the committed Cargo.lock, so deps can't drift.
       - name: Build release binaries (Unix)
         if: runner.os != 'Windows'
-        run: cargo build --release --locked -p qw-gateway -p qw-cli
+        run: cargo build --release --locked -p qw-gateway --features qw-gateway/ml -p qw-cli
 
       # On Windows we additionally ship the native desktop app (egui).
       - name: Build release binaries (Windows)
         if: runner.os == 'Windows'
-        run: cargo build --release --locked -p qw-gateway -p qw-cli -p qw-desktop
+        run: cargo build --release --locked -p qw-gateway --features qw-gateway/ml -p qw-cli -p qw-desktop
 
       # Authenticode-sign the desktop exe *before* packaging so the MSI/Inno
       # installers embed a signed binary. SSL.com EV certs live on a cloud HSM
@@ -356,6 +356,9 @@ jobs:
           # Fall back to the unsigned scripts if the Windows bundle lacked them.
           [ -f dist/qw-agent.ps1 ] || cp deploy/agent/qw-agent.ps1 dist/
           [ -f dist/install-agent-task.ps1 ] || cp deploy/agent/install-agent-task.ps1 dist/
+          # Bundled prompt-injection classifier (weights, vocab, model card),
+          # covered by SHA256SUMS and its signatures like every other asset.
+          tar -czf dist/quantawatch-prompt-injection-model.tar.gz -C models prompt-injection
           cd dist
           sha256sum * > SHA256SUMS
           cat SHA256SUMS

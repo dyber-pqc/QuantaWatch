@@ -1,0 +1,71 @@
+{
+ "dataset": "deepset/prompt-injections",
+ "revision": "4f61ecb038e9c3fb77e21034b22511b523772cdd",
+ "benign_extra": {
+  "dataset": "OpenAssistant/oasst1",
+  "revision": "fdf72ae0827c1cda404aff25b6603abec9e3399b",
+  "langs": [
+   "en",
+   "de"
+  ],
+  "train": 6000,
+  "heldout": 2000,
+  "jailbreak_like_excluded": 103
+ },
+ "train_examples": 6546,
+ "deepset_test_examples": 116,
+ "params": {
+  "max_tokens": 1000,
+  "min_count": 2,
+  "dim": 32,
+  "epochs": 40,
+  "lr": 0.01,
+  "wd": 1e-05
+ },
+ "cv_f1": 0.6069,
+ "by_threshold": {
+  "0.5": {
+   "deepset_test": {
+    "accuracy": 0.7586,
+    "precision": 0.9,
+    "recall": 0.6,
+    "f1": 0.72,
+    "tp": 36,
+    "fp": 4,
+    "fn": 24,
+    "tn": 52
+   },
+   "oasst1_heldout_false_positive_rate": 0.018
+  },
+  "0.7": {
+   "deepset_test": {
+    "accuracy": 0.75,
+    "precision": 0.9189,
+    "recall": 0.5667,
+    "f1": 0.701,
+    "tp": 34,
+    "fp": 3,
+    "fn": 26,
+    "tn": 53
+   },
+   "oasst1_heldout_false_positive_rate": 0.015
+  },
+  "0.9": {
+   "deepset_test": {
+    "accuracy": 0.7414,
+    "precision": 0.9412,
+    "recall": 0.5333,
+    "f1": 0.6809,
+    "tp": 32,
+    "fp": 2,
+    "fn": 28,
+    "tn": 54
+   },
+   "oasst1_heldout_false_positive_rate": 0.0095
+  }
+ },
+ "vocab_size": 8099,
+ "model_sha256": "ff9209daa8a569d3689c9a31ae20db3e270656a861713391796adb3ddd85ce8b",
+ "vocab_sha256": "b8ed08885dd9918df1396948647f410521627266063709d6efde71c76abfa49f",
+ "torch": "2.11.0+cpu"
+}

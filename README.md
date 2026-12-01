@@ -106,7 +106,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - YAML **policy engine** (default-deny, per-agent model/tool/provider ACLs).
 - **Threat detection** on requests and responses: regex patterns plus
   model-free heuristics (invisible-character and homoglyph obfuscation, encoded
-  payloads, and paraphrased instruction-overrides).
+  payloads, and paraphrased instruction-overrides), and an optional bundled
+  **semantic classifier** ([`models/prompt-injection`](models/prompt-injection/MODEL_CARD.md))
+  that catches overrides the patterns miss.
 - **Data-path resilience** &mdash; per-request timeouts, retry-on-transport-error,
   and a per-provider circuit breaker.
 - **Tamper-evident audit log** &mdash; every event is ML-DSA-65 signed and linked
@@ -191,7 +193,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 |-------|---------|
 | [`qw-crypto`](crates/qw-crypto/) | ML-DSA-65 signing (FIPS 204), ML-KEM-768 (FIPS 203), SHA3-256, Merkle trees, Argon2id |
 | [`qw-policy`](crates/qw-policy/) | YAML policy engine, per-agent ACLs, default-deny |
-| [`qw-monitor`](crates/qw-monitor/) | Threat detection: regex + model-free heuristics |
+| [`qw-monitor`](crates/qw-monitor/) | Threat detection: regex + model-free heuristics, optional semantic classifier (`ml` feature) |
 | [`qw-audit`](crates/qw-audit/) | Append-only, PQC-signed, hash-chained audit log with Merkle batching |
 | [`qw-scanner`](crates/qw-scanner/) | TLS / dependency / certificate / code scanners, OID resolution |
 | [`qw-cbom`](crates/qw-cbom/) | CycloneDX CBOM, posture scoring, compliance, migration planner |
@@ -359,11 +361,15 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   verifiers pin its fingerprint on first use. AWS Nitro / SEV-SNP / TDX
   reports are not wired in. The default provider is still software
   (`software-ml-dsa-65`), and every provider reports its actual type.
-- **Detection is pattern + heuristic based by default.** It catches known
-  phrasings, obfuscation, and paraphrased overrides. An **optional trained
-  classifier** slots in behind the `ml` build feature
-  (`monitor.ml.enabled` + a model on disk) — the plumbing and enforcement are
-  shipped and tested, but **no model is bundled**; you supply the weights.
+- **Detection is pattern + heuristic based by default; the bundled classifier
+  is small.** The regex / heuristic detectors catch known phrasings,
+  obfuscation, and paraphrased overrides. A trained classifier ships with
+  releases ([model card](models/prompt-injection/MODEL_CARD.md); off until
+  `monitor.ml.enabled`), but it is a ~1 MB bag-of-words model trained on public
+  data (deepset/prompt-injections + OpenAssistant oasst1), English and German
+  only: 90% precision / 60% recall on the deepset test split and 1.8% false
+  positives on held-out ordinary prompts. It adds coverage; it is not a
+  transformer-grade detector, and you can swap in your own weights.
 - **Storage tiers.** The single-node default is embedded SQLite (a
   `ReadWriteOnce` volume). For **horizontal scale-out**, point every replica at a
   shared PostgreSQL / FortressQL store and share the signing identity

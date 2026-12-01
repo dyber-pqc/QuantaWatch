@@ -74,6 +74,11 @@ jobs:
       - name: Test (ml feature)
         run: cargo test -p qw-monitor --features ml
 
+      # The bundled model (models/prompt-injection) end to end through the
+      # proxy: blocks a paraphrased override the regex detectors miss.
+      - name: Test bundled model through the gateway
+        run: cargo test -p qw-gateway --features ml --test integration_test bundled_ml
+
   windows-desktop:
     name: Windows Desktop
     runs-on: windows-latest

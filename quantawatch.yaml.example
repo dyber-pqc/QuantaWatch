@@ -144,10 +144,16 @@ monitor:
   # gateway built with `--features ml` AND a model on disk; if enabled without
   # both, the gateway refuses to start rather than silently skip it. No model is
   # bundled — supply your own (safetensors weights + a JSON `{"token": id}` vocab).
+  # Optional semantic prompt-injection classifier, run alongside the regex and
+  # heuristic detectors. Release binaries and the Docker image are built with
+  # the `ml` feature and ship a trained model (models/prompt-injection/; in the
+  # image /app/models/prompt-injection/). Read its MODEL_CARD.md first: it is a
+  # small bag-of-words model (EN/DE) with ~1.8% false positives on ordinary
+  # prompts at threshold 0.5.
   ml:
     enabled: false
-    model_path: ""        # e.g. ./models/injection.safetensors
-    tokenizer_path: ""    # e.g. ./models/vocab.json
+    model_path: ""        # e.g. ./models/prompt-injection/model.safetensors
+    tokenizer_path: ""    # e.g. ./models/prompt-injection/vocab.json
     threshold: 0.5        # P(injection) at/above which text is flagged
     severity: high        # severity assigned to a positive detection
     max_chars: 4000       # truncate longer input before classifying

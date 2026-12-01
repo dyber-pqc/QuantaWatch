@@ -21,3 +21,4 @@
 *.jpg  binary
 *.ico  binary
 *.svg  text eol=lf
+*.safetensors binary

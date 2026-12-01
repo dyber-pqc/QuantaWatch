@@ -9,8 +9,9 @@ COPY crates/ crates/
 # build context or the compile fails with "couldn't read .../deploy/agent/...".
 COPY deploy/agent/ deploy/agent/
 
-# Build release binary
-RUN cargo build --release -p qw-gateway -p qw-cli
+# Build release binary. The `ml` feature compiles the semantic prompt-injection
+# classifier backend; it stays off at runtime unless monitor.ml.enabled is set.
+RUN cargo build --release --locked -p qw-gateway --features qw-gateway/ml -p qw-cli
 
 # Stage 2: Runtime image
 FROM debian:bookworm-slim AS runtime
@@ -28,6 +29,8 @@ WORKDIR /app
 COPY --from=builder /build/target/release/quantawatch /app/quantawatch
 COPY --from=builder /build/target/release/qw /app/qw
 COPY quantawatch.yaml.example /app/quantawatch.yaml
+# Bundled prompt-injection classifier (see models/prompt-injection/MODEL_CARD.md).
+COPY models/prompt-injection/ /app/models/prompt-injection/
 
 # Create directories
 RUN mkdir -p /app/audit /app/keys && chown -R quantawatch:quantawatch /app

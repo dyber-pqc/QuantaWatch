@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added — bundled prompt-injection classifier
+
+- **Trained semantic detector** in `models/prompt-injection/` for the existing
+  `monitor.ml` seam: a ~1 MB mean-pooled embedding + linear classifier (English
+  and German) trained on deepset/prompt-injections plus 6,000 benign
+  OpenAssistant oasst1 prompts (both Apache-2.0, pinned revisions). At the
+  default 0.5 threshold: 90% precision / 60% recall on the deepset test split
+  and 1.8% false positives on 2,000 held-out ordinary prompts; it blocks
+  paraphrased overrides the regex detectors miss. Data, metrics and limits are
+  in its `MODEL_CARD.md`; `tools/ml/train_prompt_injection.py` reproduces the
+  weights. Off unless `monitor.ml.enabled`.
+- Release binaries and the gateway Docker image are built with the `ml`
+  feature; the image carries the model at `/app/models/prompt-injection/` and
+  each release attaches `quantawatch-prompt-injection-model.tar.gz`.
+- Tests: the candle backend reproduces the Python training-time probabilities
+  to 1e-4, and a gateway integration test blocks a paraphrased injection end to
+  end through the proxy.
+
 ### Cryptographic Posture Management
 
 - **Scanners** — TLS endpoints, X.509 certificates, dependency manifests
