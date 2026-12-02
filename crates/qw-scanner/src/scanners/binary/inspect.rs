@@ -1,0 +1,941 @@
+//! Per-file crypto-library detection shared by the binary and image scanners.
+//!
+//! Input is one file (path inside the artifact + bytes); output is zero or
+//! more [`Detection`]s. Sources, strongest first: OS package databases,
+//! embedded version strings, Go build info, .NET metadata, Java
+//! MANIFEST/pom.properties, Python dist-info, then sonames/import names.
+
+use super::{dotnet, goinfo, pkgdb, zipread};
+use crate::scanners::cryptolib::ids;
+use regex::bytes::Regex;
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detection {
+    /// Component id from [`crate::scanners::cryptolib::ids`] (or a Go module path).
+    pub component: String,
+    pub version: Option<String>,
+    /// Path inside the artifact.
+    pub path: String,
+    /// Where the fact came from: "apk-db", "dpkg-db", "version-string",
+    /// "go-buildinfo", "dotnet-metadata", "deps.json", "pom.properties",
+    /// "manifest", "dist-info", "soname", "jdk-release", "image-env", ...
+    pub source: &'static str,
+    /// "package", "shared-library", "static", "runtime", "module",
+    /// "consumer" (links against it dynamically), "shaded", "reference".
+    pub linkage: &'static str,
+    pub extra: Vec<(String, String)>,
+}
+
+impl Detection {
+    fn new(
+        component: &str,
+        version: Option<String>,
+        path: &str,
+        source: &'static str,
+        linkage: &'static str,
+    ) -> Self {
+        Self {
+            component: component.to_string(),
+            version: version.map(|v| canonical_version(component, &v)),
+            path: path.to_string(),
+            source,
+            linkage,
+            extra: vec![],
+        }
+    }
+    fn with(mut self, k: &str, v: impl Into<String>) -> Self {
+        self.extra.push((k.to_string(), v.into()));
+        self
+    }
+}
+
+/// Normalize version spellings so the same release from different sources
+/// aggregates: "go1.22.5" / "1.22.5", "jdk-21.0.5+11" / "21.0.5",
+/// "v0.31.0" / "0.31.0". OpenSSL letter releases ("1.1.1w") keep the letter.
+pub fn canonical_version(component: &str, raw: &str) -> String {
+    let mut s = raw.trim();
+    for p in ["go", "jdk-", "jdk", "v", "V"] {
+        if let Some(r) = s.strip_prefix(p) {
+            if r.starts_with(|c: char| c.is_ascii_digit()) {
+                s = r;
+                break;
+            }
+        }
+    }
+    let keep_letters = component == ids::OPENSSL;
+    let end = s
+        .char_indices()
+        .find(|(_, c)| {
+            !(c.is_ascii_digit() || *c == '.' || (keep_letters && c.is_ascii_lowercase()))
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    let out = s[..end].trim_end_matches('.');
+    if out.is_empty() {
+        raw.trim().to_string()
+    } else {
+        out.to_string()
+    }
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Executable / shared-object magic (ELF, PE, thin Mach-O).
+pub fn is_executable(head: &[u8]) -> bool {
+    head.starts_with(b"\x7fELF")
+        || head.starts_with(b"MZ")
+        || head.starts_with(&[0xfe, 0xed, 0xfa, 0xce])
+        || head.starts_with(&[0xfe, 0xed, 0xfa, 0xcf])
+        || head.starts_with(&[0xce, 0xfa, 0xed, 0xfe])
+        || head.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+}
+
+fn is_pkg_db(path: &str) -> bool {
+    let p = path.trim_start_matches(['.', '/']);
+    p == "lib/apk/db/installed"
+        || p == "var/lib/dpkg/status"
+        || (p.starts_with("var/lib/dpkg/status.d/") && !p.ends_with(".md5sums"))
+}
+
+/// Decide from the name alone whether a file is worth reading. Executables
+/// are selected separately by magic (see [`is_executable`]).
+pub fn wanted_by_name(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = basename(&lower);
+    is_pkg_db(&lower)
+        || [
+            ".jar",
+            ".war",
+            ".ear",
+            ".whl",
+            ".nupkg",
+            ".deps.json",
+            ".runtimeconfig.json",
+        ]
+        .iter()
+        .any(|e| name.ends_with(e))
+        || lower.ends_with(".dist-info/metadata")
+        || lower.ends_with(".egg-info/pkg-info")
+        || (name == "release"
+            && (lower.contains("java") || lower.contains("jdk") || lower.contains("jre")))
+}
+
+/// Inspect one file. `depth` bounds archive recursion (jar-in-jar).
+pub fn inspect(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    inspect_depth(path, data, out, 0)
+}
+
+fn inspect_depth(path: &str, data: &[u8], out: &mut Vec<Detection>, depth: u8) {
+    let lower = path.to_ascii_lowercase();
+    let name = basename(&lower).to_string();
+    if is_pkg_db(&lower) {
+        return package_db(path, &lower, data, out);
+    }
+    if name == "release" {
+        return jdk_release(path, data, out);
+    }
+    if name.ends_with(".deps.json") || name.ends_with(".runtimeconfig.json") {
+        return dotnet_json(path, &name, data, out);
+    }
+    if lower.ends_with(".dist-info/metadata") || lower.ends_with(".egg-info/pkg-info") {
+        return python_metadata(path, data, out);
+    }
+    if zipread::is_zip(data) {
+        if depth < 2 {
+            archive(path, &name, data, out, depth);
+        }
+        return;
+    }
+    if is_executable(data) {
+        executable(path, &name, data, out);
+    }
+}
+
+fn package_db(path: &str, lower: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let text = String::from_utf8_lossy(data);
+    let (pkgs, source) = if lower.ends_with("apk/db/installed") {
+        (pkgdb::parse_apk(&text), "apk-db")
+    } else {
+        (pkgdb::parse_dpkg(&text), "dpkg-db")
+    };
+    for (pkg, ver) in pkgs {
+        if let Some(c) = pkgdb::component_for_package(&pkg) {
+            out.push(
+                Detection::new(c, Some(ver), &format!("{path}#{pkg}"), source, "package")
+                    .with("package", pkg),
+            );
+        }
+    }
+}
+
+fn jdk_release(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let text = String::from_utf8_lossy(data);
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("JAVA_VERSION=") {
+            let v = v.trim().trim_matches('"');
+            out.push(Detection::new(
+                ids::JDK,
+                Some(v.to_string()),
+                path,
+                "jdk-release",
+                "runtime",
+            ));
+            return;
+        }
+    }
+}
+
+fn dotnet_json(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(data) else {
+        return;
+    };
+    if name.ends_with(".runtimeconfig.json") {
+        let opts = &json["runtimeOptions"];
+        let mut fws: Vec<&serde_json::Value> = vec![&opts["framework"]];
+        if let Some(a) = opts["frameworks"].as_array() {
+            fws.extend(a.iter());
+        }
+        for fw in fws {
+            if let (Some(n), Some(v)) = (fw["name"].as_str(), fw["version"].as_str()) {
+                if n == "Microsoft.NETCore.App" || n == "Microsoft.AspNetCore.App" {
+                    out.push(
+                        Detection::new(
+                            ids::DOTNET,
+                            Some(v.to_string()),
+                            path,
+                            "runtimeconfig",
+                            "runtime",
+                        )
+                        .with("framework", n),
+                    );
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    // deps.json: "libraries": { "BouncyCastle.Cryptography/2.4.0": {...} }
+    if let Some(libs) = json["libraries"].as_object() {
+        for key in libs.keys() {
+            let Some((n, v)) = key.split_once('/') else {
+                continue;
+            };
+            let comp = match n.to_ascii_lowercase().as_str() {
+                "bouncycastle.cryptography" => ids::BOUNCYCASTLE_NET,
+                "portable.bouncycastle" | "bouncycastle" | "bouncycastle.netcore" => {
+                    ids::BOUNCYCASTLE_NET
+                }
+                _ => continue,
+            };
+            out.push(
+                Detection::new(comp, Some(v.to_string()), path, "deps.json", "package")
+                    .with("package", n),
+            );
+        }
+    }
+}
+
+fn python_metadata(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let text = String::from_utf8_lossy(data);
+    let (mut name, mut ver) = (None, None);
+    for line in text.lines().take(64) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some(n) = line.strip_prefix("Name: ") {
+            name = Some(n.trim().to_ascii_lowercase());
+        } else if let Some(v) = line.strip_prefix("Version: ") {
+            ver = Some(v.trim().to_string());
+        }
+    }
+    if let (Some(n), Some(v)) = (name, ver) {
+        if let Some(c) = python_component(&n) {
+            out.push(Detection::new(c, Some(v), path, "dist-info", "package").with("package", n));
+        }
+    }
+}
+
+fn python_component(name: &str) -> Option<&'static str> {
+    Some(match name.replace('_', "-").as_str() {
+        "cryptography" => ids::PY_CRYPTOGRAPHY,
+        "pycryptodome" | "pycryptodomex" => ids::PYCRYPTODOME,
+        "pycrypto" => ids::PYCRYPTO,
+        "liboqs-python" | "oqs" => ids::LIBOQS,
+        _ => return None,
+    })
+}
+
+fn archive(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>, depth: u8) {
+    let Some(zip) = zipread::Zip::parse(data) else {
+        return;
+    };
+    const MAX_ENTRY: u64 = 64 * 1024 * 1024;
+    let mut found_meta = false;
+    // Maven coordinates (most reliable for jars).
+    for e in zip
+        .entries
+        .iter()
+        .filter(|e| e.name.starts_with("META-INF/maven/") && e.name.ends_with("/pom.properties"))
+    {
+        let Some(bytes) = zip.read(e, 1 << 20) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let get = |k: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(k).map(|v| v.trim().to_string()))
+        };
+        let (g, a, v) = (get("groupId="), get("artifactId="), get("version="));
+        if let (Some(g), Some(a)) = (g, a) {
+            if let Some(c) = java_component(&g, &a) {
+                found_meta = true;
+                out.push(
+                    Detection::new(
+                        c,
+                        v,
+                        &format!("{path}!/{}", e.name),
+                        "pom.properties",
+                        "package",
+                    )
+                    .with("maven", format!("{g}:{a}")),
+                );
+            }
+        }
+    }
+    // OSGi / JAR manifest (Bouncy Castle ships Bundle-SymbolicName: bcprov).
+    if !found_meta {
+        if let Some(bytes) = zip
+            .find("META-INF/MANIFEST.MF")
+            .and_then(|e| zip.read(e, 1 << 20))
+        {
+            let text = String::from_utf8_lossy(&bytes);
+            let get = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(k).map(|v| v.trim().to_string()))
+            };
+            let sym = get("Bundle-SymbolicName:").map(|s| {
+                s.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            });
+            let ver = get("Bundle-Version:").or_else(|| get("Implementation-Version:"));
+            let comp = match sym.as_deref() {
+                Some(s) if s.starts_with("bcprov") || s.starts_with("bc-fips") => {
+                    Some(ids::BOUNCYCASTLE)
+                }
+                Some(s) if s.contains("conscrypt") => Some(ids::CONSCRYPT),
+                _ => None,
+            };
+            if let Some(c) = comp {
+                found_meta = true;
+                out.push(Detection::new(
+                    c,
+                    ver,
+                    &format!("{path}!/META-INF/MANIFEST.MF"),
+                    "manifest",
+                    "package",
+                ));
+            }
+        }
+    }
+    // Bouncy Castle classes relocated into an uber-jar without its metadata.
+    if !found_meta {
+        let shaded = zip.entries.iter().any(|e| {
+            e.name.contains("/bouncycastle/")
+                && e.name.ends_with(".class")
+                && !e.name.starts_with("org/bouncycastle/")
+        });
+        let plain = zip
+            .entries
+            .iter()
+            .any(|e| e.name.starts_with("org/bouncycastle/") && e.name.ends_with(".class"));
+        if shaded || plain {
+            out.push(Detection::new(
+                ids::BOUNCYCASTLE,
+                None,
+                path,
+                "classes",
+                if shaded { "shaded" } else { "package" },
+            ));
+        }
+    }
+    // Wheels: dist-info metadata inside the archive.
+    if name.ends_with(".whl") {
+        for e in zip
+            .entries
+            .iter()
+            .filter(|e| e.name.ends_with(".dist-info/METADATA"))
+        {
+            if let Some(b) = zip.read(e, 1 << 20) {
+                python_metadata(&format!("{path}!/{}", e.name), &b, out);
+            }
+        }
+    }
+    // NuGet: <id>/<version> in the .nuspec.
+    if name.ends_with(".nupkg") {
+        if let Some(e) = zip.entries.iter().find(|e| e.name.ends_with(".nuspec")) {
+            if let Some(b) = zip.read(e, 1 << 20) {
+                let t = String::from_utf8_lossy(&b);
+                let tag = |k: &str| {
+                    let open = format!("<{k}>");
+                    let s = t.find(&open)? + open.len();
+                    let e = t[s..].find('<')? + s;
+                    Some(t[s..e].trim().to_string())
+                };
+                if let (Some(id), v) = (tag("id"), tag("version")) {
+                    if id.to_ascii_lowercase().contains("bouncycastle") {
+                        out.push(
+                            Detection::new(
+                                ids::BOUNCYCASTLE_NET,
+                                v,
+                                &format!("{path}!/{}", e.name),
+                                "nuspec",
+                                "package",
+                            )
+                            .with("package", id),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Recurse into nested jars (Spring Boot / WAR) and native code shipped in
+    // wheels/jars/nupkgs (e.g. cryptography's _rust.abi3.so with a static
+    // OpenSSL).
+    for e in &zip.entries {
+        let n = e.name.to_ascii_lowercase();
+        let nested_archive = n.ends_with(".jar") || n.ends_with(".whl");
+        let native = n.ends_with(".so")
+            || n.contains(".so.")
+            || n.ends_with(".pyd")
+            || n.ends_with(".dll")
+            || n.ends_with(".dylib");
+        if !(nested_archive || native) {
+            continue;
+        }
+        if let Some(bytes) = zip.read(e, MAX_ENTRY) {
+            inspect_depth(&format!("{path}!/{}", e.name), &bytes, out, depth + 1);
+        }
+    }
+}
+
+fn java_component(group: &str, artifact: &str) -> Option<&'static str> {
+    let a = artifact.to_ascii_lowercase();
+    if group == "org.bouncycastle" && (a.starts_with("bcprov") || a.starts_with("bc-fips")) {
+        Some(ids::BOUNCYCASTLE)
+    } else if group == "org.conscrypt" {
+        Some(ids::CONSCRYPT)
+    } else {
+        None
+    }
+}
+
+struct Patterns {
+    openssl: Regex,
+    libressl: Regex,
+    nss: Regex,
+    node: Regex,
+    soname: Regex,
+}
+
+fn patterns() -> &'static Patterns {
+    static P: OnceLock<Patterns> = OnceLock::new();
+    P.get_or_init(|| Patterns {
+        // OPENSSL_VERSION_TEXT: "OpenSSL 3.0.13 30 Jan 2024", "OpenSSL 1.1.1w  11 Sep 2023"
+        openssl: Regex::new(
+            r"OpenSSL (\d+\.\d+\.\d+[a-z]{0,2})(?:[-+][A-Za-z0-9.+~]+)? {1,2}\d{1,2} [A-Z][a-z]{2} \d{4}",
+        )
+        .expect("static regex"),
+        libressl: Regex::new(r"LibreSSL (\d+\.\d+\.\d+)").expect("static regex"),
+        nss: Regex::new(r"Version: NSS (\d+\.\d+(?:\.\d+)*)").expect("static regex"),
+        node: Regex::new(r"nodejs\.org/download/release/v(\d+\.\d+\.\d+)/").expect("static regex"),
+        soname: Regex::new(
+            r"(lib(?:ssl|crypto)\.so\.[0-9.]*[0-9]|lib(?:ssl|crypto)\.[0-9.]*[0-9]\.dylib|lib(?:ssl|crypto)-[0-9_]+(?:-x64|-arm64)?\.dll|libgnutls\.so\.[0-9]+|libnss3\.so|libwolfssl\.so\.[0-9]+)",
+        )
+        .expect("static regex"),
+    })
+}
+
+fn first_capture(re: &Regex, data: &[u8]) -> Option<(String, String)> {
+    let c = re.captures(data)?;
+    Some((
+        String::from_utf8_lossy(c.get(0)?.as_bytes()).to_string(),
+        String::from_utf8_lossy(c.get(1)?.as_bytes()).to_string(),
+    ))
+}
+
+/// Map an OpenSSL soname to the release line it implies. Only the 1.x lines
+/// pin a version that matters (all EOL); ".so.3" spans 3.0–3.6, so no version.
+fn openssl_line_from_soname(soname: &str) -> Option<&'static str> {
+    let s = soname.to_ascii_lowercase();
+    if s.contains(".so.1.1") || s.contains("-1_1") || s.contains(".1.1.dylib") {
+        Some("1.1.1")
+    } else if s.contains(".so.1.0") || s.contains("-1_0") || s.contains(".1.0.0.dylib") {
+        Some("1.0.2")
+    } else {
+        None
+    }
+}
+
+fn executable(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let p = patterns();
+    let is_crypto_lib_file = name.starts_with("libcrypto")
+        || name.starts_with("libssl")
+        || name.starts_with("libgnutls")
+        || name.starts_with("libnss3")
+        || name.starts_with("libwolfssl");
+
+    // Go: toolchain + crypto modules + which crypto packages are linked.
+    if let Some(info) = goinfo::parse(data) {
+        let pkgs = goinfo::linked_crypto_packages(data);
+        let godebug = info
+            .settings
+            .iter()
+            .find(|(k, _)| k == "DefaultGODEBUG")
+            .map(|(_, v)| v.clone());
+        let mut d = Detection::new(
+            ids::GO,
+            Some(info.go_version.clone()),
+            path,
+            "go-buildinfo",
+            "static",
+        )
+        .with("go_crypto_packages", pkgs.join(","));
+        if let Some(m) = &info.main_path {
+            d = d.with("go_main", m.clone());
+        }
+        if let Some(g) = godebug {
+            d = d.with("go_default_godebug", g);
+        }
+        out.push(d);
+        for (module, ver) in &info.deps {
+            if let Some(kind) = go_crypto_module(module) {
+                out.push(
+                    Detection::new(module, Some(ver.clone()), path, "go-buildinfo", "module")
+                        .with("go_module_kind", kind)
+                        .with("go_main", info.main_path.clone().unwrap_or_default()),
+                );
+            }
+        }
+    }
+
+    // .NET: framework target and crypto assembly references.
+    if data.starts_with(b"MZ") {
+        if let Some(asm) = dotnet::parse(data) {
+            for (r, v) in &asm.refs {
+                match r.as_str() {
+                    "BouncyCastle.Cryptography" | "BouncyCastle.Crypto" => {
+                        // Assembly versions are pinned (2.0.0.0 for all 2.x),
+                        // so they don't identify the package release.
+                        out.push(
+                            Detection::new(
+                                ids::BOUNCYCASTLE_NET,
+                                None,
+                                path,
+                                "dotnet-metadata",
+                                "reference",
+                            )
+                            .with("assembly_ref", format!("{r} {v}")),
+                        );
+                    }
+                    "System.Security.Cryptography" | "System.Security.Cryptography.Algorithms" => {
+                        let major = v.split('.').next().unwrap_or("0").to_string();
+                        out.push(
+                            Detection::new(
+                                ids::DOTNET,
+                                (major != "4" && major != "0").then_some(major),
+                                path,
+                                "dotnet-metadata",
+                                "reference",
+                            )
+                            .with("assembly_ref", format!("{r} {v}")),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            for m in &asm.module_refs {
+                let ml = m.to_ascii_lowercase();
+                if ml.contains("libcrypto") || ml.contains("libssl") {
+                    out.push(
+                        Detection::new(ids::OPENSSL, None, path, "dotnet-metadata", "consumer")
+                            .with("pinvoke_module", m.clone()),
+                    );
+                }
+            }
+            if let Some((n, v)) = &asm.name {
+                if n.starts_with("BouncyCastle.Crypt") {
+                    out.push(
+                        Detection::new(
+                            ids::BOUNCYCASTLE_NET,
+                            None,
+                            path,
+                            "dotnet-metadata",
+                            "package",
+                        )
+                        .with("assembly", format!("{n} {v}")),
+                    );
+                }
+            }
+        }
+    }
+
+    // The .NET shared runtime: .../shared/Microsoft.NETCore.App/<ver>/System.Private.CoreLib.dll
+    if name == "system.private.corelib.dll" {
+        let norm = path.replace('\\', "/");
+        if let Some(i) = norm.find("Microsoft.NETCore.App/") {
+            let rest = &norm[i + "Microsoft.NETCore.App/".len()..];
+            if let Some(v) = rest.split('/').next().filter(|v| !v.is_empty()) {
+                out.push(Detection::new(
+                    ids::DOTNET,
+                    Some(v.to_string()),
+                    path,
+                    "runtime-dir",
+                    "runtime",
+                ));
+            }
+        }
+    }
+
+    // Embedded version strings: a crypto library's own file, or a copy
+    // statically linked into something else. A program that also names
+    // libcrypto/libssl as a dynamic dependency merely embeds the header's
+    // OPENSSL_VERSION_TEXT (e.g. the `openssl` CLI) — that's a consumer, not
+    // a static copy.
+    let links_openssl_dynamically = !is_crypto_lib_file
+        && p.soname.find_iter(data).any(|m| {
+            let s = m.as_bytes();
+            s.starts_with(b"libssl") || s.starts_with(b"libcrypto")
+        });
+    let linkage = if is_crypto_lib_file {
+        "shared-library"
+    } else if links_openssl_dynamically {
+        "consumer"
+    } else {
+        "static"
+    };
+    if let Some((text, v)) = first_capture(&p.openssl, data) {
+        out.push(
+            Detection::new(ids::OPENSSL, Some(v), path, "version-string", linkage)
+                .with("version_text", text),
+        );
+    } else if let Some((text, v)) = first_capture(&p.libressl, data) {
+        out.push(
+            Detection::new(ids::LIBRESSL, Some(v), path, "version-string", linkage)
+                .with("version_text", text),
+        );
+    } else if memchr::memmem::find(data, b"(compatible; BoringSSL)").is_some() {
+        out.push(Detection::new(
+            ids::BORINGSSL,
+            None,
+            path,
+            "version-string",
+            linkage,
+        ));
+    }
+    if let Some((text, v)) = first_capture(&p.nss, data) {
+        out.push(
+            Detection::new(ids::NSS, Some(v), path, "version-string", linkage)
+                .with("version_text", text),
+        );
+    }
+    if let Some((_, v)) = first_capture(&p.node, data) {
+        out.push(Detection::new(
+            ids::NODE,
+            Some(v),
+            path,
+            "version-string",
+            "runtime",
+        ));
+    }
+    if is_crypto_lib_file {
+        // Library present by file name even when no version string is
+        // embedded (GnuTLS, wolfSSL); the package DB supplies the version.
+        let comp = if name.starts_with("libgnutls") {
+            Some(ids::GNUTLS)
+        } else if name.starts_with("libwolfssl") {
+            Some(ids::WOLFSSL)
+        } else if name.starts_with("libnss3") {
+            Some(ids::NSS)
+        } else {
+            Some(ids::OPENSSL)
+        };
+        if let Some(c) = comp {
+            if !out.iter().any(|d| d.path == path && d.component == c) {
+                let line = (c == ids::OPENSSL)
+                    .then(|| openssl_line_from_soname(name))
+                    .flatten();
+                out.push(
+                    Detection::new(
+                        c,
+                        line.map(str::to_string),
+                        path,
+                        "soname",
+                        "shared-library",
+                    )
+                    .with("soname", name.to_string()),
+                );
+            }
+        }
+        return;
+    }
+    // Dynamic consumers of system crypto libraries (DT_NEEDED / imports).
+    let mut seen = std::collections::BTreeSet::new();
+    for m in p.soname.find_iter(data) {
+        let so = String::from_utf8_lossy(m.as_bytes()).to_string();
+        if !seen.insert(so.clone()) {
+            continue;
+        }
+        let comp = if so.starts_with("libgnutls") {
+            ids::GNUTLS
+        } else if so.starts_with("libnss3") {
+            ids::NSS
+        } else if so.starts_with("libwolfssl") {
+            ids::WOLFSSL
+        } else {
+            ids::OPENSSL
+        };
+        let line = (comp == ids::OPENSSL)
+            .then(|| openssl_line_from_soname(&so))
+            .flatten();
+        out.push(
+            Detection::new(comp, line.map(str::to_string), path, "soname", "consumer")
+                .with("needed", so),
+        );
+    }
+}
+
+/// Go modules worth reporting: crypto libraries, PQC first.
+fn go_crypto_module(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "github.com/cloudflare/circl" | "filippo.io/mlkem768" => "pqc",
+        "github.com/open-quantum-safe/liboqs-go" => "pqc",
+        "golang.org/x/crypto" => "crypto",
+        "github.com/ProtonMail/go-crypto" => "crypto",
+        "github.com/golang-jwt/jwt"
+        | "github.com/golang-jwt/jwt/v4"
+        | "github.com/golang-jwt/jwt/v5" => "jwt",
+        "github.com/go-jose/go-jose/v3"
+        | "github.com/go-jose/go-jose/v4"
+        | "gopkg.in/square/go-jose.v2" => "jose",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(path: &str, data: &[u8]) -> Vec<Detection> {
+        let mut out = vec![];
+        inspect(path, data, &mut out);
+        out
+    }
+
+    fn elf(body: &[u8]) -> Vec<u8> {
+        let mut v = b"\x7fELF\x02\x01\x01\0".to_vec();
+        v.extend_from_slice(&[0u8; 56]);
+        v.extend_from_slice(body);
+        v
+    }
+
+    #[test]
+    fn canonical_versions() {
+        assert_eq!(canonical_version(ids::GO, "go1.22.5"), "1.22.5");
+        assert_eq!(canonical_version(ids::JDK, "jdk-21.0.5+11"), "21.0.5");
+        assert_eq!(canonical_version(ids::OPENSSL, "1.1.1w"), "1.1.1w");
+        assert_eq!(
+            canonical_version("golang.org/x/crypto", "v0.31.0"),
+            "0.31.0"
+        );
+        assert_eq!(canonical_version(ids::JDK, "17.0.13_p11"), "17.0.13");
+    }
+
+    #[test]
+    fn openssl_shared_library_and_static_copy() {
+        let lib = elf(b"\0\0OpenSSL 3.0.13 30 Jan 2024\0");
+        let d = run("usr/lib/x86_64-linux-gnu/libcrypto.so.3", &lib);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].component, ids::OPENSSL);
+        assert_eq!(d[0].version.as_deref(), Some("3.0.13"));
+        assert_eq!(d[0].linkage, "shared-library");
+
+        let node = elf(
+            b"..OpenSSL 3.0.15+quic 3 Sep 2024..https://nodejs.org/download/release/v20.18.0/node-v20.18.0-headers.tar.gz",
+        );
+        let d = run("usr/local/bin/node", &node);
+        let ossl = d.iter().find(|x| x.component == ids::OPENSSL).unwrap();
+        assert_eq!(ossl.linkage, "static");
+        assert_eq!(ossl.version.as_deref(), Some("3.0.15"));
+        let n = d.iter().find(|x| x.component == ids::NODE).unwrap();
+        assert_eq!(n.version.as_deref(), Some("20.18.0"));
+
+        let old = elf(b"OpenSSL 1.1.1w  11 Sep 2023");
+        assert_eq!(
+            run("app/bin/server", &old)[0].version.as_deref(),
+            Some("1.1.1w")
+        );
+    }
+
+    #[test]
+    fn dynamic_consumers_and_sonames() {
+        let bin = elf(b"\0libssl.so.1.1\0libcrypto.so.1.1\0libc.so.6\0");
+        let d = run("usr/bin/curl", &bin);
+        assert_eq!(d.len(), 2);
+        assert!(d.iter().all(|x| x.linkage == "consumer"));
+        assert!(d.iter().all(|x| x.version.as_deref() == Some("1.1.1")));
+        // The `openssl` CLI embeds the header's version text but links
+        // libcrypto dynamically: consumer, not a static copy.
+        let cli = elf(b"OpenSSL 3.5.4 30 Sep 2025\0libcrypto.so.3\0libssl.so.3\0");
+        let d = run("usr/bin/openssl", &cli);
+        assert!(d.iter().all(|x| x.linkage == "consumer"), "{d:#?}");
+        assert!(d.iter().any(|x| x.version.as_deref() == Some("3.5.4")));
+        let bin3 = elf(b"\0libssl.so.3\0");
+        assert_eq!(run("usr/bin/wget", &bin3)[0].version, None);
+        // A GnuTLS shared object without a version string is still recorded.
+        let g = run("usr/lib/libgnutls.so.30.37.1", &elf(b"gnutls stuff"));
+        assert_eq!(g[0].component, ids::GNUTLS);
+        assert_eq!(g[0].linkage, "shared-library");
+        // BoringSSL marker.
+        let b = run("app/envoy", &elf(b"OpenSSL 1.1.1 (compatible; BoringSSL)"));
+        assert_eq!(b[0].component, ids::BORINGSSL);
+    }
+
+    #[test]
+    fn go_binary_buildinfo() {
+        let mut blob = elf(b"");
+        blob.extend(super::goinfo::testutil::build_buildinfo(
+            "go1.23.4",
+            "path\texample.com/svc\ndep\tgolang.org/x/crypto\tv0.28.0\th1:x=\ndep\tgithub.com/cloudflare/circl\tv1.5.0\th1:y=\ndep\tgithub.com/spf13/cobra\tv1.8.0\th1:z=",
+        ));
+        blob.extend_from_slice(b"crypto/tls.(*Conn).Handshake");
+        let d = run("usr/local/bin/svc", &blob);
+        let go = d.iter().find(|x| x.component == ids::GO).unwrap();
+        assert_eq!(go.version.as_deref(), Some("1.23.4"));
+        assert!(go
+            .extra
+            .iter()
+            .any(|(k, v)| k == "go_crypto_packages" && v.contains("crypto/tls")));
+        assert!(d.iter().any(
+            |x| x.component == "golang.org/x/crypto" && x.version.as_deref() == Some("0.28.0")
+        ));
+        assert!(d
+            .iter()
+            .any(|x| x.component == "github.com/cloudflare/circl"));
+        assert!(!d.iter().any(|x| x.component.contains("cobra")));
+    }
+
+    #[test]
+    fn jars_including_nested_and_shaded() {
+        use super::zipread::testutil::build_zip;
+        let bc = build_zip(&[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\r\nBundle-SymbolicName: bcprov\r\nBundle-Version: 1.78.1\r\n",
+            ),
+            ("org/bouncycastle/crypto/Digest.class", b"\xca\xfe\xba\xbe"),
+        ]);
+        let d = run("app/lib/bcprov-jdk18on-1.78.1.jar", &bc);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].component, ids::BOUNCYCASTLE);
+        assert_eq!(d[0].version.as_deref(), Some("1.78.1"));
+
+        let conscrypt = build_zip(&[(
+            "META-INF/maven/org.conscrypt/conscrypt-openjdk-uber/pom.properties",
+            b"groupId=org.conscrypt\nartifactId=conscrypt-openjdk-uber\nversion=2.5.2\n",
+        )]);
+        let boot = build_zip(&[
+            ("BOOT-INF/lib/bcprov-jdk18on-1.80.jar", &bc),
+            ("BOOT-INF/lib/conscrypt.jar", &conscrypt),
+        ]);
+        let d = run("app.jar", &boot);
+        assert!(d.iter().any(|x| x.component == ids::CONSCRYPT
+            && x.version.as_deref() == Some("2.5.2")
+            && x.path.contains("BOOT-INF/lib/conscrypt.jar!/")));
+        assert!(d.iter().any(|x| x.component == ids::BOUNCYCASTLE));
+
+        let shaded = build_zip(&[(
+            "com/acme/shaded/org/bouncycastle/crypto/Digest.class",
+            b"\xca\xfe\xba\xbe",
+        )]);
+        let d = run("fat.jar", &shaded);
+        assert_eq!(d[0].linkage, "shaded");
+        assert_eq!(d[0].version, None);
+    }
+
+    #[test]
+    fn python_wheels_and_site_packages() {
+        let meta = b"Metadata-Version: 2.1\nName: cryptography\nVersion: 42.0.5\n\nbody";
+        let d = run(
+            "usr/lib/python3.12/site-packages/cryptography-42.0.5.dist-info/METADATA",
+            meta,
+        );
+        assert_eq!(d[0].component, ids::PY_CRYPTOGRAPHY);
+        assert_eq!(d[0].version.as_deref(), Some("42.0.5"));
+
+        use super::zipread::testutil::build_zip;
+        let so = elf(b"OpenSSL 3.2.1 30 Jan 2024");
+        let whl = build_zip(&[
+            (
+                "cryptography-42.0.5.dist-info/METADATA",
+                b"Name: cryptography\nVersion: 42.0.5\n",
+            ),
+            ("cryptography/hazmat/bindings/_rust.abi3.so", &so),
+        ]);
+        let d = run("wheels/cryptography-42.0.5-cp39-abi3-manylinux.whl", &whl);
+        assert!(d.iter().any(|x| x.component == ids::PY_CRYPTOGRAPHY));
+        let o = d.iter().find(|x| x.component == ids::OPENSSL).unwrap();
+        assert_eq!(o.linkage, "static");
+        assert!(o.path.ends_with("_rust.abi3.so"));
+    }
+
+    #[test]
+    fn package_dbs_and_runtime_markers() {
+        let d = run(
+            "lib/apk/db/installed",
+            b"P:libcrypto3\nV:3.3.2-r0\n\nP:musl\nV:1.2.5-r0\n",
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].source, "apk-db");
+        assert_eq!(d[0].version.as_deref(), Some("3.3.2"));
+
+        let d = run(
+            "opt/java/openjdk/release",
+            b"IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"21.0.5\"\n",
+        );
+        assert_eq!(d[0].component, ids::JDK);
+        assert_eq!(d[0].version.as_deref(), Some("21.0.5"));
+
+        let d = run(
+            "app/MyApp.deps.json",
+            br#"{"libraries":{"BouncyCastle.Cryptography/2.4.0":{"type":"package"},"Newtonsoft.Json/13.0.3":{}}}"#,
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].component, ids::BOUNCYCASTLE_NET);
+        assert_eq!(d[0].version.as_deref(), Some("2.4.0"));
+
+        let d = run(
+            "app/MyApp.runtimeconfig.json",
+            br#"{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}"#,
+        );
+        assert_eq!(d[0].component, ids::DOTNET);
+        assert_eq!(d[0].version.as_deref(), Some("8.0.0"));
+    }
+
+    #[test]
+    fn name_filter() {
+        assert!(wanted_by_name("lib/apk/db/installed"));
+        assert!(wanted_by_name("./var/lib/dpkg/status"));
+        assert!(wanted_by_name("var/lib/dpkg/status.d/libssl3"));
+        assert!(!wanted_by_name("var/lib/dpkg/status.d/libssl3.md5sums"));
+        assert!(wanted_by_name("app/x.jar"));
+        assert!(wanted_by_name("opt/java/openjdk/release"));
+        assert!(!wanted_by_name("etc/os-release"));
+        assert!(!wanted_by_name("usr/share/doc/readme.txt"));
+    }
+}

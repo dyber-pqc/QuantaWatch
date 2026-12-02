@@ -942,6 +942,30 @@ mod tests {
         assert!(config.dependencies.enabled);
         assert!(config.certificates.enabled);
         assert!(!config.code.enabled);
+        // Artifact scanners: scheduled walks and registry pulls are opt-in.
+        assert!(!config.image.enabled);
+        assert!(!config.image.allow_registry_pull);
+        assert!(!config.binary.enabled);
+        assert!(!config.keystore.enabled);
+        assert!(!config.code.regex_only);
+    }
+
+    #[test]
+    fn artifact_scanner_config_is_additive() {
+        // An existing config without the new sections still loads...
+        let c: ScannerConfig = serde_json::from_str(r#"{"tls":{"enabled":true}}"#).unwrap();
+        assert!(!c.image.enabled);
+        // ...and the new sections parse.
+        let c: ScannerConfig = serde_json::from_str(
+            r#"{"image":{"enabled":true,"targets":["a.tar"],"allow_registry_pull":true},
+                "keystore":{"paths":["/etc/ssl"],"password_env":["P"]},
+                "code":{"regex_only":true}}"#,
+        )
+        .unwrap();
+        assert!(c.image.allow_registry_pull);
+        assert_eq!(c.image.max_file_bytes, 256 * 1024 * 1024);
+        assert_eq!(c.keystore.password_env, vec!["P".to_string()]);
+        assert!(c.code.regex_only);
     }
 
     #[test]
