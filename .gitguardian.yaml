@@ -1,0 +1,7 @@
+# GitGuardian (ggshield) configuration.
+# The keystore scanner's tests use throwaway keys generated only for those
+# tests (see the file header); they protect nothing.
+version: 2
+secret:
+  ignored_paths:
+    - "crates/qw-scanner/src/scanners/keystore/tests.rs"
