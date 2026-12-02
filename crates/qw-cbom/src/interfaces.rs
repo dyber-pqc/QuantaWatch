@@ -94,19 +94,79 @@ pub const PURPOSES: &[&str] = &[
     "key-derivation",
 ];
 
-/// A module-validation / certification record for something an interface
-/// depends on (Q5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The assurance an interface's module carries (Q5).
+///
+/// Only an *established* validation sets `scheme`: a high-confidence match
+/// to an active or historical certificate. Anything weaker is a candidate,
+/// recorded as not established with the reasons, and the scheme stays not
+/// stated.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleValidation {
-    /// WG `moduleValidationSchemeVocabulary`: `fips-140-3`, `fips-140-2`,
-    /// `iso-19790`, `national-crypto-approval`, `none`.
-    pub scheme: String,
-    /// Certificate URL or number (e.g. a CMVP certificate link).
+    /// WG `moduleValidationSchemeVocabulary` (`fips-140-3`, `fips-140-2`,
+    /// `iso-19790`, `national-crypto-approval`, `none`), when established.
+    pub scheme: Option<String>,
+    /// Certificate URL (e.g. the CMVP certificate page).
     pub reference: Option<String>,
     /// WG `validatedModeAvailabilityVocabulary`, when known.
     pub validated_mode: Option<String>,
+    /// Established certificates (FIPS 140, Common Criteria, EUCC).
+    pub certificates: Vec<CertificateFact>,
+    /// Plausible but not established matches.
+    pub candidates: Vec<CertificateFact>,
+    /// What the lookup consulted (e.g. the snapshot version).
+    pub basis: String,
 }
+
+/// One certificate, as a fact with its provenance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateFact {
+    /// `fips140` | `cc` | `eucc`.
+    pub program: String,
+    /// Certificate number / identifier.
+    pub certificate: String,
+    /// e.g. `FIPS 140-3`, `Common Criteria`.
+    pub standard: String,
+    /// `active` | `historical` | `revoked` | `unknown`.
+    pub status: String,
+    pub source_url: String,
+    /// Date the source was read.
+    pub retrieved: String,
+    /// `high` | `medium` | `low`.
+    pub confidence: String,
+    /// Why a candidate is not claimed (empty for an established one).
+    pub not_claimed_because: Vec<String>,
+}
+
+impl CertificateFact {
+    /// One-line form for a `quantawatch:assurance:*` property.
+    pub fn line(&self) -> String {
+        let mut s = format!(
+            "{} certificate {} ({}); status {}; source {}; retrieved {}",
+            self.standard,
+            self.certificate,
+            self.program,
+            self.status,
+            self.source_url,
+            self.retrieved
+        );
+        if !self.not_claimed_because.is_empty() {
+            s.push_str(&format!(
+                "; not established ({} confidence): {}",
+                self.confidence,
+                self.not_claimed_because.join("; ")
+            ));
+        }
+        s
+    }
+}
+
+/// `quantawatch:assurance:validated` (repeated): an established certificate.
+pub const PROP_ASSURANCE_VALIDATED: &str = "quantawatch:assurance:validated";
+/// `quantawatch:assurance:candidate` (repeated): a plausible certificate that
+/// is *not* established, with the reasons.
+pub const PROP_ASSURANCE_CANDIDATE: &str = "quantawatch:assurance:candidate";
 
 /// What an assurance lookup is asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +344,9 @@ struct Rec {
     device: Option<String>,
     /// The interop canary has been run against this interface.
     canary_seen: bool,
+    /// Q5 facts: established certificates and not-established candidates.
+    assurance_validated: Vec<String>,
+    assurance_candidates: Vec<String>,
 }
 
 impl Rec {
@@ -1384,14 +1447,35 @@ fn answer(
     };
     if let (Some(src), Some(q)) = (&ctx.assurance, query) {
         if let Some(mv) = src.module_validation(&q) {
-            rec.fact(
-                "moduleValidationScheme",
-                mv.scheme.clone(),
-                format!("assurance lookup for {} {}", q.kind, q.name),
+            let basis = format!(
+                "assurance lookup for {} {}{}{}",
+                q.kind,
+                q.name,
+                q.version
+                    .as_deref()
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default(),
+                if mv.basis.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", mv.basis)
+                }
             );
-            if let Some(r) = &mv.reference {
-                rec.fact("moduleValidationRef", r.clone(), "assurance lookup");
+            if let Some(scheme) = &mv.scheme {
+                rec.fact("moduleValidationScheme", scheme.clone(), basis.clone());
+                if let Some(r) = &mv.reference {
+                    rec.fact("moduleValidationRef", r.clone(), basis.clone());
+                }
+            } else if !mv.candidates.is_empty() {
+                rec.basis.insert(
+                    "moduleValidationScheme".into(),
+                    format!("{basis}: candidate certificate(s) only, validation not established"),
+                );
             }
+            rec.assurance_validated
+                .extend(mv.certificates.iter().map(CertificateFact::line));
+            rec.assurance_candidates
+                .extend(mv.candidates.iter().map(CertificateFact::line));
             if let Some(vm) = &mv.validated_mode {
                 for a in rec.purposes.values_mut() {
                     if a.status == Some("available") {
@@ -1400,6 +1484,113 @@ fn answer(
                 }
             }
         }
+    }
+}
+
+/// [`AssuranceSource`] over the `qw-assurance` snapshot (NIST CMVP / CAVP,
+/// Common Criteria portal, ENISA EUCC). Only a high-confidence match that
+/// claims validation is established; every other match is a candidate.
+pub struct SnapshotAssurance {
+    snapshot: Arc<qw_assurance::Snapshot>,
+    today: NaiveDate,
+}
+
+impl SnapshotAssurance {
+    pub fn new(snapshot: Arc<qw_assurance::Snapshot>) -> Self {
+        Self {
+            snapshot,
+            today: Utc::now().date_naive(),
+        }
+    }
+    /// The snapshot compiled into the binary.
+    pub fn embedded() -> Self {
+        Self::new(Arc::new(qw_assurance::Snapshot::embedded()))
+    }
+    /// Evaluate certificate status at `today` (tests, reproducible output).
+    pub fn at(mut self, today: NaiveDate) -> Self {
+        self.today = today;
+        self
+    }
+}
+
+fn fact_of(program: &str, m: &qw_assurance::ModuleMatch) -> CertificateFact {
+    let conf = match m.confidence {
+        qw_assurance::Confidence::High => "high",
+        qw_assurance::Confidence::Medium => "medium",
+        qw_assurance::Confidence::Low => "low",
+    };
+    let mut why = m.not_claimed_because.clone();
+    if !m.claims_validation && why.is_empty() {
+        why.push(format!("certificate status {}", m.module.status));
+    }
+    CertificateFact {
+        program: if m.module.program.is_empty() {
+            program.to_string()
+        } else {
+            m.module.program.clone()
+        },
+        certificate: m
+            .module
+            .certificate
+            .clone()
+            .or_else(|| m.module.portal_id.clone())
+            .unwrap_or_else(|| m.module.id.clone()),
+        standard: m.module.standard.clone().unwrap_or_default(),
+        status: m.module.status.clone(),
+        source_url: m.module.source_url.clone(),
+        retrieved: m
+            .module
+            .status_checked
+            .clone()
+            .unwrap_or_else(|| m.module.retrieved.clone()),
+        confidence: conf.into(),
+        not_claimed_because: if m.claims_validation { Vec::new() } else { why },
+    }
+}
+
+impl AssuranceSource for SnapshotAssurance {
+    fn module_validation(&self, q: &AssuranceQuery) -> Option<ModuleValidation> {
+        let mut markers = Vec::new();
+        for s in [Some(&q.name), q.purl.as_ref(), q.version.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if s.to_lowercase().contains("fips") {
+                markers.push(s.clone());
+            }
+        }
+        let query = qw_assurance::Query {
+            library: q.name.clone(),
+            version: q.version.clone(),
+            vendor: q.manufacturer.clone(),
+            platform: None,
+            markers,
+        };
+        let a = self.snapshot.assess(&query, self.today);
+        let mut out = ModuleValidation {
+            basis: format!("qw-assurance snapshot {}", a.snapshot_version),
+            ..Default::default()
+        };
+        for (program, r) in [("fips140", &a.fips140), ("cc", &a.common_criteria)] {
+            for m in &r.matches {
+                let f = fact_of(program, m);
+                if m.claims_validation {
+                    if program == "fips140" && out.scheme.is_none() {
+                        out.scheme = match f.standard.as_str() {
+                            "FIPS 140-3" => Some("fips-140-3".into()),
+                            "FIPS 140-2" => Some("fips-140-2".into()),
+                            _ => None,
+                        };
+                        out.reference = Some(f.source_url.clone());
+                    }
+                    out.certificates.push(f);
+                } else {
+                    out.candidates.push(f);
+                }
+            }
+        }
+        (out.scheme.is_some() || !out.certificates.is_empty() || !out.candidates.is_empty())
+            .then_some(out)
     }
 }
 
@@ -1682,6 +1873,12 @@ fn to_service(rec: &Rec) -> (CryptoService, Dependency) {
     for m in required_markers(rec) {
         props.push(Property::new(p(&format!("disclosure:{m}")), "unknown"));
     }
+    for v in &rec.assurance_validated {
+        props.push(Property::new(PROP_ASSURANCE_VALIDATED, v.clone()));
+    }
+    for v in &rec.assurance_candidates {
+        props.push(Property::new(PROP_ASSURANCE_CANDIDATE, v.clone()));
+    }
     props.push(Property::new(PROP_KIND, rec.kind));
     props.push(Property::new(PROP_LOCATION, rec.location.clone()));
     if let Some((r, _, _)) = &rec.candidate {
@@ -1773,6 +1970,10 @@ pub struct InterfaceRow {
     /// Q5: module validation scheme, or `unknown`.
     pub assurance: String,
     pub assurance_ref: Option<String>,
+    /// Established certificates (`quantawatch:assurance:validated`).
+    pub assurance_certificates: Vec<String>,
+    /// Candidate certificates, explicitly not established.
+    pub assurance_candidates: Vec<String>,
     /// Q6.
     pub key_types: Vec<String>,
     pub key_types_supported: Vec<String>,
@@ -1786,8 +1987,12 @@ pub struct InterfaceRow {
     pub plan_date: Option<DateTime<Utc>>,
     pub owner: Vec<String>,
     pub application: Vec<String>,
+    pub business_service: Vec<String>,
     pub environment: Vec<String>,
     pub criticality: Option<String>,
+    /// Provenance of the owner / application context (`config`,
+    /// `cmdb:<name>`, `config+cmdb:<name>`).
+    pub context_source: Vec<String>,
     /// Attributes declared `unknown` (not stated).
     pub not_stated: Vec<String>,
     /// How answers are known (`quantawatch:basis:*`).
@@ -2048,6 +2253,8 @@ fn row_of(
         peer_constraints: i.text("integrationConstraints"),
         assurance: text_or_unknown("moduleValidationScheme"),
         assurance_ref: i.text("moduleValidationRef"),
+        assurance_certificates: prop_values(el, PROP_ASSURANCE_VALIDATED),
+        assurance_candidates: prop_values(el, PROP_ASSURANCE_CANDIDATE),
         key_types: i.get("keyTypes").map(|v| v.list()).unwrap_or_default(),
         key_types_supported: i
             .get("keyTypesSupported")
@@ -2062,6 +2269,8 @@ fn row_of(
         plan_date: plan.map(|p| p.0),
         owner: prop_values(el, PROP_OWNER),
         application: prop_values(el, PROP_APPLICATION),
+        business_service: prop_values(el, PROP_BUSINESS_SERVICE),
+        context_source: prop_values(el, PROP_CONTEXT_SOURCE),
         environment: prop_values(el, PROP_ENVIRONMENT),
         criticality: prop_values(el, PROP_CRITICALITY).into_iter().next(),
         not_stated,

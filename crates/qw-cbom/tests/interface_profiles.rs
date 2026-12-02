@@ -15,7 +15,7 @@ use std::sync::Arc;
 use chrono::{TimeZone, Utc};
 use qw_cbom::interfaces::{
     rows, AssuranceQuery, AssuranceSource, HardwareDevice, InterfaceContext, ModuleValidation,
-    SubjectInfo,
+    SnapshotAssurance, SubjectInfo,
 };
 use qw_cbom::profile::{self, Report};
 use qw_cbom::*;
@@ -74,12 +74,13 @@ struct ExampleAssurance;
 impl AssuranceSource for ExampleAssurance {
     fn module_validation(&self, q: &AssuranceQuery) -> Option<ModuleValidation> {
         (q.name == "openssl").then(|| ModuleValidation {
-            scheme: "fips-140-3".into(),
+            scheme: Some("fips-140-3".into()),
             reference: Some(
                 "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/0000"
                     .into(),
             ),
             validated_mode: Some("in-validated-mode".into()),
+            ..Default::default()
         })
     }
 }
@@ -649,4 +650,76 @@ fn a_claim_is_written_only_for_a_document_that_validates() {
     assert_eq!(p.claim_value(), "quantawatch.pqc-migration@0.8-qw.1");
     let estate = estate_bom(false);
     assert!(!profile::validate(&estate.to_cyclonedx_value(), &p).conforms);
+}
+
+/// One TLS interface implemented by `library` `version`, with the real
+/// `qw-assurance` snapshot as the Q5 source.
+fn assured_bom(library: &str, version: &str) -> CryptoBom {
+    let mut b = CbomBuilder::new();
+    b.ingest_scan_results(&scan(tls_findings(
+        "pay.example.com:443",
+        "X25519MLKEM768",
+        PqcStatus::Hybrid,
+        &"5e".repeat(32),
+    )));
+    let lib = b.inventory_mut().add_library(
+        &LibraryFacts {
+            name: library.into(),
+            version: Some(version.into()),
+            ecosystem: None,
+            purl: None,
+        },
+        &Sighting::new(
+            "binary",
+            "binary",
+            "/usr/lib/libcrypto.so",
+            "binary-analysis",
+            0.9,
+        ),
+    );
+    b.set_interface_context(InterfaceContext {
+        subject: Some(subject()),
+        assurance: Some(Arc::new(
+            SnapshotAssurance::embedded().at(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()),
+        )),
+        implementations: BTreeMap::from([("pay.example.com:443".to_string(), lib)]),
+        ..Default::default()
+    });
+    b.build("fp-test")
+}
+
+#[test]
+fn established_validation_is_a_fact_and_a_candidate_is_not_claimed() {
+    // Bouncy Castle FIPS 2.1.1: a high-confidence match to a FIPS 140-3
+    // certificate in the snapshot.
+    let doc = assured_bom("bc-fips", "2.1.1").to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "fips-140-3", "{r:#?}");
+    assert!(r.assurance_ref.as_deref().unwrap().starts_with("https://"));
+    let cert = &r.assurance_certificates[0];
+    assert!(cert.starts_with("FIPS 140-3 certificate "), "{cert}");
+    assert!(
+        cert.contains("source https://") && cert.contains("retrieved "),
+        "{cert}"
+    );
+    assert!(r
+        .assurance_candidates
+        .iter()
+        .all(|c| c.contains("not established")));
+
+    // OpenSSL 3.1.2 with no sign of the FIPS provider: a candidate only.
+    // The scheme stays not stated, and the candidate says why.
+    let doc = assured_bom("openssl", "3.1.2").to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "unknown");
+    assert!(r.not_stated.contains(&"moduleValidationScheme".to_string()));
+    assert!(r.assurance_certificates.is_empty());
+    assert!(!r.assurance_candidates.is_empty());
+    assert!(r.assurance_candidates[0].contains("not established"));
+    assert!(r.basis["moduleValidationScheme"].contains("not established"));
+    let report = profile::validate(&doc, &profile::load_builtin("pqc-migration").unwrap());
+    assert!(report
+        .failed_must()
+        .iter()
+        .any(|f| f.ends_with("pqc-migration#I10")));
 }

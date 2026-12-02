@@ -59,6 +59,13 @@ pub const PROP_APPLICATION: &str = "quantawatch:application";
 pub const PROP_CRITICALITY: &str = "quantawatch:criticality";
 /// Deployment environment (e.g. `production`), or `unknown`. Repeated when shared.
 pub const PROP_ENVIRONMENT: &str = "quantawatch:environment";
+/// Business service the asset supports (e.g. a CMDB service), when the
+/// business context names one. Repeated when shared.
+pub const PROP_BUSINESS_SERVICE: &str = "quantawatch:businessService";
+/// Provenance of the owner / application / criticality / environment
+/// context: `config` (the `assets:` section), `cmdb:<name>`, or
+/// `config+cmdb:<name>`. Present only when a declared asset matched.
+pub const PROP_CONTEXT_SOURCE: &str = "quantawatch:contextSource";
 
 fn default_schema() -> String {
     CYCLONEDX_SCHEMA.to_string()

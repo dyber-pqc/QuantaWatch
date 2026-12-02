@@ -11,6 +11,7 @@ qw-tpm = { path = "../qw-tpm", version = "0.1" }
 qw-tee = { path = "../qw-tee", version = "0.1" }
 qw-scanner = { path = "../qw-scanner", version = "0.1" }
 qw-crypto = { path = "../qw-crypto", version = "0.1" }
+qw-assurance = { path = "../qw-assurance", version = "0.1" }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

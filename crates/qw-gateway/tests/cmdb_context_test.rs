@@ -207,6 +207,39 @@ async fn upload_merges_context_with_config_precedence() {
     let (_, p) = call(&app, Method::GET, "/api/migration/program", Body::empty()).await;
     assert!(p.to_string().contains("Edge Team"), "{p}");
 
+    // So do the CBOM's context facts, with their provenance.
+    let (_, bom) = call(
+        &app,
+        Method::GET,
+        "/api/cbom?format=cyclonedx",
+        Body::empty(),
+    )
+    .await;
+    let shop_cert = bom["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["cryptoProperties"]["assetType"] == "certificate"
+                && c["evidence"]["occurrences"]
+                    .as_array()
+                    .is_some_and(|o| o.iter().any(|o| o["location"] == "shop.example.com:443"))
+        })
+        .expect("certificate seen at shop.example.com:443");
+    let props = |name: &str| -> Vec<String> {
+        shop_cert["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"] == name)
+            .map(|p| p["value"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(props("quantawatch:owner"), vec!["Storefront Team"]);
+    assert_eq!(props("quantawatch:application"), vec!["checkout-api"]);
+    assert_eq!(props("quantawatch:businessService"), vec!["E-commerce"]);
+    assert_eq!(props("quantawatch:contextSource"), vec!["config+cmdb:arch"]);
+
     // Sources listing, CI listing, delete.
     let (_, l) = call(&app, Method::GET, "/api/context/cmdb", Body::empty()).await;
     assert_eq!(l["sources"][0]["name"], "arch");

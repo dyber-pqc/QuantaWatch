@@ -111,6 +111,25 @@ function InterfaceDetail({ r }: { r: InterfaceRow }) {
       </div>
 
       {r.peerConstraints && <Text size="xs" c="orange.3">Peers (Q4): {r.peerConstraints}</Text>}
+
+      {(r.assuranceCertificates.length > 0 || r.assuranceCandidates.length > 0) && (
+        <div>
+          <div className="qw-eyebrow mb-1">Assurance (Q5)</div>
+          <Stack gap={2}>
+            {r.assuranceCertificates.map((c) => <Text key={c} size="xs" c="signal.3">Validated: {c}</Text>)}
+            {r.assuranceCandidates.map((c) => <Text key={c} size="xs" c="yellow.3">Candidate, not established: {c}</Text>)}
+          </Stack>
+        </div>
+      )}
+
+      {(r.owner.length > 0 || r.businessService.length > 0) && (
+        <Text size="11px" c="dimmed">
+          Owner <b>{r.owner.join(", ") || "-"}</b> · application <b>{r.application.join(", ") || "-"}</b>
+          {r.businessService.length > 0 && <> · business service <b>{r.businessService.join(", ")}</b></>}
+          {r.criticality && <> · criticality <b>{r.criticality}</b></>}
+          {r.contextSource.length > 0 && <> · context from <span className="font-mono">{r.contextSource.join(", ")}</span></>}
+        </Text>
+      )}
       {(r.keyTypes.length > 0 || r.keyTypesSupported.length > 0 || r.keyWrapping) && (
         <Text size="xs" c="gray.3">
           Keys (Q6): in use <span className="font-mono">{r.keyTypes.join(", ") || "-"}</span>

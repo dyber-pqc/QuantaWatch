@@ -153,7 +153,7 @@ baseline accepts at the observed stage with partial coverage).
 | Q2 enablement | `enablementMethod`, `minimumProductVersion` | already in use → `already-enabled`; library offers it → `configuration`; library too old → `software-update` to the knowledge base's named version ("OpenSSL 3.5.0"); hardware verdict `replace` → `hardware-change`, `software-upgradable` → `software-update` |
 | Q3 blocker | `capabilityByPurpose:<p>:blockedBy` (`provider` = the library, `product`, `hardware`, `standard`, `certification`) | library knowledge base, hardware verdicts, and vendor statements carried by imported CBOMs (a library that `provides` an interface and states its own capability) |
 | Q4 peers | `coexistence`, `negotiationControl`, `integrationConstraints` | interop canary: `ready` → simultaneous, `already required` → exclusive, `path intolerant` / `server not hybrid` → the constraint, with "who acts: you then peers" |
-| Q5 assurance | `moduleValidationScheme`, `moduleValidationRef`, `validatedModeAvailability` | an `AssuranceSource` hook (`qw_cbom::interfaces::AssuranceSource`). **Not yet wired**: the gateway's FIPS 140-3 / CMVP / CC lookup is being built separately (`crates/qw-gateway/src/admin/interfaces_api.rs::assurance_source`, TODO); until then Q5 is stated `unknown` |
+| Q5 assurance | `moduleValidationScheme`, `moduleValidationRef`, `validatedModeAvailability` | the `qw-assurance` snapshot (NIST CMVP with its CAVP references, Common Criteria portal, ENISA EUCC) through `qw_cbom::interfaces::SnapshotAssurance` — in the gateway the same snapshot `GET /api/assurance` serves, including refreshed CMVP status — for the interface's implementing library (or the HSM / VPN device, or the KMS service). Only a **high-confidence** match that claims validation is a fact: `moduleValidationScheme` (`fips-140-3` / `fips-140-2`), `moduleValidationRef` (the certificate page) and `quantawatch:assurance:validated` (certificate number, standard, status, source URL, retrieval date; Common Criteria / EUCC certificates too). Every weaker match is `quantawatch:assurance:candidate` — "not established", with the matcher's `notClaimedBecause` reasons — and the scheme stays `unknown`. `validatedModeAvailability` (whether the deployment runs the module in its validated mode) is not something a certificate tells, so it stays `unknown` |
 | Q6 depth | `keyTypes`, `keyTypesSupported`, `keyOperations`, `keyStoreLocation`, `keyManagementFunction`, `keyWrapping`, `keyWrappingSupported`, `externalDependencies` | KMS key specs, Vault PKI role key types and issuer keys, HSM-declared algorithms, data-at-rest keys |
 
 **Unknowns are stated, never omitted.** Every attribute a baseline or
@@ -164,8 +164,15 @@ validator reports them as UNKN, and they fail MUST rules: a tenant CBOM full of
 unknowns honestly does not conform. How each stated answer is known is in
 `quantawatch:basis:<attribute>`; a crypto library seen on the same host is
 recorded as `quantawatch:interface:candidateProvider` but never asserted as the
-implementation. Operators can declare the implementation with an `assets:` tag
-`implementation:<package URL>` on the asset at that address.
+implementation. Operators can declare the implementation with an `assets:` (or
+CMDB) tag `implementation:<package URL>` on the asset at that address.
+
+**Ownership.** Interface records carry the same context facts as every other
+asset — `quantawatch:owner`, `application`, `businessService`, `criticality`,
+`environment` — resolved against the gateway's merged business context (the
+`assets:` config plus CMDB sources, `GET /api/context/assets`), with
+`quantawatch:contextSource` naming where it came from (`config`,
+`cmdb:<name>`, `config+cmdb:<name>`).
 
 ### Judgements
 

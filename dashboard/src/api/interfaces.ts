@@ -31,6 +31,10 @@ export interface InterfaceRow {
   peerConstraints: string | null;
   assurance: string;
   assuranceRef: string | null;
+  /** Established certificates: number, standard, status, source, retrieval date. */
+  assuranceCertificates: string[];
+  /** Candidate certificates, explicitly not established. */
+  assuranceCandidates: string[];
   keyTypes: string[];
   keyTypesSupported: string[];
   keyWrapping: string | null;
@@ -42,8 +46,11 @@ export interface InterfaceRow {
   planDate: string | null;
   owner: string[];
   application: string[];
+  businessService: string[];
   environment: string[];
   criticality: string | null;
+  /** Provenance of the owner context: config, cmdb:<name>, config+cmdb:<name>. */
+  contextSource: string[];
   notStated: string[];
   basis: Record<string, string>;
   evidence: EvidenceRef[];

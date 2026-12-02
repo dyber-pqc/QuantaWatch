@@ -37,21 +37,21 @@ use crate::state::AppState;
 /// The profiles the Interfaces view reports a verdict for.
 pub const VIEW_PROFILES: &[&str] = &["baseline", "pqc-migration"];
 
-/// Q5 (module validation / certification) lookups.
-///
-/// TODO(assurance): the FIPS 140-3 / CMVP / CAVP / Common Criteria lookup
-/// service is being built separately in this crate. Until it lands, no source
-/// is wired in and every interface states `moduleValidationScheme` as
-/// `unknown` (not stated). Wire it here by returning an
-/// `Arc<dyn qw_cbom::interfaces::AssuranceSource>` that wraps that service.
-pub fn assurance_source(_state: &AppState) -> Option<std::sync::Arc<dyn AssuranceSource>> {
-    None
+/// Q5 (module validation / certification): the `qw-assurance` snapshot the
+/// assurance API serves (`GET /api/assurance`), including any refreshed
+/// CMVP status. Only a high-confidence match is stated as validation; other
+/// matches are recorded as candidates, not established.
+pub fn assurance_source(state: &AppState) -> Option<std::sync::Arc<dyn AssuranceSource>> {
+    Some(std::sync::Arc::new(
+        qw_cbom::interfaces::SnapshotAssurance::new(crate::admin::assurance_api::current(state)),
+    ))
 }
 
 /// Everything the tenant's interface records are derived from beyond the
 /// inventory itself: the subject, interop canary runs, hardware-engine
-/// verdicts for HSMs / VPN gateways, Vault PKI mounts, operator-declared
-/// implementations (`assets:` tag `implementation:<package URL>`).
+/// verdicts for HSMs / VPN gateways, Vault PKI mounts, the assurance
+/// snapshot, and operator-declared implementations (an `assets:` or CMDB tag
+/// `implementation:<package URL>`).
 pub fn interface_context(
     state: &AppState,
     tenant: &str,

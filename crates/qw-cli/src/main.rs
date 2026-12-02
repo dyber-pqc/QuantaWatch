@@ -976,6 +976,10 @@ async fn async_main() -> Result<()> {
                         name: dir_name,
                         description: None,
                     }),
+                    // Q5 from the embedded qw-assurance snapshot.
+                    assurance: Some(std::sync::Arc::new(
+                        qw_cbom::interfaces::SnapshotAssurance::embedded(),
+                    )),
                     ..Default::default()
                 });
                 let mut cbom = builder.build_with_posture("cli", summary);

@@ -2127,7 +2127,7 @@ fn refers_to_cited(value: &str, spec: &Value, ctx: &Ctx) -> (bool, String) {
             format!("= '{value}', not a BOM-Link to an interface"),
         );
     };
-    if !ctx.cited.iter().any(|c| *c == doc) {
+    if !ctx.cited.contains(&doc) {
         return (
             false,
             format!("points into {doc}, which the document does not cite"),
