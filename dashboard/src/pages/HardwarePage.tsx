@@ -135,9 +135,35 @@ function DeclareDevice({ classes, onAdded }: { classes: HwClass[]; onAdded: () =
   const [updatable, setUpdatable] = useState("");
   const [bootKey, setBootKey] = useState("");
   const [fused, setFused] = useState("");
+  // FPGA / custom silicon (shown for those classes).
+  const [bitAuth, setBitAuth] = useState("");
+  const [bitAuthUpd, setBitAuthUpd] = useState("");
+  const [bitEnc, setBitEnc] = useState("");
+  const [reconf, setReconf] = useState("");
+  const [fabric, setFabric] = useState("");
+  const [rom, setRom] = useState("");
+  const [revocable, setRevocable] = useState("");
+  const [sca, setSca] = useState("");
+  const isFpga = cls === "fpga_accelerator";
+  const isSoc = cls === "custom_silicon" || cls === "embedded";
   const add = useMutation({
     mutationFn: () => {
       const facts: Record<string, unknown> = {};
+      const csv = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+      const yn = (v: string) => (v === "" ? undefined : v === "true");
+      if (isFpga) {
+        if (bitAuth.trim()) facts["fpga.bitstream_auth"] = bitAuth.trim();
+        if (yn(bitAuthUpd) !== undefined) facts["fpga.bitstream_auth_updatable"] = yn(bitAuthUpd);
+        if (bitEnc.trim()) facts["fpga.bitstream_encryption"] = bitEnc.trim();
+        if (yn(reconf) !== undefined) facts["fpga.reconfigurable"] = yn(reconf);
+        if (csv(fabric).length) facts["fpga.fabric_crypto"] = csv(fabric);
+        facts["fpga.present"] = true;
+      }
+      if (isSoc) {
+        if (csv(rom).length) facts["crypto.boot_rom_algorithms"] = csv(rom);
+        if (yn(revocable) !== undefined) facts["crypto.boot_root_revocable"] = yn(revocable);
+        if (yn(sca) !== undefined) facts["silicon.side_channel_tested"] = yn(sca);
+      }
       const list = algs.split(",").map((s) => s.trim()).filter(Boolean);
       if (list.length) facts["crypto.hw_algorithms"] = list;
       if (updatable) facts["crypto.firmware_updatable"] = updatable === "true";
@@ -150,7 +176,7 @@ function DeclareDevice({ classes, onAdded }: { classes: HwClass[]; onAdded: () =
   return (
     <Card className="p-4">
       <Text fw={700} c="gray.1" size="sm">Declare an appliance</Text>
-      <Text size="12px" c="dimmed" mb="sm">HSMs, VPN gateways, network and embedded devices that no agent runs on. Enter only what the vendor documents; leave unknowns blank.</Text>
+      <Text size="12px" c="dimmed" mb="sm">HSMs, VPN gateways, network and embedded devices, FPGA cards and custom SoCs that no agent can fully read. Enter only what the vendor documents; leave unknowns blank.</Text>
       <Group gap="sm" align="flex-end" wrap="wrap">
         <TextInput size="xs" radius={2} label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} w={200} />
         <Select size="xs" radius={2} label="Class" value={cls} onChange={(v) => setCls(v ?? "hsm")} w={190} comboboxProps={{ radius: 2 }}
@@ -163,6 +189,26 @@ function DeclareDevice({ classes, onAdded }: { classes: HwClass[]; onAdded: () =
           data={[{ value: "", label: "Unknown" }, { value: "true", label: "Yes" }, { value: "false", label: "No" }]} />
         <Button size="xs" radius={2} color="brand" loading={add.isPending} disabled={!name.trim()} onClick={() => add.mutate()}>Add</Button>
       </Group>
+      {isFpga && (
+        <Group gap="sm" align="flex-end" wrap="wrap" mt="sm">
+          <TextInput size="xs" radius={2} label="Bitstream authentication" placeholder="RSA-4096, ECDSA-P384, LMS, none" value={bitAuth} onChange={(e) => setBitAuth(e.currentTarget.value)} w={220} />
+          <Select size="xs" radius={2} label="Auth firmware updatable" value={bitAuthUpd} onChange={(v) => setBitAuthUpd(v ?? "")} w={170} comboboxProps={{ radius: 2 }}
+            data={[{ value: "", label: "Unknown" }, { value: "true", label: "Yes" }, { value: "false", label: "No" }]} />
+          <TextInput size="xs" radius={2} label="Bitstream encryption" placeholder="AES-GCM-256" value={bitEnc} onChange={(e) => setBitEnc(e.currentTarget.value)} w={150} />
+          <Select size="xs" radius={2} label="Reconfigurable" value={reconf} onChange={(v) => setReconf(v ?? "")} w={130} comboboxProps={{ radius: 2 }}
+            data={[{ value: "", label: "Unknown" }, { value: "true", label: "Yes" }, { value: "false", label: "No (OTP / locked)" }]} />
+          <TextInput size="xs" radius={2} label="Crypto in the design" placeholder="AES-256-GCM, ECDH-P384" value={fabric} onChange={(e) => setFabric(e.currentTarget.value)} w={220} />
+        </Group>
+      )}
+      {isSoc && (
+        <Group gap="sm" align="flex-end" wrap="wrap" mt="sm">
+          <TextInput size="xs" radius={2} label="Boot ROM verifies" placeholder="ECDSA-P256, LMS, ML-DSA-87" value={rom} onChange={(e) => setRom(e.currentTarget.value)} w={240} />
+          <Select size="xs" radius={2} label="Revocable root keys" value={revocable} onChange={(v) => setRevocable(v ?? "")} w={160} comboboxProps={{ radius: 2 }}
+            data={[{ value: "", label: "Unknown" }, { value: "true", label: "Yes" }, { value: "false", label: "No" }]} />
+          <Select size="xs" radius={2} label="Side-channel evaluated" value={sca} onChange={(v) => setSca(v ?? "")} w={170} comboboxProps={{ radius: 2 }}
+            data={[{ value: "", label: "Unknown" }, { value: "true", label: "Yes" }, { value: "false", label: "No" }]} />
+        </Group>
+      )}
       {add.isError && <Text size="11px" c="red.4" mt={4}>{(add.error as Error).message}</Text>}
     </Card>
   );

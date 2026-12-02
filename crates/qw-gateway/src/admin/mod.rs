@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod ai_inventory;
 pub mod alerts_api;
 pub mod assets_api;
 pub mod assurance_api;

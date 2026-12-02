@@ -138,6 +138,18 @@ sources:
   cyclonedx-cbom:
     title: "CycloneDX Cryptography Bill of Materials (CBOM)"
     url: "https://cyclonedx.org/capabilities/cbom/"
+  fips-205:
+    title: "FIPS 205: Stateless Hash-Based Digital Signature Standard (SLH-DSA)"
+    url: "https://csrc.nist.gov/pubs/fips/205/final"
+  dmtf-redfish-processor:
+    title: "DMTF Redfish Processor schema (ProcessorType FPGA; FPGA.ReconfigurationSlots and ProgrammableFromHost; ProcessorArchitecture and InstructionSet)"
+    url: "https://redfish.dmtf.org/schemas/v1/Processor.json"
+  linux-fpga:
+    title: "Linux kernel documentation: FPGA subsystem (FPGA Manager, FPGA Bridge, FPGA Region)"
+    url: "https://docs.kernel.org/driver-api/fpga/index.html"
+  riscv-crypto:
+    title: "RISC-V Cryptography Extensions: Volume I Scalar & Entropy Source (Zkn, Zks, Zkr) and Volume II Vector (Zvkn, Zvks, Zvkg)"
+    url: "https://github.com/riscv/riscv-crypto"
 
 # CNSA 2.0 transition timetable (NSA CSA + FAQ v2.1). The documents give years
 # ("support and prefer by 2025", "exclusively use by 2030"); a year is
@@ -198,6 +210,8 @@ device_classes:
   - { id: hsm, label: "Hardware security module", cnsa_category: niche_equipment }
   - { id: storage, label: "Storage array / self-encrypting storage", cnsa_category: custom_legacy }
   - { id: embedded, label: "Embedded / IoT / constrained device", cnsa_category: niche_equipment }
+  - { id: fpga_accelerator, label: "FPGA / reconfigurable accelerator", cnsa_category: niche_equipment }
+  - { id: custom_silicon, label: "Custom SoC / ASIC", cnsa_category: niche_equipment }
   - { id: other, label: "Other", cnsa_category: custom_legacy }
 
 # Vendor-neutral capability requirements a replacement (or upgrade) must meet.
@@ -219,9 +233,9 @@ capabilities:
     sources: [fips-203, fips-204, fips-140-3, cnsa2-csa]
   - id: cpu-crypto-acceleration
     title: "CPU cryptographic acceleration"
-    requirement: "CPU with hardware AES and carry-less multiply (x86 AES-NI + PCLMULQDQ, or the Armv8 Cryptographic Extension), SHA-2 acceleration, and 256-bit or wider SIMD (or the Arm SHA-3 extension) so AES-256-GCM and ML-KEM/ML-DSA run at line rate; vendor-measured PQC handshake throughput at the planned load."
+    requirement: "CPU with hardware AES and carry-less multiply (x86 AES-NI + PCLMULQDQ, the Armv8 Cryptographic Extension, or RISC-V Zkn / Zvkn with Zvkg), SHA-2 acceleration including SHA-384/512 (RISC-V Zknh or Zvknhb), and 256-bit or wider SIMD (or the Arm SHA-3 extension) so AES-256-GCM and ML-KEM/ML-DSA run at line rate; vendor-measured PQC handshake throughput at the planned load."
     standards: ["FIPS 197 (AES-256)", "FIPS 203", "FIPS 204"]
-    sources: [intel-sdm, arm-arm, cnsa2-csa]
+    sources: [intel-sdm, arm-arm, riscv-crypto, cnsa2-csa]
   - id: hsm-pqc
     title: "PQC-capable HSM"
     requirement: "FIPS 140-3 Level 3 hardware security module with ML-KEM-1024, ML-DSA-87 and LMS/XMSS mechanisms in its validated (or in-process) boundary, exposed through a standard API, with field-updatable firmware so further algorithms can be added without hardware replacement."
@@ -247,6 +261,16 @@ capabilities:
     requirement: "Cryptographic accelerator or secure element implementing ML-KEM and ML-DSA (FIPS 203/204) with CAVP algorithm validation, and field-updatable firmware so algorithm sets can change without replacing silicon."
     standards: ["FIPS 203", "FIPS 204", "CAVP"]
     sources: [fips-203, fips-204, cavp, cnsa2-csa]
+  - id: fpga-pqc
+    title: "Quantum-resistant reconfigurable logic"
+    requirement: "FPGA or adaptive SoC whose configuration logic authenticates bitstreams with LMS/XMSS (NIST SP 800-208) or ML-DSA (FIPS 204) - or whose configuration-security firmware is field-updatable with a dated vendor commitment to add it - encrypts bitstreams with AES-256, holds configuration keys in tamper-resistant storage that can be revoked, authenticates partial reconfiguration, and has vendor-measured resource use and throughput for ML-KEM-1024 and ML-DSA-87 cores on the proposed part."
+    standards: ["NIST SP 800-208", "FIPS 204", "FIPS 203", "AES-256"]
+    sources: [sp-800-208, fips-204, fips-203, cnsa2-csa]
+  - id: silicon-rot-pqc
+    title: "Custom silicon with a post-quantum root of trust"
+    requirement: "SoC / ASIC whose immutable boot ROM verifies LMS/XMSS, ML-DSA or SLH-DSA signatures (classical-only verification can be disabled), with several revocable root-key slots, post-quantum engines (ML-KEM, ML-DSA) with CAVP algorithm validation, and documented side-channel and fault-injection evaluation of those engines."
+    standards: ["NIST SP 800-208", "FIPS 204", "FIPS 205", "FIPS 203", "FIPS 140-3", "CAVP"]
+    sources: [sp-800-208, fips-204, fips-205, fips-203, fips-140-3, cavp, cnsa2-csa]
   - id: smartcard-pqc
     title: "PQC-capable authentication tokens"
     requirement: "Smart cards / security keys whose applets can be updated to, or that ship with, the post-quantum algorithms NIST specifies for PIV once SP 800-78 adds them; until then, track token refresh against the CNSA 2.0 timeline."
@@ -674,6 +698,241 @@ rules:
     reason: "The declared algorithm set includes ML-KEM and ML-DSA. Confirm the parameter sets (ML-KEM-1024 / ML-DSA-87 for CNSA 2.0) and their validation status."
     sources: [fips-203, fips-204, cmvp]
 
+  # ---------------------------------------------------------------- FPGA --
+  # Bitstream authentication is done by the FPGA's own configuration logic,
+  # and the crypto a design implements is fixed until a new bitstream is
+  # loaded. Neither can be read from the host, so most facts here are
+  # operator-declared (hardware override); discovery only proves an FPGA is
+  # there (Linux FPGA manager / PCI, Windows PnP, Redfish ProcessorType FPGA).
+  - id: fpga-bitstream-auth-undeclared
+    component: fpga
+    title: "FPGA present; bitstream security not declared"
+    when:
+      all:
+        - { fact: fpga.present, equals: true }
+        - { fact: fpga.bitstream_auth, present: false }
+    verdict: unknown
+    confidence: low
+    reason: "{fpga.count} FPGA device(s) found ({fpga.devices}). An FPGA authenticates its configuration (bitstream) in its own configuration logic, and any cryptography in the loaded design is fixed until a new bitstream is loaded. Neither can be read from the host, so the device cannot be assessed until they are declared."
+    fix: "Record for this device: fpga.bitstream_auth (e.g. RSA-4096, ECDSA-P384, LMS, none), fpga.bitstream_auth_updatable, fpga.bitstream_encryption, fpga.reconfigurable and fpga.fabric_crypto (the algorithms the design implements)."
+    capability: fpga-pqc
+    cnsa_category: software_firmware_signing
+    sources: [dmtf-redfish-processor, linux-fpga, cnsa2-csa]
+
+  - id: fpga-bitstream-unauthenticated
+    component: fpga
+    title: "FPGA accepts unauthenticated bitstreams"
+    when: { fact: fpga.bitstream_auth, matches: "^\\s*(none|off|disabled|false)\\s*$" }
+    verdict: unknown
+    confidence: medium
+    reason: "Bitstreams loaded into this FPGA are not authenticated, so it accepts any configuration - including one that replaces or removes the cryptography it implements."
+    fix: "Enable bitstream authentication and AES-256 bitstream encryption if the device family supports them (key provisioning is often one-time, so follow the vendor's security guide). If the family has no bitstream authentication, replace at refresh."
+    capability: fpga-pqc
+    cnsa_category: software_firmware_signing
+    sources: [sp-800-193, cnsa2-csa]
+
+  - id: fpga-bitstream-auth-classical-fixed
+    component: fpga
+    title: "Classical bitstream authentication in fixed configuration logic"
+    when:
+      all:
+        - { fact: fpga.bitstream_auth, matches: "rsa|ecdsa|ecc|ec-|p-?256|p-?384|p-?521|ed25519|eddsa" }
+        - { fact: fpga.bitstream_auth_updatable, equals: false }
+    verdict: replace
+    confidence: high
+    reason: "The FPGA authenticates bitstreams with {fpga.bitstream_auth} in configuration logic that cannot be updated. That check cannot move to LMS/XMSS or ML-DSA, so a cryptographically relevant quantum computer could forge a bitstream the device accepts. CNSA 2.0 requires quantum-resistant software and firmware signing exclusively by 2030."
+    capability: fpga-pqc
+    cnsa_category: software_firmware_signing
+    sources: [cnsa2-csa, sp-800-208]
+
+  - id: fpga-bitstream-auth-classical
+    component: fpga
+    title: "Classical bitstream authentication"
+    when:
+      all:
+        - { fact: fpga.bitstream_auth, matches: "rsa|ecdsa|ecc|ec-|p-?256|p-?384|p-?521|ed25519|eddsa" }
+        - { not: { fact: fpga.bitstream_auth_updatable, equals: false } }
+    verdict: unknown
+    confidence: medium
+    reason: "The FPGA authenticates bitstreams with {fpga.bitstream_auth}, which a cryptographically relevant quantum computer could forge. Whether the configuration-security firmware can be updated to verify LMS/XMSS or ML-DSA is specific to the device family."
+    fix: "Ask the vendor for a configuration-security firmware update that verifies LMS/XMSS or ML-DSA bitstream signatures, with a date. If none, plan replacement before the CNSA 2.0 firmware-signing date (2030)."
+    capability: fpga-pqc
+    cnsa_category: software_firmware_signing
+    sources: [cnsa2-csa, sp-800-208, fips-204]
+
+  - id: fpga-bitstream-auth-pqc
+    component: fpga
+    title: "Quantum-resistant bitstream authentication"
+    when: { fact: fpga.bitstream_auth_pqc, equals: true }
+    verdict: no-action
+    confidence: medium
+    reason: "Bitstreams are authenticated with {fpga.bitstream_auth}, a quantum-resistant signature. Confirm classical-only authentication is disabled."
+    sources: [sp-800-208, fips-204, fips-205]
+
+  - id: fpga-bitstream-encryption-aes128
+    component: fpga
+    title: "Bitstream encrypted with AES-128"
+    when: { fact: fpga.bitstream_encryption, matches: "aes[-_ ]?128" }
+    verdict: unknown
+    confidence: medium
+    reason: "Bitstreams are encrypted with {fpga.bitstream_encryption}. CNSA 2.0 requires AES-256; the key length is set by the device family's configuration logic."
+    fix: "If the device supports AES-256 bitstream encryption, re-provision with a 256-bit key; otherwise plan replacement at refresh."
+    capability: fpga-pqc
+    cnsa_category: niche_equipment
+    sources: [cnsa2-csa]
+
+  - id: fpga-fabric-crypto-classical-reconfigurable
+    component: fpga
+    title: "Classical crypto in reprogrammable FPGA logic"
+    when:
+      all:
+        - { fact: fpga.fabric_crypto, present: true }
+        - { not: { fact: fpga.fabric_pqc, equals: true } }
+        - { not: { fact: fpga.reconfigurable, equals: false } }
+    verdict: unknown
+    confidence: medium
+    reason: "The loaded design implements {fpga.fabric_crypto} and no ML-KEM/ML-DSA. Because the logic is reprogrammable, post-quantum cores can be added by loading a new bitstream instead of replacing hardware - provided the device has the logic, DSP and memory resources and meets timing at the required rate, which only a build of the design can show."
+    fix: "Build the design with ML-KEM-1024 and ML-DSA-87 cores (hybrid with the classical algorithms during transition), confirm resource fit and throughput, and deploy it through the authenticated bitstream path."
+    capability: fpga-pqc
+    cnsa_category: niche_equipment
+    sources: [fips-203, fips-204, cnsa2-faq]
+
+  - id: fpga-fabric-crypto-fixed
+    component: fpga
+    title: "Classical crypto in logic that cannot be reconfigured"
+    when:
+      all:
+        - { fact: fpga.fabric_crypto, present: true }
+        - { not: { fact: fpga.fabric_pqc, equals: true } }
+        - { fact: fpga.reconfigurable, equals: false }
+    verdict: replace
+    confidence: high
+    reason: "The design implements {fpga.fabric_crypto} and the device cannot be reconfigured in the field (one-time-programmable or locked), so its algorithm set is fixed."
+    capability: fpga-pqc
+    cnsa_category: niche_equipment
+    sources: [fips-203, fips-204, cnsa2-faq]
+
+  - id: fpga-fabric-pqc
+    component: fpga
+    title: "FPGA design implements ML-KEM / ML-DSA"
+    when: { fact: fpga.fabric_pqc, equals: true }
+    verdict: no-action
+    confidence: medium
+    reason: "The declared design implements {fpga.fabric_crypto}. Confirm the parameter sets (ML-KEM-1024 / ML-DSA-87 for CNSA 2.0), CAVP validation of the cores, and side-channel evaluation."
+    sources: [fips-203, fips-204, cavp]
+
+  - id: fpga-reconfigurable
+    component: fpga
+    title: "Field-reconfigurable logic (crypto-agility lever)"
+    advisory: true
+    when: { fact: fpga.reconfigurable, equals: true }
+    verdict: no-action
+    confidence: medium
+    reason: "The FPGA can be reprogrammed in the field, so new algorithms ship as a bitstream rather than as new hardware. Its trust still rests on how bitstreams are authenticated."
+    sources: [linux-fpga, cnsa2-faq]
+
+  - id: fpga-host-programmable
+    component: fpga
+    title: "Host can load bitstreams"
+    advisory: true
+    when:
+      all:
+        - { fact: fpga.host_programmable, equals: true }
+        - { not: { fact: fpga.bitstream_auth_pqc, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "Redfish reports reconfiguration slots programmable from the host, so bitstream authentication is the only gate on what runs in the logic."
+    fix: "Restrict which accounts can program the FPGA and confirm bitstream authentication is enforced."
+    sources: [dmtf-redfish-processor]
+
+  # ------------------------------------------- custom silicon / RISC-V --
+  - id: cpu-riscv-no-aes
+    component: cpu
+    title: "RISC-V core without AES instructions"
+    advisory: true
+    when:
+      all:
+        - { fact: cpu.arch, in: [riscv64, riscv32] }
+        - { fact: cpu.ext.rv_zkne, equals: false }
+        - { not: { fact: cpu.ext.rv_zvkned, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "The RISC-V core reports neither the scalar AES extension (Zkne) nor vector AES (Zvkned), so AES-256 runs in general-purpose code, which is slower and must be written constant-time."
+    fix: "Measure AES-256-GCM throughput at peak load; at refresh require Zkn or Zvkn."
+    capability: cpu-crypto-acceleration
+    sources: [riscv-crypto, cnsa2-csa]
+
+  - id: cpu-riscv-no-sha512
+    component: cpu
+    title: "RISC-V core without SHA-384/512 instructions"
+    advisory: true
+    when:
+      all:
+        - { fact: cpu.arch, in: [riscv64, riscv32] }
+        - { fact: cpu.ext.rv_zknh, equals: false }
+        - { not: { fact: cpu.ext.rv_zvknhb, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "The RISC-V core reports neither scalar SHA-2 (Zknh) nor vector SHA-512 (Zvknhb). CNSA 2.0 requires SHA-384 or SHA-512, which then run in general-purpose code."
+    fix: "Benchmark SHA-384 and ML-DSA signing at peak load; at refresh require Zknh or Zvknhb."
+    capability: cpu-crypto-acceleration
+    sources: [riscv-crypto, cnsa2-csa]
+
+  - id: silicon-boot-rom-classical-only
+    component: silicon
+    title: "Boot ROM can only verify classical signatures"
+    when:
+      all:
+        - { fact: crypto.boot_rom_algorithms, present: true }
+        - { not: { fact: crypto.boot_rom_pqc, equals: true } }
+    verdict: replace
+    confidence: high
+    reason: "The immutable boot ROM verifies only {crypto.boot_rom_algorithms}. ROM code cannot be updated, so no firmware release can make the first boot stage verify LMS/XMSS, ML-DSA or SLH-DSA; every later stage inherits a root a cryptographically relevant quantum computer could forge."
+    capability: silicon-rot-pqc
+    cnsa_category: software_firmware_signing
+    sources: [cnsa2-csa, sp-800-208, sp-800-193]
+
+  - id: silicon-boot-rom-pqc
+    component: silicon
+    title: "Boot ROM can verify quantum-resistant signatures"
+    when: { fact: crypto.boot_rom_pqc, equals: true }
+    verdict: no-action
+    confidence: medium
+    reason: "The boot ROM can verify {crypto.boot_rom_algorithms}. Confirm a quantum-resistant root key is provisioned and that classical-only verification can be disabled."
+    sources: [sp-800-208, fips-204, fips-205]
+
+  - id: silicon-root-key-not-revocable
+    component: silicon
+    title: "Single fused root key with no revocation"
+    advisory: true
+    when:
+      all:
+        - { fact: crypto.boot_root_fused, equals: true }
+        - { fact: crypto.boot_root_revocable, equals: false }
+    verdict: unknown
+    confidence: medium
+    reason: "The boot root key is fused into the silicon with no spare or revocable key slots, so a key compromise or an algorithm change can only be handled by replacing the part."
+    fix: "At refresh, require several revocable root-key slots so a quantum-resistant key can be activated in the field."
+    capability: silicon-rot-pqc
+    sources: [sp-800-193, cnsa2-csa]
+
+  - id: silicon-pqc-side-channel-unverified
+    component: silicon
+    title: "PQC hardware without side-channel evaluation evidence"
+    advisory: true
+    when:
+      all:
+        - any:
+            - { fact: crypto.hw_algorithms, contains: "ML-KEM" }
+            - { fact: crypto.hw_algorithms, contains: "ML-DSA" }
+        - { not: { fact: silicon.side_channel_tested, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "The hardware implements {crypto.hw_algorithms}, but no side-channel or fault-injection evaluation is recorded. FIPS 140-3 includes a non-invasive security area for such mitigations; algorithm validation alone does not cover them."
+    fix: "Ask the vendor for side-channel and fault-injection evaluation results for the PQC engines, then record silicon.side_channel_tested."
+    capability: silicon-rot-pqc
+    sources: [fips-140-3, cavp]
+
   # ------------------------------------------------- BMC (Redfish) -------
   - id: bmc-firmware-classical
     component: bmc
@@ -797,9 +1056,9 @@ procurement:
         sources: [dmtf-dsp0266, dmtf-spdm, ietf-tls-ecdhe-mlkem]
       - id: CPU-1
         level: SHALL
-        text: "CPUs SHALL provide hardware AES and carry-less multiply, SHA-2 acceleration, and 256-bit or wider SIMD (or the Arm SHA-3 extension)."
+        text: "CPUs SHALL provide hardware AES and carry-less multiply, SHA-2 acceleration including SHA-384/512, and 256-bit or wider SIMD (or the Arm SHA-3 extension); RISC-V cores SHALL implement Zkn (or Zvkn with Zvknhb)."
         rationale: "AES-256 and PQC throughput at line rate."
-        sources: [intel-sdm, arm-arm]
+        sources: [intel-sdm, arm-arm, riscv-crypto]
     workstation:
       - id: RoT-1
         level: SHALL
@@ -887,3 +1146,45 @@ procurement:
         text: "Secure boot SHALL verify firmware with LMS/XMSS or ML-DSA, and the root of trust SHALL be updatable or already quantum-resistant at delivery."
         rationale: "Niche equipment: CNSA 2.0 exclusive by 2033; fused classical roots cannot be fixed later."
         sources: [sp-800-208, cnsa2-csa]
+    fpga_accelerator:
+      - id: FPGA-1
+        level: SHALL
+        text: "The device SHALL authenticate bitstreams with LMS/XMSS (NIST SP 800-208) or ML-DSA (FIPS 204), or the vendor SHALL commit in writing to a dated configuration-security firmware update that adds it, and classical-only authentication SHALL be disableable."
+        rationale: "Bitstream authentication is software/firmware signing: CNSA 2.0 exclusive by 2030."
+        sources: [sp-800-208, fips-204, cnsa2-csa]
+      - id: FPGA-2
+        level: SHALL
+        text: "Bitstreams SHALL be encrypted with AES-256, configuration keys SHALL be held in tamper-resistant storage, and the device SHALL support revoking a configuration key."
+        rationale: "CNSA 2.0 symmetric strength; recoverable key compromise."
+        sources: [cnsa2-csa]
+      - id: FPGA-3
+        level: SHALL
+        text: "Partial and full reconfiguration SHALL be authenticated by the same mechanism as the initial bitstream."
+        rationale: "Reconfiguration is the field-update path for the crypto the design implements."
+        sources: [sp-800-193]
+      - id: FPGA-4
+        level: SHALL
+        text: "The vendor SHALL state the logic, DSP and memory resources and the measured throughput of ML-KEM-1024 and ML-DSA-87 cores on the proposed part and speed grade."
+        rationale: "Post-quantum cores must fit next to the application logic and meet its rate."
+        sources: [fips-203, fips-204]
+    custom_silicon:
+      - id: SOC-1
+        level: SHALL
+        text: "The immutable boot ROM SHALL verify LMS/XMSS, ML-DSA or SLH-DSA signatures, and verification with classical algorithms SHALL be disableable after a quantum-resistant root key is provisioned."
+        rationale: "ROM cannot be updated; a classical-only ROM forces hardware replacement."
+        sources: [sp-800-208, fips-204, fips-205, cnsa2-csa]
+      - id: SOC-2
+        level: SHALL
+        text: "The root of trust SHALL provide several revocable root-key slots, and every immutable cryptographic element (ROM, fuses, OTP) and its algorithm SHALL be disclosed."
+        rationale: "Key and algorithm rotation without replacing silicon."
+        sources: [sp-800-193, nist-ir-8547]
+      - id: SOC-3
+        level: SHALL
+        text: "Hardware PQC engines SHALL hold CAVP algorithm validation for FIPS 203/204, and the vendor SHALL provide side-channel and fault-injection evaluation results for them."
+        rationale: "Validated, physically hardened implementations."
+        sources: [cavp, fips-140-3, fips-203, fips-204]
+      - id: SOC-4
+        level: SHALL
+        text: "RISC-V application cores SHALL implement Zkn (or Zvkn with Zvknhb) so AES-256 and SHA-384/512 run in hardware."
+        rationale: "CNSA 2.0 symmetric and hash algorithms at line rate."
+        sources: [riscv-crypto, cnsa2-csa]

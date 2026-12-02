@@ -6,7 +6,8 @@
 //! system's `SecureBoot` resource. Read-only GETs; nothing is changed on the BMC.
 //!
 //! Output: one `server_hardware` asset per ComputerSystem — make/model, BIOS,
-//! BMC firmware, TPM interface type and firmware, Secure Boot state and the
+//! BMC firmware, TPM interface type and firmware, Secure Boot state, CPU
+//! instruction set and FPGAs (`Processors`, ProcessorType `FPGA`) and the
 //! firmware inventory encoded as tags (consumed by the hardware upgrade engine,
 //! see `qw_hardware::facts::from_redfish_tags`) — and one `firmware` asset per
 //! SoftwareInventory member.
@@ -49,6 +50,8 @@ pub struct Snapshot {
 pub struct SystemDoc {
     pub system: Value,
     pub secure_boot: Option<Value>,
+    /// Members of the system's `Processors` collection (CPUs, FPGAs, GPUs).
+    pub processors: Vec<Value>,
 }
 
 fn odata_id(v: &Value) -> Option<String> {
@@ -79,9 +82,20 @@ where
                     Some(sb) => get(sb).await,
                     None => None,
                 };
+                let mut processors = Vec::new();
+                if let Some(pc) = system.get("Processors").and_then(odata_id) {
+                    if let Some(coll) = get(pc).await {
+                        for m in members(coll) {
+                            if let Some(p) = get(m).await {
+                                processors.push(p);
+                            }
+                        }
+                    }
+                }
                 snap.systems.push(SystemDoc {
                     system,
                     secure_boot,
+                    processors,
                 });
             }
         }
@@ -237,6 +251,42 @@ pub fn rows_from_snapshot(base: &str, snap: &Snapshot, c: &ConnectorConfig) -> V
             "memory_gib",
             text(&s["MemorySummary"]["TotalSystemMemoryGiB"]),
         );
+        // Instruction set of the first CPU, and every FPGA.
+        if let Some(cpu) = sd
+            .processors
+            .iter()
+            .find(|p| p["ProcessorType"].as_str() == Some("CPU"))
+        {
+            match text(&cpu["InstructionSet"]).filter(|v| v != "OEM") {
+                Some(isa) => push("cpu_isa", Some(isa)),
+                None => push(
+                    "cpu_arch",
+                    text(&cpu["ProcessorArchitecture"]).filter(|v| v != "OEM"),
+                ),
+            }
+        }
+        for p in sd
+            .processors
+            .iter()
+            .filter(|p| p["ProcessorType"].as_str() == Some("FPGA"))
+        {
+            push(
+                "fpga",
+                text(&p["Model"])
+                    .or_else(|| text(&p["FPGA"]["Model"]))
+                    .or_else(|| text(&p["Name"]))
+                    .or_else(|| text(&p["Id"])),
+            );
+            push("fpga_fw", text(&p["FPGA"]["FirmwareVersion"]));
+            let host_prog = p["FPGA"]["ReconfigurationSlots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r["ProgrammableFromHost"].as_bool() == Some(true));
+            if host_prog {
+                push("fpga_host_programmable", Some("true".into()));
+            }
+        }
         for tm in s["TrustedModules"].as_array().into_iter().flatten() {
             push("tpm", text(&tm["InterfaceType"]));
             push("tpm_firmware", text(&tm["FirmwareVersion"]));
@@ -439,6 +489,45 @@ mod tests {
         }
         assert_eq!(rows.iter().filter(|r| r.kind == "firmware").count(), 4);
         assert!(rows.iter().all(|r| r.source == "redfish"));
+    }
+
+    #[tokio::test]
+    async fn fpga_and_instruction_set_from_processors() {
+        let map: HashMap<String, Value> =
+            serde_json::from_str(include_str!("../testdata/redfish/fpga-accelerator.json"))
+                .unwrap();
+        let map = Arc::new(map);
+        let snap = collect(|p| {
+            let map = map.clone();
+            async move { map.get(&p).cloned() }
+        })
+        .await
+        .expect("snapshot");
+        assert_eq!(snap.systems[0].processors.len(), 2);
+        let rows = rows_from_snapshot("https://10.0.0.30", &snap, &conn(&[]));
+        let sys = rows.iter().find(|r| r.kind == "server_hardware").unwrap();
+        for t in [
+            "cpu_isa:RV64",
+            "fpga:Example Accelerator Card",
+            "fpga_fw:3.1.0",
+            "fpga_host_programmable:true",
+        ] {
+            assert!(
+                sys.tags.iter().any(|x| x == t),
+                "missing {t}: {:?}",
+                sys.tags
+            );
+        }
+        let dev = qw_hardware::facts::from_redfish_tags(&sys.id, &sys.id, &sys.address, &sys.tags);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let a = qw_hardware::Engine::builtin().assess(&dev, None, today);
+        let rules: Vec<_> = a.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(
+            rules.contains(&"fpga-bitstream-auth-undeclared"),
+            "{rules:?}"
+        );
+        assert!(rules.contains(&"fpga-host-programmable"), "{rules:?}");
+        assert_eq!(dev.facts["cpu.arch"], serde_json::json!("riscv64"));
     }
 
     #[tokio::test]

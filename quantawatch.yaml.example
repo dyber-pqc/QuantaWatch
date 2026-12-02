@@ -252,6 +252,25 @@ scanner:
       - "/opt/app/conf"
     password_env:                        # candidate PKCS#12 passwords (names only)
       - QW_KEYSTORE_PASSWORD
+  # AI inventory (AI-BOM). Model files: headers and metadata only, plus a
+  # SHA-256 of files up to hash_max_bytes; weights are never loaded and pickle
+  # data is never unpickled.
+  ai_model:
+    enabled: false
+    paths:
+      - "/srv/models"
+      - "/home/ml/.cache/huggingface/hub"
+    hash_max_bytes: 4294967296            # 4 GiB; 0 disables hashing
+  # AI service endpoints: inference servers, vector DBs, MCP servers. Read-only
+  # probes (version / model-list endpoints, an MCP initialize). host:port tries
+  # HTTPS then HTTP; HTTPS endpoints get a hybrid-TLS canary handshake.
+  ai_endpoint:
+    enabled: false
+    targets:
+      - "10.0.0.5:11434"                  # Ollama
+      - "https://vllm.internal:8000"      # OpenAI-compatible
+      - "https://tools.internal/mcp"      # MCP server
+    timeout_secs: 10
   # Data-at-rest posture. Declares the data stores to evaluate (no data is ever
   # read). The KEY insight vs. a plain "is it encrypted?" check: a store can use
   # AES-256 at rest and STILL be harvest-now-decrypt-later exposed if the data

@@ -32,6 +32,9 @@ impl PostureEngine {
             FindingCategory::WeakAlgorithm => score -= 15.0,
             FindingCategory::UnencryptedAtRest => score -= 45.0,
             FindingCategory::StaleKeyRotation => score -= 8.0,
+            FindingCategory::ExposedService => score -= 35.0,
+            FindingCategory::UnsafeDeserialization => score -= 20.0,
+            FindingCategory::UnsignedArtifact => score -= 5.0,
             _ => {}
         }
 
@@ -72,7 +75,9 @@ impl PostureEngine {
                 let score = Self::score_finding(finding);
 
                 match finding.asset.asset_type {
-                    CryptoAssetType::TlsConnection | CryptoAssetType::ProtocolEndpoint => {
+                    CryptoAssetType::TlsConnection
+                    | CryptoAssetType::ProtocolEndpoint
+                    | CryptoAssetType::AiService => {
                         tls_scores.push(score);
                     }
                     CryptoAssetType::Certificate => {
@@ -84,7 +89,8 @@ impl PostureEngine {
                     CryptoAssetType::SigningKey
                     | CryptoAssetType::EncryptionKey
                     | CryptoAssetType::HashFunction
-                    | CryptoAssetType::DataStore => {
+                    | CryptoAssetType::DataStore
+                    | CryptoAssetType::MlModel => {
                         key_scores.push(score);
                     }
                 }

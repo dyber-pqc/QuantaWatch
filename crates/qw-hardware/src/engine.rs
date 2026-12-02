@@ -228,6 +228,8 @@ impl Engine {
                 "bmc.",
                 "secure_boot.",
                 "cpu.",
+                "fpga.",
+                "silicon.",
             ]
             .iter()
             .any(|p| k.starts_with(p))

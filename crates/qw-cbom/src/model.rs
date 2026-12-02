@@ -448,6 +448,10 @@ pub struct CryptoComponent {
     pub description: Option<String>,
     /// Package URL, for library components.
     pub purl: Option<String>,
+    /// Content digests (CycloneDX `hashes`), e.g. a model file's SHA-256.
+    pub hashes: Vec<ComponentHash>,
+    /// CycloneDX 1.6 `modelCard`, for `machine-learning-model` components.
+    pub model_card: Option<serde_json::Value>,
     pub crypto_properties: Option<CryptoProperties>,
     pub evidence: Option<ComponentEvidence>,
     pub posture_score: f64,
@@ -483,6 +487,15 @@ impl CryptoComponent {
     }
 }
 
+/// A CycloneDX `hash` object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentHash {
+    /// `SHA-256`, `SHA-384`, ...
+    pub alg: String,
+    /// Lowercase hex digest.
+    pub content: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireComponent {
@@ -497,6 +510,10 @@ struct WireComponent {
     description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     purl: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hashes: Vec<ComponentHash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_card: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crypto_properties: Option<CryptoProperties>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,6 +536,8 @@ impl From<CryptoComponent> for WireComponent {
             version: c.version,
             description: c.description,
             purl: c.purl,
+            hashes: c.hashes,
+            model_card: c.model_card,
             crypto_properties: c.crypto_properties,
             evidence: c.evidence,
             properties,
@@ -544,6 +563,8 @@ impl From<WireComponent> for CryptoComponent {
             version: w.version,
             description: w.description,
             purl: w.purl,
+            hashes: w.hashes,
+            model_card: w.model_card,
             crypto_properties: w.crypto_properties,
             evidence: w.evidence,
             posture_score,
@@ -1126,6 +1147,11 @@ pub struct ProviderCryptoInfo {
     pub cipher_suite: String,
     pub pqc_status: PqcStatus,
     pub last_seen: DateTime<Utc>,
+    /// Key-exchange group the gateway's upstream TLS stack negotiates with
+    /// this provider (e.g. `X25519MLKEM768`), measured with a hybrid-
+    /// preferred handshake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_exchange_group: Option<String>,
 }
 
 impl PostureSummary {

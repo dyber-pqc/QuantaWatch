@@ -172,7 +172,10 @@ pub fn route_permission(method: &Method, path: &str) -> String {
     }
     // The Interfaces view is a reading of the CBOM, and validating a CBOM is
     // read-only even though it is a POST.
-    if path.contains("/api/interfaces") || path.contains("/api/cbom/validate") {
+    if path.contains("/api/interfaces")
+        || path.contains("/api/cbom/validate")
+        || path.contains("/api/ai/inventory")
+    {
         return "cbom:read".to_string();
     }
     if path.contains("/api/remediations") {
@@ -271,6 +274,7 @@ mod tests {
         // Unknown -> admin-only.
         assert_eq!(route_permission(&get, "/api/nope"), "config:read");
         assert_eq!(route_permission(&get, "/api/interfaces"), "cbom:read");
+        assert_eq!(route_permission(&get, "/api/ai/inventory"), "cbom:read");
         assert_eq!(route_permission(&post, "/api/cbom/validate"), "cbom:read");
     }
 }

@@ -63,6 +63,8 @@ pub async fn trigger_scan(
             "image" | "container" => ScanTarget::container_image(&input.address),
             "binary" => ScanTarget::binary(&input.address),
             "keystore" => ScanTarget::keystore(&input.address),
+            "model" | "ai_model" | "models" => ScanTarget::model_path(&input.address),
+            "ai_endpoint" | "ai" | "mcp" => ScanTarget::ai_endpoint(&input.address),
             _ => {
                 tracing::warn!(target_type = %input.target_type, "Unknown target type");
                 continue;

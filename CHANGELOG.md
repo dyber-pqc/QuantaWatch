@@ -10,6 +10,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added since 0.1.8 — AI inventory, FPGAs and custom silicon
+
+- **AI-BOM.** New `ai_model` scanner (`qw scan model`, `qw aibom`,
+  `scanner.ai_model`) inventories safetensors, GGUF, ONNX, pickle-based
+  PyTorch / joblib checkpoints, Keras archives, TFLite and SavedModel files as
+  CycloneDX 1.6 `machine-learning-model` components with a SHA-256 hash and a
+  model card. Pickle data is walked statically and flagged when loading it
+  would run code; Sigstore / OpenSSF model-signing bundles are read for the
+  signer and key algorithm, and a classical model signature depends on its
+  algorithm in the CBOM so it enters the PQC migration plan.
+- **AI endpoints.** New `ai_endpoint` scanner (`qw scan ai`,
+  `scanner.ai_endpoint`) identifies Ollama, OpenAI-compatible servers, TGI,
+  Triton, Qdrant, Weaviate, Chroma and MCP servers with read-only requests
+  and reports plaintext HTTP, missing authentication (MCP without auth is
+  critical) and, over HTTPS, the negotiated key-exchange group via the hybrid
+  canary. AI services appear as CycloneDX services.
+- **Post-quantum upstream TLS.** The gateway's connections to AI providers use
+  rustls / aws-lc-rs with `X25519MLKEM768` offered first, instead of the host
+  TLS library; each provider's negotiated group is measured during scans and
+  recorded in the CBOM (`ProviderCryptoInfo.keyExchangeGroup`).
+- **AI Inventory page** and `GET /api/ai/inventory` (`?format=aibom` downloads
+  the AI-only CycloneDX document).
+- **FPGAs.** The Linux agent reads the kernel FPGA manager and FPGA-vendor PCI
+  ids, the Windows agent reads PnP, and the Redfish connector reads
+  `Processors` (`ProcessorType: FPGA`, firmware, host-programmable slots).
+  New hardware rules cover bitstream authentication (classical in fixed logic
+  = replace; classical but updatable = ask the vendor; LMS/XMSS/ML-DSA = no
+  action), AES-128 bitstream encryption, classical crypto in reprogrammable
+  vs. fixed logic, and field reconfigurability as a crypto-agility lever. New
+  device class and `FPGA-1..4` procurement clauses.
+- **Custom silicon and RISC-V.** RISC-V hosts report the ISA string; Zkn /
+  Zks / Zvkn / Zvknhb are derived from it, with advisory rules for missing AES
+  and SHA-384/512 instructions. New rules for boot ROMs that can only verify
+  classical signatures (replace), PQC-capable boot ROMs, non-revocable fused
+  root keys, and PQC hardware without side-channel evaluation. New
+  `custom_silicon` class with `SOC-1..4` procurement clauses, and FPGA /
+  silicon fields in the dashboard's declare-a-device form.
+
 ### Added since 0.1.8 — CBOM profiles, context and assurance
 
 - **Unambiguous CBOM:** occurrences name the interface each algorithm is used

@@ -25,6 +25,7 @@ import SettingsPage from "./pages/SettingsPage";
 import HardwarePage from "./pages/HardwarePage";
 import MigrationPage from "./pages/MigrationPage";
 import InterfacesPage from "./pages/InterfacesPage";
+import AiInventoryPage from "./pages/AiInventoryPage";
 
 export default function App() {
   return (
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/migration" element={<MigrationPage />} />
         <Route path="/interfaces" element={<InterfacesPage />} />
+        <Route path="/ai" element={<AiInventoryPage />} />
       </Routes>
     </IdeShell>
   );

@@ -3,8 +3,8 @@ use qw_scanner::{Confidence, CryptoAssetType, Finding, FindingRecord, PqcStatus,
 use std::collections::HashMap;
 
 use crate::correlate::{
-    meta, normalize_location, slug, CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts,
-    Sighting,
+    meta, normalize_location, slug, CertFacts, Inventory, KeyFacts, LibraryFacts, ModelFacts,
+    ProtocolFacts, Sighting,
 };
 use crate::coverage::{is_coverage_property, Coverage};
 use crate::governance::CryptoPolicy;
@@ -248,6 +248,8 @@ impl CbomBuilder {
                 };
                 Some(inv.add_key(&facts, &s))
             }
+            CryptoAssetType::MlModel => Some(inv.add_model(&model_facts(f), &s)),
+            CryptoAssetType::AiService => Some(self.add_ai_service(f, &s)),
             CryptoAssetType::DataStore => {
                 // At-rest encryption: the data-encryption key is the asset. A
                 // store with no encryption has no crypto asset to list (its
@@ -263,6 +265,61 @@ impl CbomBuilder {
                 Some(inv.add_key(&facts, &s))
             }
         }
+    }
+
+    /// An AI service endpoint (inference server, vector DB, MCP server) as a
+    /// CycloneDX service: endpoint, whether it demanded authentication, and
+    /// its transport. Plaintext HTTP has no TLS version.
+    fn add_ai_service(&mut self, f: &Finding, s: &Sighting) -> String {
+        let m = &f.metadata;
+        let endpoint = f.asset.location.path.clone();
+        let bom_ref = format!("service/ai/{}", slug(&endpoint));
+        let kind = m
+            .get("ai_service")
+            .cloned()
+            .unwrap_or_else(|| "ai-service".into());
+        let mut properties = vec![
+            Property::new(PROP_SOURCE, s.source.clone()),
+            Property::new("quantawatch:ai:service", kind),
+        ];
+        for (k, p) in [
+            ("transport", "quantawatch:ai:transport"),
+            ("authenticated", "quantawatch:ai:authenticated"),
+            ("models_exposed", "quantawatch:ai:modelsExposed"),
+            ("server_version", "quantawatch:ai:serverVersion"),
+        ] {
+            if let Some(v) = m.get(k) {
+                properties.push(Property::new(p, v.clone()));
+            }
+        }
+        let svc = CryptoService {
+            bom_ref: bom_ref.clone(),
+            name: f.asset.name.clone(),
+            endpoints: vec![endpoint],
+            authenticated: m.get("authenticated").map(String::as_str) == Some("true"),
+            tls_version: f.asset.protocol_version.clone(),
+            cipher_suite: m.get("cipher_suite").cloned(),
+            pqc_status: f.pqc_status,
+            posture_score: s
+                .posture_score
+                .unwrap_or_else(|| PostureEngine::score_pqc_status(&f.pqc_status)),
+            properties,
+        };
+        match self.services.iter_mut().find(|x| x.bom_ref == bom_ref) {
+            Some(existing) => {
+                if svc.posture_score < existing.posture_score {
+                    existing.posture_score = svc.posture_score;
+                    existing.pqc_status = svc.pqc_status;
+                }
+                for p in svc.properties {
+                    if !existing.properties.contains(&p) {
+                        existing.properties.push(p);
+                    }
+                }
+            }
+            None => self.services.push(svc),
+        }
+        bom_ref
     }
 
     /// Ingest findings persisted by the gateway store. Records lose the raw
@@ -300,7 +357,7 @@ impl CbomBuilder {
                     protocol_type: "tls".into(),
                     version: Some(provider.tls_version.clone()),
                     cipher_suites: vec![provider.cipher_suite.clone()],
-                    algorithms: Vec::new(),
+                    algorithms: provider.key_exchange_group.clone().into_iter().collect(),
                     instance: None,
                 },
                 &s.via(&bom_ref),
@@ -521,6 +578,8 @@ fn sighting_for(f: &Finding, scanner_id: &str) -> Sighting {
         "ssh_endpoint" => ("ssh-endpoint".to_string(), "dynamic-analysis"),
         "file" => ("certificate-file".to_string(), "binary-analysis"),
         "data_store" => ("data-store".to_string(), "other"),
+        "model_file" => ("model-file".to_string(), "binary-analysis"),
+        "ai_endpoint" => ("ai-endpoint".to_string(), "dynamic-analysis"),
         other => (slug(other), "other"),
     };
     // An explicit source (connector / CT log / agent) wins.
@@ -539,6 +598,35 @@ fn sighting_for(f: &Finding, scanner_id: &str) -> Sighting {
     s.pqc_status = Some(f.pqc_status);
     s.posture_score = Some(PostureEngine::score_finding(f));
     s
+}
+
+/// Model facts from an `ai_model` finding's metadata (see the scanner's
+/// findings contract).
+fn model_facts(f: &Finding) -> ModelFacts {
+    let m = &f.metadata;
+    let g = |k: &str| m.get(k).filter(|v| !v.trim().is_empty()).cloned();
+    ModelFacts {
+        name: g("model_name").unwrap_or_else(|| f.asset.name.clone()),
+        format: g("model_format"),
+        sha256: g("model_sha256"),
+        architecture: g("model_architecture"),
+        parameters: g("model_parameters"),
+        quantization: g("model_quantization"),
+        license: g("model_license"),
+        base_model: g("model_base"),
+        producer: g("model_producer"),
+        size_bytes: g("size_bytes"),
+        executes_code_on_load: g("executes_code_on_load").map(|v| v == "true"),
+        signature: g("signature"),
+        signature_algorithm: f
+            .asset
+            .algorithm
+            .clone()
+            .or_else(|| g("signature_algorithm")),
+        signature_key_size: f.asset.key_length,
+        signature_identity: g("signature_identity"),
+        signature_digest_match: g("signature_digest_match"),
+    }
 }
 
 fn meta_time(m: &HashMap<String, String>, key: &str) -> Option<DateTime<Utc>> {
@@ -669,6 +757,7 @@ const RECORD_META_KEYS: &[&str] = &[
     meta::VERSION,
     "component",
     "tls_version",
+    "cipher_suite",
 ];
 
 /// Rebuild enough of a [`Finding`] from a stored record to place it in the
@@ -683,7 +772,7 @@ fn finding_from_record(r: &FindingRecord) -> Finding {
         } else if let Some(p) = line.strip_prefix("Protocol: ") {
             protocol_version = Some(p.to_string());
         } else if let Some((k, v)) = line.split_once(": ") {
-            if RECORD_META_KEYS.contains(&k) {
+            if RECORD_META_KEYS.contains(&k) || qw_scanner::AI_EVIDENCE_KEYS.contains(&k) {
                 metadata.insert(k.to_string(), v.to_string());
             }
         }
@@ -696,6 +785,8 @@ fn finding_from_record(r: &FindingRecord) -> Finding {
         (_, "ssh") => "ssh_endpoint",
         (_, "certificate") => "file",
         (CryptoAssetType::DataStore, _) => "data_store",
+        (CryptoAssetType::MlModel, _) => "model_file",
+        (CryptoAssetType::AiService, _) => "ai_endpoint",
         _ if r.location.contains(':') && !r.location.contains('/') => "endpoint",
         _ => "record",
     };
@@ -943,6 +1034,7 @@ mod tests {
             cipher_suite: "TLS13_AES_128_GCM_SHA256".into(),
             pqc_status: PqcStatus::ClassicalSecure,
             last_seen: Utc::now(),
+            key_exchange_group: Some("X25519MLKEM768".into()),
         }]);
         let bom = b.build("t");
         assert_eq!(bom.services[0].bom_ref, "service/openai");

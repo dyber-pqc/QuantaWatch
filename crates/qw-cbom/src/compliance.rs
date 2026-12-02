@@ -343,7 +343,10 @@ impl ComplianceEngine {
                     CryptoAssetType::Certificate
                     | CryptoAssetType::SigningKey
                     | CryptoAssetType::EncryptionKey
-                    | CryptoAssetType::DataStore => bump(&mut sigs, f),
+                    | CryptoAssetType::DataStore
+                    // A model's quantum-vulnerable crypto is its signature.
+                    | CryptoAssetType::MlModel => bump(&mut sigs, f),
+                    CryptoAssetType::AiService => bump(&mut tls, f),
                     CryptoAssetType::CryptoLibrary => bump(&mut deps, f),
                     CryptoAssetType::HashFunction => {}
                 },

@@ -412,6 +412,11 @@ fn admin_routes() -> Router<AppState> {
             "/api/interfaces",
             get(crate::admin::interfaces_api::list_interfaces),
         )
+        // AI inventory (AI-BOM): model files, AI services, provider TLS.
+        .route(
+            "/api/ai/inventory",
+            get(crate::admin::ai_inventory::inventory),
+        )
         // Scanning
         .route("/api/scans", get(crate::admin::scans::list_scans))
         .route("/api/scans", post(crate::admin::scans::trigger_scan))

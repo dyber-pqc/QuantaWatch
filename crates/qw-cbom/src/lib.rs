@@ -30,7 +30,9 @@ pub use business::{business_risk_score, BusinessContext, Criticality};
 pub use compliance::{
     ComplianceEngine, ComplianceReport, ComplianceStatus, FrameworkSummary, MigrationItem,
 };
-pub use correlate::{CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts, Sighting};
+pub use correlate::{
+    CertFacts, Inventory, KeyFacts, LibraryFacts, ModelFacts, ProtocolFacts, Sighting,
+};
 pub use coverage::{Aggregate, Coverage};
 pub use deterministic::{dedupe_scan_results, make_deterministic};
 pub use diff::{diff as diff_cboms, diff_documents, CbomDiff};

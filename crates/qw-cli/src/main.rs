@@ -54,7 +54,8 @@ enum Commands {
     },
     /// Scan a target for cryptographic assets and PQC readiness
     Scan {
-        /// What to scan: tls, deps, code, cert, image, binary, or keystore
+        /// What to scan: tls, deps, code, cert, image, binary, keystore,
+        /// model (AI/ML model files) or ai (an AI service endpoint)
         kind: String,
         /// Target: host[:port] for tls, file path for deps/cert, directory for
         /// code; for image a `docker save` tarball, OCI layout dir, or registry
@@ -68,6 +69,24 @@ enum Commands {
         /// Directory to assess (scans dependency files and source code)
         #[arg(default_value = ".")]
         path: PathBuf,
+    },
+    /// AI-BOM: inventory AI/ML model files (safetensors, GGUF, ONNX, pickle
+    /// checkpoints, Keras) and AI service endpoints (Ollama, OpenAI-compatible
+    /// servers, TGI, Triton, vector DBs, MCP servers) as CycloneDX 1.6
+    /// `machine-learning-model` components and services, with their
+    /// signatures, unsafe formats and transport crypto
+    Aibom {
+        /// Model file or directory to inventory
+        path: Option<PathBuf>,
+        /// AI service endpoint to probe (host:port or URL); repeatable
+        #[arg(long = "endpoint")]
+        endpoints: Vec<String>,
+        /// Output file (defaults to stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Byte-reproducible output (stable ids and timestamps)
+        #[arg(long)]
+        deterministic: bool,
     },
     /// Export a CycloneDX CBOM for a directory
     Cbom {
@@ -935,6 +954,47 @@ async fn async_main() -> Result<()> {
             let summary = qw_cbom::PostureEngine::summarize(&results, &[]);
             print_posture(&summary);
         }
+        Commands::Aibom {
+            path,
+            endpoints,
+            output,
+            deterministic,
+        } => {
+            if path.is_none() && endpoints.is_empty() {
+                anyhow::bail!("give a model path and/or --endpoint <host:port|url>");
+            }
+            let registry = all_scanners();
+            let mut results = Vec::new();
+            if let Some(p) = &path {
+                let t = qw_scanner::ScanTarget::model_path(&p.to_string_lossy());
+                results.extend(registry.scan_all(&t).await);
+            }
+            for e in &endpoints {
+                let t = qw_scanner::ScanTarget::ai_endpoint(e);
+                results.extend(registry.scan_all(&t).await);
+            }
+            for r in &results {
+                if let Some(err) = &r.error {
+                    eprintln!("  {}: {err}", r.scanner_id);
+                }
+            }
+            let findings: usize = results.iter().map(|r| r.findings.len()).sum();
+            let summary = qw_cbom::PostureEngine::summarize(&results, &[]);
+            let mut builder = qw_cbom::CbomBuilder::new();
+            builder.set_crypto_policy(qw_cbom::default_policy());
+            builder.ingest_scan_results(&results);
+            let mut cbom = builder.build_with_posture("cli", summary);
+            let models = cbom
+                .components
+                .iter()
+                .filter(|c| c.component_type == "machine-learning-model")
+                .count();
+            eprintln!(
+                "AI-BOM: {models} model(s), {} service(s), {findings} finding(s)",
+                cbom.services.len()
+            );
+            write_cbom(&mut cbom, deterministic, output)?;
+        }
         Commands::Cbom { action } => match action {
             CbomAction::Export {
                 path,
@@ -1728,8 +1788,10 @@ async fn run_scan(kind: &str, target: &str) -> Result<Vec<qw_scanner::ScanResult
         "image" | "container" => qw_scanner::ScanTarget::container_image(target),
         "binary" | "bin" => qw_scanner::ScanTarget::binary(target),
         "keystore" | "keys" => qw_scanner::ScanTarget::keystore(target),
+        "model" | "models" | "ai_model" => qw_scanner::ScanTarget::model_path(target),
+        "ai" | "ai_endpoint" | "mcp" => qw_scanner::ScanTarget::ai_endpoint(target),
         other => anyhow::bail!(
-            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore)"
+            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore, model, ai)"
         ),
     };
     Ok(registry.scan_all(&scan_target).await)

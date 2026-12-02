@@ -209,6 +209,33 @@ pub struct LibraryFacts {
     pub purl: Option<String>,
 }
 
+/// Facts about an AI/ML model artifact (an AI-BOM entry).
+#[derive(Debug, Clone, Default)]
+pub struct ModelFacts {
+    pub name: String,
+    /// safetensors | gguf | onnx | pytorch-zip | pickle | joblib | keras | ...
+    pub format: Option<String>,
+    /// Lowercase hex SHA-256 of the file, when it was hashed.
+    pub sha256: Option<String>,
+    pub architecture: Option<String>,
+    pub parameters: Option<String>,
+    pub quantization: Option<String>,
+    pub license: Option<String>,
+    pub base_model: Option<String>,
+    pub producer: Option<String>,
+    pub size_bytes: Option<String>,
+    /// The format runs code when loaded (pickle, Keras Lambda).
+    pub executes_code_on_load: Option<bool>,
+    /// none | sigstore | unknown
+    pub signature: Option<String>,
+    /// Key algorithm of the signer (e.g. `ECDSA-P256`), when signed.
+    pub signature_algorithm: Option<String>,
+    pub signature_key_size: Option<u32>,
+    pub signature_identity: Option<String>,
+    /// true | false | unknown: the signature bundle lists this file's digest.
+    pub signature_digest_match: Option<String>,
+}
+
 /// The correlating inventory. Components are keyed by `bom-ref`, which *is*
 /// the asset's identity, so adding a second sighting of the same asset merges.
 #[derive(Debug, Default, Clone)]
@@ -403,6 +430,8 @@ impl Inventory {
             version: None,
             description: None,
             purl: None,
+            hashes: Vec::new(),
+            model_card: None,
             crypto_properties: Some(CryptoProperties {
                 asset_type: "certificate".into(),
                 certificate_properties: Some(CertificateProperties {
@@ -471,6 +500,8 @@ impl Inventory {
             version: None,
             description: None,
             purl: None,
+            hashes: Vec::new(),
+            model_card: None,
             crypto_properties: Some(CryptoProperties {
                 asset_type: "related-crypto-material".into(),
                 related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
@@ -595,6 +626,8 @@ impl Inventory {
             version: version.clone(),
             description: None,
             purl: None,
+            hashes: Vec::new(),
+            model_card: None,
             crypto_properties: Some(CryptoProperties {
                 asset_type: "protocol".into(),
                 protocol_properties: Some(ProtocolProperties {
@@ -640,6 +673,8 @@ impl Inventory {
             version: l.version.clone(),
             description: None,
             purl,
+            hashes: Vec::new(),
+            model_card: None,
             crypto_properties: None,
             evidence: Some(evidence_for(s, "purl", None)),
             posture_score: s
@@ -652,6 +687,103 @@ impl Inventory {
         for a in catalog::library_algorithms(&l.name) {
             let ar = self.infer_algorithm(a, &r);
             self.provide(&r, &ar);
+        }
+        r
+    }
+
+    /// An AI/ML model artifact: a CycloneDX `machine-learning-model`
+    /// component with its file digest and a model card, depending on the
+    /// algorithm of the key that signed it (if any), so a classical model
+    /// signature joins the crypto migration like any other signature.
+    pub fn add_model(&mut self, m: &ModelFacts, s: &Sighting) -> String {
+        let sha = m
+            .sha256
+            .as_deref()
+            .map(normalize_fp)
+            .filter(|h| h.len() == 64);
+        let model_ref = match &sha {
+            Some(h) => format!("model/sha256:{h}"),
+            None => format!("model/{}", short_digest(&[&m.name, &s.location])),
+        };
+        let alg_ref = m
+            .signature_algorithm
+            .as_deref()
+            .filter(|a| !a.trim().is_empty() && !a.eq_ignore_ascii_case("unknown"))
+            .map(|a| {
+                let name = catalog::key_algorithm(a, m.signature_key_size)
+                    .map(|i| i.name.to_string())
+                    .unwrap_or_else(|| a.to_string());
+                self.add_algorithm(&name, Some(&s.via(&model_ref)))
+            });
+        let pqc = alg_ref
+            .as_deref()
+            .and_then(|r| self.components.get(r))
+            .map(|c| c.pqc_status)
+            .unwrap_or(PqcStatus::Unknown);
+
+        let mut props = source_props(Some(s));
+        let mut put = |k: &str, v: Option<String>| {
+            if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
+                props.push(Property::new(format!("quantawatch:model:{k}"), v));
+            }
+        };
+        put("format", m.format.clone());
+        put("parameters", m.parameters.clone());
+        put("quantization", m.quantization.clone());
+        put("license", m.license.clone());
+        put("baseModel", m.base_model.clone());
+        put("producer", m.producer.clone());
+        put("sizeBytes", m.size_bytes.clone());
+        put(
+            "executesCodeOnLoad",
+            m.executes_code_on_load.map(|b| b.to_string()),
+        );
+        put("signature", m.signature.clone());
+        put("signatureIdentity", m.signature_identity.clone());
+        put("signatureDigestMatch", m.signature_digest_match.clone());
+
+        let mut params = serde_json::Map::new();
+        if let Some(a) = m.architecture.as_deref().filter(|a| !a.is_empty()) {
+            params.insert("modelArchitecture".into(), a.into());
+        }
+        let model_card =
+            (!params.is_empty()).then(|| serde_json::json!({ "modelParameters": params }));
+
+        let comp = CryptoComponent {
+            bom_ref: model_ref.clone(),
+            component_type: "machine-learning-model".into(),
+            name: m.name.clone(),
+            version: None,
+            description: None,
+            purl: None,
+            hashes: sha
+                .iter()
+                .map(|h| ComponentHash {
+                    alg: "SHA-256".into(),
+                    content: h.clone(),
+                })
+                .collect(),
+            model_card,
+            crypto_properties: None,
+            evidence: Some(evidence_for(
+                s,
+                if sha.is_some() { "hash" } else { "name" },
+                sha.as_ref().map(|h| format!("sha256:{h}")),
+            )),
+            // A signed model's readiness is its signature algorithm's.
+            posture_score: match (&alg_ref, s.posture_score) {
+                (None, Some(p)) => p,
+                _ => PostureEngine::score_pqc_status(&pqc),
+            },
+            pqc_status: match alg_ref {
+                Some(_) => pqc,
+                None => s.pqc_status.unwrap_or(pqc),
+            },
+            properties: props,
+        };
+        let r = self.upsert(comp);
+        if let Some(a) = &alg_ref {
+            self.depend(&r, a);
         }
         r
     }
@@ -755,6 +887,8 @@ fn algorithm_component(name: &str) -> CryptoComponent {
         version: None,
         description: None,
         purl: None,
+        hashes: Vec::new(),
+        model_card: None,
         crypto_properties: Some(CryptoProperties {
             asset_type: "algorithm".into(),
             algorithm_properties: Some(props),
@@ -858,6 +992,14 @@ fn merge_component(a: &mut CryptoComponent, b: CryptoComponent) {
     }
     if a.description.is_none() {
         a.description = b.description;
+    }
+    for h in b.hashes {
+        if !a.hashes.contains(&h) {
+            a.hashes.push(h);
+        }
+    }
+    if a.model_card.is_none() {
+        a.model_card = b.model_card;
     }
     match (&a.purl, b.purl) {
         // Prefer the versioned purl.

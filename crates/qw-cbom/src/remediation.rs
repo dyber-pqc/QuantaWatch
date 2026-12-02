@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use qw_scanner::{CryptoAssetType, FindingRecord, FindingSeverity, PqcStatus};
+use qw_scanner::{CryptoAssetType, FindingCategory, FindingRecord, FindingSeverity, PqcStatus};
 
 /// The kind of change a plan proposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +99,15 @@ fn needs_migration(f: &FindingRecord) -> bool {
     if matches!(f.pqc_status, PqcStatus::PqcReady | PqcStatus::Hybrid) {
         return false;
     }
+    // Unsafe model formats and unsigned artifacts are AI-supply-chain work,
+    // tracked as findings; only a model's classical signature is a crypto
+    // migration item.
+    if matches!(
+        f.category,
+        FindingCategory::UnsafeDeserialization | FindingCategory::UnsignedArtifact
+    ) {
+        return false;
+    }
     // A data store already encrypted at rest with AES-256 is CNSA-2.0 compliant —
     // don't manufacture a no-op "migrate aes-256 → AES-256" plan for it.
     if matches!(
@@ -142,7 +151,11 @@ fn classify(f: &FindingRecord) -> (MigrationStrategy, &'static str) {
         CryptoAssetType::Certificate | CryptoAssetType::SigningKey => {
             (MigrationStrategy::ReplaceSignature, "ML-DSA-65")
         }
-        CryptoAssetType::TlsConnection | CryptoAssetType::ProtocolEndpoint => (
+        // CNSA 2.0 software signing: hash-based or ML-DSA.
+        CryptoAssetType::MlModel => (MigrationStrategy::ReplaceSignature, "ML-DSA-87 or LMS"),
+        CryptoAssetType::TlsConnection
+        | CryptoAssetType::ProtocolEndpoint
+        | CryptoAssetType::AiService => (
             MigrationStrategy::HybridKeyExchange,
             "X25519 + ML-KEM-768 (hybrid)",
         ),

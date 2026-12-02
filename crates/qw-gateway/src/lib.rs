@@ -29,3 +29,4 @@ pub mod service;
 pub mod siem;
 pub mod ssh_inventory;
 pub mod state;
+pub mod upstream_tls;

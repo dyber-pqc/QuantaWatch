@@ -132,6 +132,12 @@ pub fn build_scanner_registry(config: &ScannerConfig) -> ScannerRegistry {
     registry.register(Box::new(crate::scanners::keystore::KeystoreScanner::new(
         config.keystore.clone(),
     )));
+    registry.register(Box::new(crate::scanners::ai_model::AiModelScanner::new(
+        config.ai_model.clone(),
+    )));
+    registry.register(Box::new(
+        crate::scanners::ai_endpoint::AiEndpointScanner::new(config.ai_endpoint.clone()),
+    ));
     if config.starttls.enabled {
         registry.register(Box::new(crate::scanners::starttls::StartTlsScanner::new(
             config.starttls.clone(),

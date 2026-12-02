@@ -339,9 +339,10 @@ pub fn appendix_b_class(f: &FindingRecord) -> Option<&'static str> {
 
 fn service_of(f: &FindingRecord, class: &str) -> &'static str {
     match f.asset_type {
-        CryptoAssetType::TlsConnection | CryptoAssetType::ProtocolEndpoint => {
-            "Encrypted connections (key establishment)"
-        }
+        CryptoAssetType::TlsConnection
+        | CryptoAssetType::ProtocolEndpoint
+        | CryptoAssetType::AiService => "Encrypted connections (key establishment)",
+        CryptoAssetType::MlModel => "Creation and validation of digital signatures",
         CryptoAssetType::Certificate | CryptoAssetType::SigningKey => {
             if class == "RSA" && matches!(f.asset_type, CryptoAssetType::SigningKey) {
                 "Digital signatures / key transport"

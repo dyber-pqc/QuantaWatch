@@ -862,6 +862,9 @@ pub fn role_of(f: &FindingRecord, hints: &AssetHints) -> MigrationRole {
             }
         }
         CryptoAssetType::DataStore => R::DataAtRest,
+        // A signed model is an artifact of a signing pipeline.
+        CryptoAssetType::MlModel => R::SigningPipeline,
+        CryptoAssetType::AiService => R::Application,
         CryptoAssetType::CryptoLibrary | CryptoAssetType::HashFunction => R::SharedPlatform,
         CryptoAssetType::TlsConnection | CryptoAssetType::ProtocolEndpoint => {
             if has_any(&h, NETWORK_WORDS) {

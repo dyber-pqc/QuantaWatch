@@ -1,3 +1,5 @@
+pub mod ai_endpoint;
+pub mod ai_model;
 pub mod binary;
 pub mod certificate;
 pub mod code;

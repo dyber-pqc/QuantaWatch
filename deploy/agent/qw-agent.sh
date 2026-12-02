@@ -567,6 +567,7 @@ hw_has() { for _f in "$@"; do case " $HW_FLAGS " in *" $_f "*) echo true; return
 HW_MANU=""; HW_MODEL=""; HW_FAMILY=""; HW_CHASSIS=""; HW_CPU_MODEL=""; HW_CPU_VENDOR=""
 HW_FLAGS=""; HW_FLAGS_SRC=""; HW_MEM=""; FW_TYPE=""; FW_VENDOR=""; FW_VER=""; FW_DATE=""
 HT_FAM=""; HT_REV=""; HT_MANU=""; HT_FW=""; HT_ALGS=""; HW_SC=""
+HW_ISA=""; FPGA_DEVS=""; HW_CRYPTO_PCI=""; FPGA_PART=""
 if [ "$OSKIND" = linux ]; then
   dmi() { [ -r "/sys/class/dmi/id/$1" ] && tr -d '\n' < "/sys/class/dmi/id/$1" 2>/dev/null; }
   HW_MANU=$(dmi sys_vendor); HW_MODEL=$(dmi product_name); HW_FAMILY=$(dmi product_family)
@@ -608,6 +609,27 @@ if [ "$OSKIND" = linux ]; then
       done
     fi
   fi
+  # RISC-V: the ISA string names the crypto extensions (Zkn, Zvkn, ...).
+  HW_ISA=$(awk -F': *' '/^isa[[:space:]]*:/{print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  # FPGAs: the kernel FPGA manager, and PCI functions from FPGA vendors
+  # (AMD/Xilinx 10ee, Intel/Altera 1172, Lattice 1204, Microchip/Actel 11aa).
+  # PCI encryption controllers (class 0x10) are counted as crypto hardware.
+  for _m in /sys/class/fpga_manager/*; do
+    [ -r "$_m/name" ] || continue
+    jadd FPGA_DEVS "{\"source\":\"fpga_manager\",\"vendorId\":null,\"deviceId\":null,\"name\":$(jstr "$(cat "$_m/name" 2>/dev/null)"),\"state\":$(jstr "$(cat "$_m/state" 2>/dev/null)")}"
+  done
+  _cp=0
+  for _p in /sys/bus/pci/devices/*; do
+    [ -r "$_p/vendor" ] || continue
+    _v=$(cat "$_p/vendor" 2>/dev/null); _cls=$(cat "$_p/class" 2>/dev/null)
+    case "$_cls" in 0x10*) _cp=$((_cp + 1)) ;; esac
+    case "$_v" in
+      0x10ee|0x1172|0x1204|0x11aa)
+        jadd FPGA_DEVS "{\"source\":\"pci\",\"vendorId\":$(jstr "$_v"),\"deviceId\":$(jstr "$(cat "$_p/device" 2>/dev/null)"),\"name\":null,\"slot\":$(jstr "$(basename "$_p")")}" ;;
+    esac
+  done
+  HW_CRYPTO_PCI=$_cp
+  FPGA_PART="\"fpga\":{\"devices\":[$FPGA_DEVS]},"
   _n=0
   for _c in /sys/bus/usb/devices/*/bInterfaceClass; do
     [ -r "$_c" ] && [ "$(cat "$_c" 2>/dev/null)" = 0b ] && _n=$((_n + 1))
@@ -636,6 +658,9 @@ if [ "$OSKIND" = linux ] || [ "$OSKIND" = macos ]; then
       if [ -n "$HW_FLAGS" ]; then
         EXT="\"aes\":$(hw_has aes),\"pclmulqdq\":$(hw_has pclmulqdq),\"sha\":$(hw_has sha_ni sha),\"vaes\":$(hw_has vaes),\"vpclmulqdq\":$(hw_has vpclmulqdq),\"avx2\":$(hw_has avx2),\"avx512f\":$(hw_has avx512f),\"sse42\":$(hw_has sse4_2 sse4.2),\"popcnt\":$(hw_has popcnt)"
       else EXT="\"aes\":null,\"avx2\":null"; fi ;;
+    riscv64|riscv32)
+      # Extensions are derived from the ISA string by the gateway.
+      EXT="" ;;
     aarch64|arm64)
       if [ -n "$HW_FLAGS" ]; then
         EXT="\"arm_aes\":$(hw_has aes),\"arm_pmull\":$(hw_has pmull),\"arm_sha1\":$(hw_has sha1),\"arm_sha2\":$(hw_has sha2 sha256),\"arm_sha3\":$(hw_has sha3),\"arm_sha512\":$(hw_has sha512)"
@@ -644,7 +669,7 @@ if [ "$OSKIND" = linux ] || [ "$OSKIND" = macos ]; then
   esac
   HT_PART=""
   [ -n "$HT_FAM" ] && HT_PART="\"tpm\":{\"specFamily\":$(jstr "$HT_FAM"),\"specRevision\":$(jstr "$HT_REV"),\"manufacturer\":$(jstr "$HT_MANU"),\"firmwareVersion\":$(jstr "$HT_FW"),\"algorithms\":[$HT_ALGS]},"
-  HW_JSON="\"hardware\":{\"system\":{\"manufacturer\":$(jstr "$HW_MANU"),\"model\":$(jstr "$HW_MODEL"),\"family\":$(jstr "$HW_FAMILY"),\"chassisType\":$(jnum "$HW_CHASSIS")},\"cpu\":{\"arch\":$(jstr "$ARCH"),\"vendor\":$(jstr "$HW_CPU_VENDOR"),\"model\":$(jstr "$HW_CPU_MODEL"),\"extensions\":{$EXT},\"extensionsSource\":$(jstr "$HW_FLAGS_SRC")},\"memory\":{\"totalGiB\":$(jfloat "$HW_MEM")},\"firmware\":{\"type\":$(jstr "$FW_TYPE"),\"vendor\":$(jstr "$FW_VENDOR"),\"version\":$(jstr "$FW_VER"),\"releaseDate\":$(jstr "$FW_DATE")},$HT_PART\"securityDevices\":{\"smartcardReaders\":$(jnum "$HW_SC")}},"
+  HW_JSON="\"hardware\":{\"system\":{\"manufacturer\":$(jstr "$HW_MANU"),\"model\":$(jstr "$HW_MODEL"),\"family\":$(jstr "$HW_FAMILY"),\"chassisType\":$(jnum "$HW_CHASSIS")},\"cpu\":{\"arch\":$(jstr "$ARCH"),\"vendor\":$(jstr "$HW_CPU_VENDOR"),\"model\":$(jstr "$HW_CPU_MODEL"),\"isa\":$(jstr "$HW_ISA"),\"extensions\":{$EXT},\"extensionsSource\":$(jstr "$HW_FLAGS_SRC")},\"memory\":{\"totalGiB\":$(jfloat "$HW_MEM")},\"firmware\":{\"type\":$(jstr "$FW_TYPE"),\"vendor\":$(jstr "$FW_VENDOR"),\"version\":$(jstr "$FW_VER"),\"releaseDate\":$(jstr "$FW_DATE")},$HT_PART$FPGA_PART\"cryptoAccelerators\":{\"pciEncryptionControllers\":$(jnum "$HW_CRYPTO_PCI")},\"securityDevices\":{\"smartcardReaders\":$(jnum "$HW_SC")}},"
 fi
 
 # ------------------------------------------------------------------ report --

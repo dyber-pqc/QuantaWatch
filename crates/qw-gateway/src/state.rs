@@ -101,7 +101,10 @@ impl AppState {
 
         // HTTP client for upstream requests, bounded by the resilience config so
         // a slow upstream can't hang callers indefinitely.
-        let http_client = reqwest::Client::builder()
+        // Upstream TLS: rustls on aws-lc-rs with X25519MLKEM768 preferred, so
+        // prompts to AI providers are protected against harvest-now-decrypt-
+        // later wherever the provider supports the hybrid group.
+        let http_client = crate::upstream_tls::client_builder()
             .connect_timeout(std::time::Duration::from_secs(
                 config.resilience.connect_timeout_secs,
             ))

@@ -68,6 +68,20 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - **Keys & keystores at rest** &mdash; PEM/DER keys and certificates,
   PKCS#12, JKS/JCEKS and OpenSSH keys (`qw scan keystore`); flags unencrypted
   private keys. Only fingerprints and metadata are recorded, never key material.
+- **AI inventory (AI-BOM)** &mdash; finds model files (safetensors, GGUF,
+  ONNX, pickle-based PyTorch / joblib checkpoints, Keras) and records them as
+  CycloneDX 1.6 `machine-learning-model` components with their SHA-256,
+  architecture, parameters and license (`qw aibom`, `qw scan model`). Pickle
+  checkpoints are walked opcode by opcode, never unpickled, and flagged when
+  loading them would run code (`os.system`, `eval`, ...). OpenSSF model-signing
+  / Sigstore bundles are read to record who signed a model and with which key
+  algorithm, so a classical (ECDSA/RSA) model signature joins the PQC
+  migration like any other signature. AI endpoints (Ollama,
+  OpenAI-compatible servers such as vLLM, TGI, Triton, Qdrant, Weaviate,
+  Chroma, MCP servers) are identified with read-only requests and flagged
+  when they serve plaintext HTTP, answer without authentication, or
+  negotiate a classical TLS key exchange (`qw scan ai`). The dashboard's
+  **AI Inventory** page shows models, services and providers together.
 - **Cloud connectors** &mdash; AWS KMS, ACM, ACM Private CA, ALB/NLB TLS
   listener policies and **CloudFront** distributions (viewer security policy
   and origin protocol), Azure Key Vault and **Application Gateway** SSL
@@ -87,8 +101,12 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   environment and criticality for discovered assets, with provenance; anything
   set in `assets:` config wins.
 - **Hardware facts** &mdash; a Redfish connector reads BMC and system firmware
-  inventory; the host agent reports CPU crypto extensions, firmware, TPM and
-  Secure Boot state (see *Hardware upgrade engine* below).
+  inventory, CPU instruction sets and FPGAs (`ProcessorType: FPGA`, firmware,
+  host-programmable reconfiguration slots); the host agent reports CPU crypto
+  extensions (x86, Arm, and the RISC-V Zkn / Zvkn extensions from the ISA
+  string), FPGAs (Linux FPGA manager and FPGA-vendor PCI ids, Windows PnP),
+  PCI encryption controllers, firmware, TPM and Secure Boot state (see
+  *Hardware upgrade engine* below).
 - **Host agent** ([`deploy/agent`](deploy/agent/)) &mdash; a read-only script
   for **Windows 10/11, Windows Server 2016&ndash;2025 (incl. Datacenter and
   Server Core), Linux and macOS** that reports the crypto only visible from
@@ -119,7 +137,12 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   CNSA 2.0 deadlines into a replace-before date and a P0&ndash;P3 priority.
   Recommendations are **vendor-neutral capability requirements**, with an
   RFP-language export (`qw hardware-requirements`, `GET /api/hardware/requirements`)
-  and an optional user-supplied product catalog.
+  and an optional user-supplied product catalog. It also covers **FPGAs**
+  (bitstream authentication and encryption, field reconfigurability as a
+  crypto-agility lever, the crypto a loaded design implements) and **custom
+  silicon** (whether the immutable boot ROM can verify LMS/XMSS, ML-DSA or
+  SLH-DSA, revocable root-key slots, side-channel evaluation of PQC engines,
+  RISC-V crypto extensions), with procurement clauses for both.
 
 ### Remediate
 - **Migration planner** &mdash; turns a finding into a concrete plan: target
@@ -195,6 +218,11 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   **multilingual classifier** ([`models/prompt-injection`](models/prompt-injection/MODEL_CARD.md),
   also on [Hugging Face](https://huggingface.co/dyber-pqc/quantawatch-prompt-injection))
   that catches reworded overrides the patterns miss.
+- **Post-quantum upstream TLS** &mdash; the gateway's connections to AI
+  providers run on rustls / aws-lc-rs and offer the hybrid **X25519MLKEM768**
+  group first, so forwarded prompts get a post-quantum key exchange wherever
+  the provider supports it, regardless of the host's TLS library. Each
+  provider's negotiated group is measured and recorded in the CBOM.
 - **Data-path resilience** &mdash; per-request timeouts, retry-on-transport-error,
   and a per-provider circuit breaker.
 - **Tamper-evident audit log** &mdash; every event is ML-DSA-65 signed and linked
@@ -281,7 +309,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-policy`](crates/qw-policy/) | YAML policy engine, per-agent ACLs, default-deny |
 | [`qw-monitor`](crates/qw-monitor/) | Threat detection: regex + model-free heuristics, optional semantic classifier (`ml` feature) |
 | [`qw-audit`](crates/qw-audit/) | Append-only, PQC-signed, hash-chained audit log with Merkle batching |
-| [`qw-scanner`](crates/qw-scanner/) | TLS / dependency / certificate / code scanners, OID resolution |
+| [`qw-scanner`](crates/qw-scanner/) | TLS, SSH, dependency, certificate, code, image, binary, keystore, AI model and AI endpoint scanners; OID resolution; hybrid-TLS canary |
 | [`qw-cbom`](crates/qw-cbom/) | CycloneDX CBOM, posture scoring, compliance, migration planner |
 | [`qw-integrations`](crates/qw-integrations/) | GitHub / GitLab / Jira / Linear connectors |
 | [`qw-store`](crates/qw-store/) | Tenant-scoped persistence: embedded SQLite, or shared PostgreSQL / FortressQL for multiple replicas |
@@ -292,7 +320,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`), `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`), `aibom`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -519,6 +547,20 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   a module is unvalidated, and the scanners don't yet report FIPS-build signals,
   so most real findings stay "candidate". The ServiceNow connector is tested
   against a mock instance, not a live one.
+- **FPGAs and custom silicon are mostly declared, not measured.** Discovery
+  proves an FPGA is present (and Redfish reports its firmware), but bitstream
+  authentication, bitstream encryption and the crypto inside a loaded design
+  can't be read from the host, nor can a SoC's boot-ROM algorithms; they come
+  from operator-declared facts, and the engine says "unknown" until they're
+  entered. The agents' FPGA and RISC-V paths haven't run on real FPGA or
+  RISC-V hardware yet.
+- **AI inventory reads metadata, it doesn't verify.** Model signatures are
+  inventoried (signer, key algorithm, whether the bundle lists the file's
+  digest) but not cryptographically verified; use `model_signing verify` for
+  that. Pickle scanning is static and allowlist-based, so an unusual but
+  benign global is reported as unknown. Endpoint identification covers the
+  services listed above; other AI servers are only found if they expose an
+  OpenAI-compatible `/v1/models` or MCP endpoint.
 - **Migration program.** Burn-down history starts when snapshots begin (no
   backfill from older scans), and the interop canary is advisory: it is not
   yet a hard gate on a wave's entry criteria.

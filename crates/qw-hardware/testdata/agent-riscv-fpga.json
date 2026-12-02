@@ -1,0 +1,23 @@
+{
+  "hostname": "edge-rv-01",
+  "os": "Ubuntu 24.04 LTS",
+  "osKind": "linux",
+  "fqdn": "edge-rv-01.lab.example",
+  "platform": {"family": "linux", "virtualMachine": false, "arch": "riscv64"},
+  "tpm": {"present": false, "version": "2.0", "kind": "tpm"},
+  "osCrypto": {"mlKem": true, "mlDsa": true},
+  "hardware": {
+    "system": {"manufacturer": "Example Boards", "model": "RV-Edge", "chassisType": 17},
+    "cpu": {"arch": "riscv64", "vendor": null, "model": null,
+            "isa": "rv64imafdcv_zicsr_zifencei_zba_zbb_zbkb_zbkc_zbkx_zvkned_zvknha",
+            "extensions": {}, "extensionsSource": "/proc/cpuinfo"},
+    "memory": {"totalGiB": 16},
+    "firmware": {"type": "UEFI", "vendor": "EDK II", "version": "2025.11", "releaseDate": "2025-11-20"},
+    "fpga": {"devices": [
+      {"source": "pci", "vendorId": "0x10ee", "deviceId": "0x903f", "name": null},
+      {"source": "fpga_manager", "vendorId": null, "deviceId": null, "name": "Example FPGA Manager", "vendor": null}
+    ]},
+    "cryptoAccelerators": {"pciEncryptionControllers": 0},
+    "securityDevices": {"smartcardReaders": 0}
+  }
+}

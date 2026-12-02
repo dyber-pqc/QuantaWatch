@@ -296,3 +296,148 @@ fn procurement_export() {
     assert!(json["classSpecific"].as_array().unwrap().len() >= 3);
     assert!(engine.requirements("toaster", today()).is_err());
 }
+
+fn manual(id: &str, class: &str, facts: Value) -> Device {
+    Device {
+        id: id.into(),
+        name: id.into(),
+        class: class.into(),
+        source: "manual".into(),
+        address: None,
+        facts: serde_json::from_value(facts).unwrap(),
+    }
+}
+
+#[test]
+fn riscv_host_with_fpga_reports_isa_and_undeclared_bitstream() {
+    let engine = Engine::builtin();
+    let dev = from_agent_inventory("rv", "edge-rv-01", &report("agent-riscv-fpga.json"));
+    assert_eq!(dev.facts["cpu.arch"], json!("riscv64"));
+    // Zvkned present (vector AES), Zvknha only (SHA-256, not SHA-512).
+    assert_eq!(dev.facts["cpu.ext.rv_zvkned"], json!(true));
+    assert_eq!(dev.facts["cpu.ext.rv_zknh"], json!(false));
+    assert_eq!(dev.facts["cpu.ext.rv_zvknhb"], json!(false));
+    assert_eq!(dev.facts["fpga.count"], json!(2.0));
+    assert_eq!(dev.facts["fpga.vendors"], json!(["AMD (Xilinx)"]));
+    let a = engine.assess(&dev, None, today());
+    let hits = rules_hit(&a);
+    assert!(hits.contains(&"fpga-bitstream-auth-undeclared"), "{hits:?}");
+    assert!(hits.contains(&"cpu-riscv-no-sha512"), "{hits:?}");
+    assert!(!hits.contains(&"cpu-riscv-no-aes"), "{hits:?}");
+    let f = a
+        .findings
+        .iter()
+        .find(|f| f.rule == "fpga-bitstream-auth-undeclared")
+        .unwrap();
+    assert!(
+        f.reason.contains("AMD (Xilinx) device 0x903f"),
+        "{}",
+        f.reason
+    );
+}
+
+#[test]
+fn fpga_with_fixed_classical_bitstream_auth_is_replaced() {
+    let engine = Engine::builtin();
+    let dev = manual(
+        "fpga1",
+        "fpga_accelerator",
+        json!({
+            "fpga.bitstream_auth": "RSA-4096",
+            "fpga.bitstream_auth_updatable": false,
+            "fpga.bitstream_encryption": "AES-GCM-256",
+            "fpga.reconfigurable": true,
+            "fpga.fabric_crypto": ["AES-256-GCM", "ECDH-P384"]
+        }),
+    );
+    let a = engine.assess(&dev, None, today());
+    let hits = rules_hit(&a);
+    assert_eq!(a.verdict, Verdict::Replace, "{hits:?}");
+    for r in [
+        "fpga-bitstream-auth-classical-fixed",
+        "fpga-fabric-crypto-classical-reconfigurable",
+        "fpga-reconfigurable",
+    ] {
+        assert!(hits.contains(&r), "missing {r} in {hits:?}");
+    }
+    assert!(!hits.contains(&"fpga-bitstream-auth-undeclared"));
+    assert!(!hits.contains(&"fpga-bitstream-encryption-aes128"));
+    let caps: Vec<_> = a
+        .recommendations
+        .iter()
+        .map(|r| r.capability.as_str())
+        .collect();
+    assert!(caps.contains(&"fpga-pqc"), "{caps:?}");
+}
+
+#[test]
+fn fpga_with_pqc_bitstream_auth_and_pqc_cores_needs_nothing() {
+    let engine = Engine::builtin();
+    let dev = manual(
+        "fpga2",
+        "fpga_accelerator",
+        json!({
+            "fpga.bitstream_auth": "LMS",
+            "fpga.bitstream_encryption": "AES-GCM-256",
+            "fpga.reconfigurable": true,
+            "fpga.fabric_crypto": "ML-KEM-1024, ML-DSA-87, AES-256-GCM"
+        }),
+    );
+    let a = engine.assess(&dev, None, today());
+    let hits = rules_hit(&a);
+    assert_eq!(a.verdict, Verdict::NoAction, "{hits:?}");
+    assert!(hits.contains(&"fpga-bitstream-auth-pqc"));
+    assert!(hits.contains(&"fpga-fabric-pqc"));
+}
+
+#[test]
+fn custom_silicon_with_classical_rom_is_replaced_and_pqc_rom_is_not() {
+    let engine = Engine::builtin();
+    let classical = manual(
+        "soc1",
+        "custom_silicon",
+        json!({
+            "crypto.boot_rom_algorithms": ["ECDSA-P256"],
+            "crypto.boot_root_key": "ECDSA-P256",
+            "crypto.boot_root_fused": true,
+            "crypto.boot_root_revocable": false,
+            "crypto.hw_algorithms": ["AES-256", "ML-KEM-768"]
+        }),
+    );
+    let a = engine.assess(&classical, None, today());
+    let hits = rules_hit(&a);
+    assert_eq!(a.verdict, Verdict::Replace, "{hits:?}");
+    for r in [
+        "silicon-boot-rom-classical-only",
+        "boot-root-fused-classical",
+        "silicon-root-key-not-revocable",
+        "silicon-pqc-side-channel-unverified",
+    ] {
+        assert!(hits.contains(&r), "missing {r} in {hits:?}");
+    }
+
+    let pqc = manual(
+        "soc2",
+        "custom_silicon",
+        json!({
+            "crypto.boot_rom_algorithms": ["ECDSA-P384", "ML-DSA-87", "LMS"],
+            "crypto.hw_algorithms": ["ML-KEM-1024", "ML-DSA-87", "AES-256"],
+            "silicon.side_channel_tested": true
+        }),
+    );
+    let a = engine.assess(&pqc, None, today());
+    let hits = rules_hit(&a);
+    assert_eq!(a.verdict, Verdict::NoAction, "{hits:?}");
+    assert!(hits.contains(&"silicon-boot-rom-pqc"));
+    assert!(!hits.contains(&"silicon-pqc-side-channel-unverified"));
+}
+
+#[test]
+fn procurement_covers_fpga_and_custom_silicon() {
+    let engine = Engine::builtin();
+    for (class, clause) in [("fpga_accelerator", "FPGA-1"), ("custom_silicon", "SOC-1")] {
+        let doc = engine.requirements(class, today()).unwrap();
+        let text = serde_json::to_string(&doc).unwrap();
+        assert!(text.contains(clause), "{class}: {text}");
+    }
+}

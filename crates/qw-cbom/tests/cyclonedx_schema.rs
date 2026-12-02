@@ -331,6 +331,7 @@ fn rich_builder() -> (CbomBuilder, PostureSummary) {
         cipher_suite: "TLS13_AES_128_GCM_SHA256".into(),
         pqc_status: PqcStatus::ClassicalSecure,
         last_seen: Utc::now(),
+        key_exchange_group: None,
     }];
     let posture = PostureEngine::summarize(&results, &providers);
     let mut b = CbomBuilder::new();
@@ -754,4 +755,120 @@ fn imported_and_merged_cboms_validate() {
             .bom
             .to_cyclonedx_value(),
     );
+}
+
+/// AI-BOM: model artifacts become `machine-learning-model` components with a
+/// SHA-256 hash and a model card, depend on their signature algorithm, merge
+/// across findings, and AI endpoints become services - all schema-valid.
+#[test]
+fn ai_bom_validates_and_links_model_signatures() {
+    let sha = "ab".repeat(32);
+    let model_meta = [
+        ("model_name", "acme/sentiment-small"),
+        ("model_format", "safetensors"),
+        ("model_sha256", sha.as_str()),
+        ("model_architecture", "BertForSequenceClassification"),
+        ("model_parameters", "66955010"),
+        ("model_license", "apache-2.0"),
+        ("signature", "sigstore"),
+        ("signature_identity", "release@acme.example"),
+        ("signature_digest_match", "true"),
+    ];
+    let signed = finding(
+        CryptoAssetType::MlModel,
+        "acme/sentiment-small",
+        Some("ECDSA-P256"),
+        "model_file",
+        "/models/sentiment/model.safetensors",
+        None,
+        "ai_model",
+        PqcStatus::ClassicalSecure,
+        &model_meta,
+    );
+    let pickle_meta = [
+        ("model_name", "legacy-classifier"),
+        ("model_format", "pytorch-zip"),
+        ("executes_code_on_load", "true"),
+        ("pickle_dangerous", "os.system"),
+        ("signature", "none"),
+    ];
+    let mut pickle = finding(
+        CryptoAssetType::MlModel,
+        "legacy-classifier",
+        None,
+        "model_file",
+        "/models/legacy/model.pt",
+        None,
+        "ai_model",
+        PqcStatus::Unknown,
+        &pickle_meta,
+    );
+    pickle.category = FindingCategory::UnsafeDeserialization;
+    let mut unsigned = pickle.clone();
+    unsigned.category = FindingCategory::UnsignedArtifact;
+    let svc = finding(
+        CryptoAssetType::AiService,
+        "Ollama inference server",
+        None,
+        "ai_endpoint",
+        "http://10.0.0.5:11434",
+        None,
+        "ai_endpoint",
+        PqcStatus::ClassicalWeak,
+        &[
+            ("ai_service", "ollama"),
+            ("transport", "http"),
+            ("authenticated", "false"),
+            ("models_exposed", "2"),
+        ],
+    );
+    let results = vec![ScanResult {
+        scanner_id: "ai_model".into(),
+        target_id: "t".into(),
+        started_at: Utc::now(),
+        completed_at: Utc::now(),
+        findings: vec![signed, pickle, unsigned, svc],
+        status: ScanStatus::Completed,
+        error: None,
+    }];
+    let mut b = CbomBuilder::new();
+    b.ingest_scan_results(&results);
+    let bom = b.build("t");
+    let doc = bom.to_cyclonedx_value();
+    assert_valid(&doc);
+
+    let models: Vec<&Value> = doc["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["type"] == "machine-learning-model")
+        .collect();
+    assert_eq!(models.len(), 2, "pickle findings merge into one model");
+    let m = models
+        .iter()
+        .find(|c| c["name"] == "acme/sentiment-small")
+        .unwrap();
+    assert_eq!(m["bom-ref"], format!("model/sha256:{sha}"));
+    assert_eq!(m["hashes"][0]["alg"], "SHA-256");
+    assert_eq!(
+        m["modelCard"]["modelParameters"]["modelArchitecture"],
+        "BertForSequenceClassification"
+    );
+    let dep = doc["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["ref"] == m["bom-ref"])
+        .expect("model depends on its signature algorithm");
+    assert!(dep["dependsOn"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("crypto/algorithm/"));
+    let svc = doc["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["bom-ref"] == "service/ai/http-10-0-0-5-11434")
+        .expect("AI service");
+    assert_eq!(svc["authenticated"], false);
 }

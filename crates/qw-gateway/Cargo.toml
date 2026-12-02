@@ -42,7 +42,11 @@ axum.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 hyper.workspace = true
-reqwest.workspace = true
+# The upstream (AI provider) client runs on rustls / aws-lc-rs so it offers
+# the hybrid X25519MLKEM768 group regardless of the host's TLS library; the
+# rustls config (provider + system roots) is supplied by `upstream_tls`.
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots-no-provider"] }
+rustls-native-certs = "0.8"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

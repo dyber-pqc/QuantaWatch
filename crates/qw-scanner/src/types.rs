@@ -59,6 +59,14 @@ pub enum TargetType {
     /// A file or directory scanned for keys and keystores at rest (PEM/DER,
     /// PKCS#12, JKS/JCEKS, OpenSSH). Only metadata and fingerprints are kept.
     KeystorePath,
+    /// A file or directory scanned for AI/ML model artifacts (safetensors,
+    /// GGUF, ONNX, pickle-based PyTorch / joblib checkpoints, Keras archives)
+    /// and the signatures that cover them. Feeds the AI-BOM.
+    ModelPath,
+    /// An AI service endpoint (`host:port` or URL): self-hosted inference
+    /// servers, OpenAI-compatible APIs, vector databases and MCP servers.
+    /// Probed with read-only requests for transport security and auth.
+    AiEndpoint,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +189,26 @@ impl ScanTarget {
         }
     }
 
+    /// An AI/ML model file or a directory to search for them.
+    pub fn model_path(path: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::ModelPath,
+            address: path.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// An AI service endpoint (`host:port`, `http://..` or `https://..`).
+    pub fn ai_endpoint(address: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::AiEndpoint,
+            address: address.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
     /// A STARTTLS target. `protocol` is "postgres" | "smtp" | "" (empty infers
     /// from the port).
     pub fn starttls(address: &str, protocol: &str) -> Self {
@@ -214,6 +242,13 @@ pub enum FindingCategory {
     UnencryptedAtRest,
     /// At-rest data encryption keys not rotated within policy.
     StaleKeyRotation,
+    /// An artifact whose format runs code when it is loaded (pickle-based
+    /// model checkpoints, Keras Lambda layers).
+    UnsafeDeserialization,
+    /// A model or other artifact with no signature covering it.
+    UnsignedArtifact,
+    /// A service reachable without authentication or over plaintext.
+    ExposedService,
 }
 
 impl std::fmt::Display for FindingCategory {
@@ -231,6 +266,9 @@ impl std::fmt::Display for FindingCategory {
             Self::ClassicalCrypto => write!(f, "classical_crypto"),
             Self::UnencryptedAtRest => write!(f, "unencrypted_at_rest"),
             Self::StaleKeyRotation => write!(f, "stale_key_rotation"),
+            Self::UnsafeDeserialization => write!(f, "unsafe_deserialization"),
+            Self::UnsignedArtifact => write!(f, "unsigned_artifact"),
+            Self::ExposedService => write!(f, "exposed_service"),
         }
     }
 }
@@ -257,6 +295,11 @@ pub enum CryptoAssetType {
     ProtocolEndpoint,
     /// A data store (database, object store, volume) evaluated at rest.
     DataStore,
+    /// An AI/ML model artifact (an AI-BOM entry). `algorithm` is the
+    /// signature algorithm when a signature covers the model.
+    MlModel,
+    /// An AI service endpoint (inference server, vector DB, MCP server).
+    AiService,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,13 +482,42 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
         // CBOM can name the library that implements an algorithm.
         "component",
         "version",
-    ] {
-        if let Some(v) = f.metadata.get(key) {
+    ]
+    .iter()
+    .chain(AI_EVIDENCE_KEYS)
+    {
+        if let Some(v) = f.metadata.get(*key) {
             ev.push(format!("{key}: {v}"));
         }
     }
     ev
 }
+
+/// Metadata keys of the AI scanners (`ai_model`, `ai_endpoint`) kept in a
+/// stored finding's evidence trail, so the AI-BOM can be rebuilt from records.
+pub const AI_EVIDENCE_KEYS: &[&str] = &[
+    "model_name",
+    "model_format",
+    "model_sha256",
+    "model_architecture",
+    "model_parameters",
+    "model_quantization",
+    "model_license",
+    "model_base",
+    "model_producer",
+    "size_bytes",
+    "executes_code_on_load",
+    "pickle_dangerous",
+    "signature",
+    "signature_algorithm",
+    "signature_identity",
+    "signature_digest_match",
+    "ai_service",
+    "transport",
+    "authenticated",
+    "models_exposed",
+    "server_version",
+];
 
 // Scanner config types
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,6 +548,10 @@ pub struct ScannerConfig {
     pub binary: BinaryScannerConfig,
     #[serde(default)]
     pub keystore: KeystoreScannerConfig,
+    #[serde(default)]
+    pub ai_model: AiModelScannerConfig,
+    #[serde(default)]
+    pub ai_endpoint: AiEndpointScannerConfig,
 }
 
 impl Default for ScannerConfig {
@@ -494,6 +570,8 @@ impl Default for ScannerConfig {
             image: ImageScannerConfig::default(),
             binary: BinaryScannerConfig::default(),
             keystore: KeystoreScannerConfig::default(),
+            ai_model: AiModelScannerConfig::default(),
+            ai_endpoint: AiEndpointScannerConfig::default(),
         }
     }
 }
@@ -582,6 +660,60 @@ pub struct KeystoreScannerConfig {
     /// passwords (the empty password is always tried).
     #[serde(default)]
     pub password_env: Vec<String>,
+}
+
+/// AI/ML model artifacts at rest (the AI-BOM). Always registered; `enabled`
+/// gates the scheduled walk of `paths`. Only headers and metadata are read,
+/// plus a SHA-256 of files up to `hash_max_bytes`; weights are never loaded and
+/// pickle data is never unpickled (its opcodes are walked statically).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiModelScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Hash (SHA-256) model files up to this size; larger files are
+    /// inventoried without a digest. 0 disables hashing.
+    #[serde(default = "default_model_hash_bytes")]
+    pub hash_max_bytes: u64,
+}
+
+impl Default for AiModelScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            paths: vec![],
+            hash_max_bytes: default_model_hash_bytes(),
+        }
+    }
+}
+
+fn default_model_hash_bytes() -> u64 {
+    4 * 1024 * 1024 * 1024
+}
+
+/// AI service endpoints. Always registered; `enabled` gates the scheduled
+/// probe of `targets`. Probes are read-only HTTP requests (version / model
+/// listing endpoints, an MCP `initialize`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiEndpointScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `host:port`, `http://host:port` or `https://host:port[/path]`.
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Default for AiEndpointScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            targets: vec![],
+            timeout_secs: 10,
+        }
+    }
 }
 
 /// STARTTLS fingerprinting (PostgreSQL SSLRequest, SMTP STARTTLS). Only probes

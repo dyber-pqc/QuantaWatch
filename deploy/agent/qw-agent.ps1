@@ -1,4 +1,4 @@
-# QuantaWatch host agent (Windows / Windows Server) - read-only crypto inventory.
+﻿# QuantaWatch host agent (Windows / Windows Server) - read-only crypto inventory.
 #
 # Supported: Windows 10/11 and Windows Server 2016, 2019, 2022, 2025 (Standard,
 # Datacenter, Server Core, Azure Edition) on Windows PowerShell 5.1 or
@@ -1341,6 +1341,28 @@ public static class QwCpuFeature {
       smartcardReaders = @($pnp | Where-Object { $_.PNPClass -eq 'SmartCardReader' }).Count
       smartcards       = @($pnp | Where-Object { $_.PNPClass -eq 'SmartCard' }).Count
     }
+  } catch { }
+
+  # FPGAs (PCI functions from FPGA vendors: AMD/Xilinx 10EE, Intel/Altera 1172,
+  # Lattice 1204, Microchip/Actel 11AA) and PCI encryption controllers
+  # (class 0x10). Bitstream security cannot be read from the host; it is
+  # declared per device in the gateway.
+  try {
+    $pci = @(Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%'" -ErrorAction Stop)
+    $fpga = New-Object System.Collections.Generic.List[object]
+    $cryptoPci = 0
+    foreach ($d in $pci) {
+      $id = "$($d.PNPDeviceID)"
+      if ($id -match 'VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})') {
+        $ven = $Matches[1].ToLower(); $dev = $Matches[2].ToLower()
+        if (@('10ee', '1172', '1204', '11aa') -contains $ven) {
+          $fpga.Add([ordered]@{ source = 'pci'; vendorId = "0x$ven"; deviceId = "0x$dev"; name = "$($d.Name)".Trim() })
+        }
+      }
+      if ((@($d.CompatibleID) -join ' ') -match 'PCI\\CC_10') { $cryptoPci++ }
+    }
+    $hw.fpga = [ordered]@{ devices = $fpga.ToArray() }
+    $hw.cryptoAccelerators = [ordered]@{ pciEncryptionControllers = $cryptoPci }
   } catch { }
   return $hw
 }

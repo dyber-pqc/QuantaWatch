@@ -225,6 +225,17 @@ pub async fn run_full_scan(state: &AppState, tenant: &str, trigger: &str) {
             targets.push(ScanTarget::keystore(p));
         }
     }
+    // AI inventory: model artifacts at rest and AI service endpoints.
+    if state.config.scanner.ai_model.enabled {
+        for p in &state.config.scanner.ai_model.paths {
+            targets.push(ScanTarget::model_path(p));
+        }
+    }
+    if state.config.scanner.ai_endpoint.enabled {
+        for t in &state.config.scanner.ai_endpoint.targets {
+            targets.push(ScanTarget::ai_endpoint(t));
+        }
+    }
 
     // Declared data stores (at-rest posture).
     if state.config.scanner.data_at_rest.enabled {
@@ -247,9 +258,17 @@ pub async fn run_full_scan(state: &AppState, tenant: &str, trigger: &str) {
         for result in &results {
             state.store.record_scan(tenant, result, target);
 
-            // Capture provider TLS fingerprint from TLS scans.
+            // Capture provider TLS fingerprint from TLS scans, plus the group
+            // a hybrid-preferred handshake (what the gateway's upstream TLS
+            // offers) negotiates.
             if let Some(provider_name) = target.metadata.get("provider") {
                 capture_provider_crypto(state, provider_name, target, result);
+                let report = qw_scanner::canary::run_canary(
+                    &target.address,
+                    std::time::Duration::from_secs(10),
+                )
+                .await;
+                record_provider_group(state, provider_name, &report);
             }
 
             let _ = state
@@ -429,6 +448,7 @@ fn capture_provider_crypto(
                     cipher_suite: cipher.clone(),
                     pqc_status: finding.pqc_status,
                     last_seen: chrono::Utc::now(),
+                    key_exchange_group: None,
                 },
             );
             return;
@@ -437,6 +457,43 @@ fn capture_provider_crypto(
 
     // Fallback: no detailed metadata, record unknown.
     let _ = PqcStatus::Unknown;
+}
+
+/// Record the key-exchange group a hybrid-preferred handshake negotiated with
+/// a provider. The gateway's upstream client offers the same groups
+/// ([`crate::upstream_tls`]), so this is the protection prompts get in transit.
+fn record_provider_group(
+    state: &AppState,
+    provider_name: &str,
+    report: &qw_scanner::canary::CanaryReport,
+) {
+    let Some(p) = report.probes.iter().find(|p| {
+        p.name == "hybrid-preferred" && p.outcome == qw_scanner::canary::ProbeOutcome::Ok
+    }) else {
+        return;
+    };
+    let Some(group) = p.negotiated_group.clone() else {
+        return;
+    };
+    let hybrid = group.to_ascii_uppercase().contains("MLKEM");
+    let mut entry = state
+        .provider_crypto
+        .entry(provider_name.to_string())
+        .or_insert_with(|| ProviderCryptoInfo {
+            provider_name: provider_name.to_string(),
+            endpoint: format!("{}:{}", report.host, report.port),
+            tls_version: p.tls_version.clone().unwrap_or_default(),
+            cipher_suite: p.cipher_suite.clone().unwrap_or_default(),
+            pqc_status: PqcStatus::Unknown,
+            last_seen: chrono::Utc::now(),
+            key_exchange_group: None,
+        });
+    entry.key_exchange_group = Some(group);
+    if hybrid {
+        entry.pqc_status = PqcStatus::Hybrid;
+    } else if entry.pqc_status == PqcStatus::Hybrid {
+        entry.pqc_status = PqcStatus::ClassicalSecure;
+    }
 }
 
 /// Extract the host portion from a base URL like "https://api.anthropic.com/v1".

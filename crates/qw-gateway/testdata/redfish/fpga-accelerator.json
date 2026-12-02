@@ -1,0 +1,62 @@
+{
+  "/redfish/v1": {
+    "@odata.id": "/redfish/v1",
+    "Systems": {
+      "@odata.id": "/redfish/v1/Systems"
+    }
+  },
+  "/redfish/v1/Systems": {
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Systems/accel-1"
+      }
+    ]
+  },
+  "/redfish/v1/Systems/accel-1": {
+    "@odata.id": "/redfish/v1/Systems/accel-1",
+    "Id": "accel-1",
+    "Manufacturer": "Example Systems",
+    "Model": "AX-2",
+    "ProcessorSummary": {
+      "Model": "Example 64-core RISC-V"
+    },
+    "Processors": {
+      "@odata.id": "/redfish/v1/Systems/accel-1/Processors"
+    }
+  },
+  "/redfish/v1/Systems/accel-1/Processors": {
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Systems/accel-1/Processors/CPU0"
+      },
+      {
+        "@odata.id": "/redfish/v1/Systems/accel-1/Processors/FPGA0"
+      }
+    ]
+  },
+  "/redfish/v1/Systems/accel-1/Processors/CPU0": {
+    "@odata.id": "/redfish/v1/Systems/accel-1/Processors/CPU0",
+    "Id": "CPU0",
+    "ProcessorType": "CPU",
+    "ProcessorArchitecture": "OEM",
+    "InstructionSet": "RV64",
+    "Model": "Example 64-core RISC-V"
+  },
+  "/redfish/v1/Systems/accel-1/Processors/FPGA0": {
+    "@odata.id": "/redfish/v1/Systems/accel-1/Processors/FPGA0",
+    "Id": "FPGA0",
+    "ProcessorType": "FPGA",
+    "Model": "Example Accelerator Card",
+    "Manufacturer": "Example FPGA Co",
+    "FPGA": {
+      "FpgaType": "Discrete",
+      "FirmwareVersion": "3.1.0",
+      "ReconfigurationSlots": [
+        {
+          "SlotId": "AFU0",
+          "ProgrammableFromHost": true
+        }
+      ]
+    }
+  }
+}
