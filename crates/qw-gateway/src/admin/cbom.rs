@@ -90,9 +90,11 @@ fn record_coverage(b: &mut CbomBuilder, state: &AppState, tenant: &str, provider
 /// CBOMs/SBOMs. The same certificate or key reached through several of these
 /// is one component (keyed by fingerprint) listing every occurrence.
 ///
-/// Facts carry their context: each asset's owner / application / criticality
-/// / environment from the `assets:` config (`unassigned` when none claims
-/// it), and the document's coverage. Unless `facts_only`, the tenant's
+/// Facts carry their context: each asset's owner / application / business
+/// service / criticality / environment from the `assets:` config merged with
+/// CMDB context, with its provenance (`quantawatch:contextSource`;
+/// `unassigned` when nothing claims the asset), one record per cryptographic
+/// interface, and the document's coverage. Unless `facts_only`, the tenant's
 /// `crypto_policy` (else the built-in default) and its migration program add
 /// dated lifecycle judgements as `annotations`, attributed to the tenant.
 pub fn build_unattested_with(state: &AppState, tenant: &str, facts_only: bool) -> CryptoBom {
@@ -103,8 +105,16 @@ pub fn build_unattested_with(state: &AppState, tenant: &str, facts_only: bool) -
         .map(|e| e.value().clone())
         .collect();
     let findings = state.store.all_findings(tenant);
-    let declared = crate::admin::migration::declared_assets(state);
+    // Business context: the `assets:` config merged with CMDB context; each
+    // asset's `quantawatch:contextSource` names where it came from.
+    let declared = crate::connectors::cmdb::effective_assets(state, tenant);
     builder.set_declared_assets(declared.clone());
+    // One record per cryptographic interface (TLS / SSH endpoints, keys at
+    // rest, HSM links, certificate issuance, Vault PKI), answering the PKIC
+    // CBOM WG PQC migration questions; with judgements, a dated next step.
+    builder.set_interface_context(crate::admin::interfaces_api::interface_context(
+        state, tenant, &declared,
+    ));
     record_coverage(&mut builder, state, tenant, !providers.is_empty());
     if !facts_only {
         let policy = state.config.crypto_policy.clone();

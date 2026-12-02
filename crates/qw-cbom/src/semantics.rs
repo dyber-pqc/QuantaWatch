@@ -50,6 +50,11 @@
 //! | `quantawatch:application` | application served (repeated when shared), else `unassigned`   |
 //! | `quantawatch:criticality` | highest criticality of those applications, else `unknown`      |
 //! | `quantawatch:environment` | environment(s), else `unknown`                                  |
+//! | `quantawatch:businessService` | business service (e.g. from a CMDB), only when one is known  |
+//! | `quantawatch:contextSource` | where the context came from: `config`, `cmdb:<name>`, `config+cmdb:<name>`; only when a declared asset matched |
+//!
+//! The declared assets are the `assets:` config merged with CMDB context
+//! (the gateway's `connectors::cmdb::effective_assets`).
 //!
 //! Why properties and not CycloneDX `supplier` / `manufacturer` / `authors`:
 //! those describe who *made* a component (the crate authors of `ring`, the CA
@@ -91,6 +96,8 @@ const OWNERSHIP_PROPS: &[&str] = &[
     PROP_APPLICATION,
     PROP_CRITICALITY,
     PROP_ENVIRONMENT,
+    PROP_BUSINESS_SERVICE,
+    PROP_CONTEXT_SOURCE,
 ];
 
 /// The policy applied when the tenant has not declared one: NIST IR 8547
@@ -602,6 +609,8 @@ fn ownership_props<'a>(
     let mut owners = real(PROP_OWNER, UNASSIGNED);
     let mut apps = real(PROP_APPLICATION, UNASSIGNED);
     let mut envs = real(PROP_ENVIRONMENT, UNKNOWN);
+    let mut services = real(PROP_BUSINESS_SERVICE, "");
+    let mut sources = real(PROP_CONTEXT_SOURCE, "");
     let mut crit: Option<String> = existing
         .iter()
         .filter(|p| p.name == PROP_CRITICALITY && criticality_rank(&p.value) > 0)
@@ -612,6 +621,13 @@ fn ownership_props<'a>(
             continue;
         };
         owners.extend(a.owner.clone().filter(|o| !o.trim().is_empty()));
+        services.extend(a.business_service.clone().filter(|o| !o.trim().is_empty()));
+        sources.insert(
+            a.source
+                .clone()
+                .filter(|o| !o.trim().is_empty())
+                .unwrap_or_else(|| "config".into()),
+        );
         apps.extend(a.application.clone().filter(|o| !o.trim().is_empty()));
         if !a.environment.trim().is_empty() {
             envs.insert(a.environment.clone());
@@ -644,6 +660,14 @@ fn ownership_props<'a>(
         PROP_CRITICALITY,
         crit.unwrap_or_else(|| UNKNOWN.to_string()),
     ));
+    // Business service and provenance only when a declared asset (config
+    // `assets:` or a CMDB) actually supplied the context.
+    for v in services {
+        out.push(Property::new(PROP_BUSINESS_SERVICE, v));
+    }
+    for v in sources {
+        out.push(Property::new(PROP_CONTEXT_SOURCE, v));
+    }
     out
 }
 
@@ -669,9 +693,11 @@ pub fn annotate_ownership(
         c.properties.dedup();
     }
     for s in services.iter_mut() {
+        // An interface record's `//host:port` network-path endpoint is the
+        // location `host:port`.
         let props = ownership_props(
             &s.properties,
-            s.endpoints.iter().map(String::as_str),
+            s.endpoints.iter().map(|e| e.trim_start_matches("//")),
             declared,
         );
         s.properties

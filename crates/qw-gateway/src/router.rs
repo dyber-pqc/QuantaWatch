@@ -402,6 +402,16 @@ fn admin_routes() -> Router<AppState> {
             axum::routing::delete(crate::admin::cbom::delete_import),
         )
         .route("/api/cbom/diff", post(crate::admin::cbom::diff_cbom))
+        // CBOM profiles (PKIC CBOM WG drafts): validate any CBOM; the
+        // per-interface view of the tenant's CBOM.
+        .route(
+            "/api/cbom/validate",
+            post(crate::admin::interfaces_api::validate_cbom),
+        )
+        .route(
+            "/api/interfaces",
+            get(crate::admin::interfaces_api::list_interfaces),
+        )
         // Scanning
         .route("/api/scans", get(crate::admin::scans::list_scans))
         .route("/api/scans", post(crate::admin::scans::trigger_scan))

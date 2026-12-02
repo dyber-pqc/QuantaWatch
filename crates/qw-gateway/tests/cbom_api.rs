@@ -376,3 +376,138 @@ async fn gateway_cbom_carries_context_judgements_and_coverage_and_stays_attested
     assert!(facts.get("annotations").is_none());
     assert!(facts.get("compositions").is_some());
 }
+
+async fn call_text(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (StatusCode, String) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+/// Interface records in the tenant CBOM, the Interfaces view with the
+/// profile verdicts, CSV export, and `POST /api/cbom/validate` on the
+/// tenant's own and on a third-party CBOM — the attestation still verifying.
+#[tokio::test]
+async fn gateway_interfaces_view_and_profile_validation() {
+    let state = state().await;
+    seed(&state);
+    state.store.record_canary(
+        qw_store::DEFAULT_TENANT,
+        &qw_scanner::canary::CanaryReport {
+            target: "api.example.com:443".into(),
+            host: "api.example.com".into(),
+            port: 443,
+            tested_at: chrono::Utc::now(),
+            verdict: qw_scanner::canary::CanaryVerdict::PathIntolerant,
+            safe_to_require_hybrid: false,
+            summary: "split ClientHello reset".into(),
+            observations: vec![],
+            probes: vec![],
+        },
+    );
+    let app = build_admin_router(state);
+
+    // The CBOM carries the interface record and the subject, and still verifies.
+    let (_, bom) = call(&app, "GET", "/api/cbom", None).await;
+    verify_attestation(&bom);
+    let svc = bom["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["bom-ref"] == "interface/tls/api-example-com-443")
+        .expect("TLS interface record");
+    assert!(svc["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "pkic:profile:interfaceType" && p["value"] == "service"));
+    assert_eq!(
+        bom["metadata"]["component"]["bom-ref"], "subject",
+        "the deployment is the document's subject"
+    );
+    let (_, facts) = call(&app, "GET", "/api/cbom?facts=1", None).await;
+    verify_attestation(&facts);
+    assert!(facts.get("annotations").is_none(), "no judgements");
+
+    // The view.
+    let (status, view) = call(&app, "GET", "/api/interfaces", None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let row = view["interfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["bomRef"] == "interface/tls/api-example-com-443")
+        .unwrap();
+    assert_eq!(row["kind"], "tls");
+    assert!(row["peerConstraints"]
+        .as_str()
+        .unwrap()
+        .contains("middlebox"));
+    assert!(row["whoActs"].is_string(), "a next-step judgement: {row}");
+    assert!(row["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["bomRef"] == format!("crypto/certificate/sha256:{FP}")));
+    let v = view["validation"].as_array().unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0]["profile"], "baseline");
+    assert_eq!(
+        v[1]["verdict"], "does-not-conform",
+        "unknown answers fail MUST rules"
+    );
+
+    let (status, csv) = call_text(&app, "GET", "/api/interfaces?format=csv", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(csv.starts_with("interface,kind,type,key_exchange"));
+    assert!(csv.contains("api.example.com:443 · TLS"));
+
+    // Validate the tenant's CBOM (empty body) and a third-party CBOM: the WG's
+    // own CycloneDX 1.7 Keycloak example conforms to the baseline.
+    let (status, r) = call(
+        &app,
+        "POST",
+        "/api/cbom/validate?profile=pqc-migration",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["report"]["verdict"], "does-not-conform");
+    let keycloak = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../qw-cbom/tests/fixtures/pkic/cbom-keycloak-product-1.7.cdx.json"
+    ))
+    .unwrap();
+    let (status, text) = call_text(
+        &app,
+        "POST",
+        "/api/cbom/validate?profile=baseline&format=text",
+        &keycloak,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains("VERDICT : CONFORMS"), "{text}");
+    assert!(text.contains("[PASS] interface-disclosure#P1"));
+    // Profiles are built-in names only, never resolved as server paths.
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/cbom/validate?profile=..%2Fsecret.rules.json",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

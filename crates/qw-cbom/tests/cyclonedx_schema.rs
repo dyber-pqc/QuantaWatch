@@ -143,6 +143,12 @@ fn finding(
 /// A CBOM exercising every asset type, every property block, correlation,
 /// services and the dependency graph.
 pub fn rich_bom() -> CryptoBom {
+    let (b, posture) = rich_builder();
+    b.build_with_posture("fp-test", posture)
+}
+
+/// The builder behind [`rich_bom`], before it is built.
+fn rich_builder() -> (CbomBuilder, PostureSummary) {
     let fp = "3c".repeat(32);
     let spki = "5d".repeat(32);
     let mut tls = finding(
@@ -374,7 +380,63 @@ pub fn rich_bom() -> CryptoBom {
     // Coverage beyond the scan results: a key-vault listing and the image scan.
     b.coverage_mut().assess("kms", Aggregate::Complete);
     b.coverage_mut().record_run("images", false);
-    b.build_with_posture("fp-test", posture)
+    (b, posture)
+}
+
+#[test]
+fn interface_records_validate_against_the_official_schema() {
+    use qw_cbom::interfaces::*;
+    let (mut b, posture) = rich_builder();
+    b.set_interface_context(InterfaceContext {
+        subject: Some(SubjectInfo {
+            name: "example deployment".into(),
+            identifier: "tag:example.org,2026:deployment/example".into(),
+            description: Some("rich test estate".into()),
+        }),
+        hardware: vec![HardwareDevice {
+            id: "hsm 1".into(),
+            name: "payments HSM".into(),
+            class: "hsm".into(),
+            address: Some("10.0.0.5:1792".into()),
+            verdict: "software-upgradable".into(),
+            summary: "firmware 7.9 adds ML-KEM".into(),
+            algorithms: vec!["RSA-2048".into()],
+            ..Default::default()
+        }],
+        management: vec![ManagementSurface {
+            id: "vault-pki".into(),
+            name: "Vault PKI mount pki_int".into(),
+            address: "https://vault.internal:8200/v1/pki_int".into(),
+            protocol: "Vault PKI API".into(),
+            key_types_supported: vec!["rsa".into(), "ec".into()],
+            key_types: vec!["RSA-2048".into()],
+            key_operations: vec!["generate".into(), "request-certificate".into()],
+            source: "vault_pki".into(),
+        }],
+        ..Default::default()
+    });
+    let mut bom = b.build_with_posture("fp-test", posture);
+    let doc = bom.to_cyclonedx_value();
+    assert_valid(&doc);
+    let kinds: std::collections::BTreeSet<String> =
+        rows(&doc).into_iter().map(|r| r.kind).collect();
+    for k in ["tls", "ssh", "storage", "kms", "pkcs11", "pki-management"] {
+        assert!(kinds.contains(k), "no {k} interface: {kinds:?}");
+    }
+    // Interfaces carry their owner like every other asset.
+    let tls = rows(&doc)
+        .into_iter()
+        .find(|r| r.bom_ref == "interface/tls/api-example-com-443")
+        .unwrap();
+    assert_eq!(tls.owner, vec!["payments-team".to_string()]);
+    assert_eq!(tls.endpoints, vec!["//api.example.com:443".to_string()]);
+    assert!(doc["metadata"]["component"]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "pkic:profile:subjectType"));
+    make_deterministic(&mut bom);
+    assert_valid(&bom.to_cyclonedx_value());
 }
 
 #[test]

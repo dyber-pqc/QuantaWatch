@@ -96,6 +96,22 @@ pub struct CbomDiff {
     /// its scope was not assessed this time shows up here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage: Vec<FieldChange>,
+    /// Interface records (see [`crate::interfaces`]) added, removed, or
+    /// whose answers changed. Fields prefixed `judgement:` are the next-step /
+    /// who-acts judgements, the rest are facts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<InterfaceChange>,
+}
+
+/// One interface record that differs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceChange {
+    pub bom_ref: String,
+    pub name: String,
+    /// `added` | `removed` | `changed`.
+    pub change: String,
+    pub fields: Vec<FieldChange>,
 }
 
 /// One subject's judgement by one annotator, before and after.
@@ -117,6 +133,7 @@ impl CbomDiff {
             && self.dependencies_removed.is_empty()
             && self.judgements.is_empty()
             && self.coverage.is_empty()
+            && self.interfaces.is_empty()
     }
 }
 
@@ -299,6 +316,7 @@ pub fn diff(base: &CryptoBom, head: &CryptoBom) -> CbomDiff {
         regressions: 0,
         judgements: judgement_changes(base, head),
         coverage: coverage_changes(base, head),
+        interfaces: interface_changes(base, head),
     };
     for (r, c) in &b {
         if !a.contains_key(r) {
@@ -362,6 +380,85 @@ pub fn diff(base: &CryptoBom, head: &CryptoBom) -> CbomDiff {
     let (da, db) = (dep_edges(base), dep_edges(head));
     out.dependencies_added = db.difference(&da).cloned().collect();
     out.dependencies_removed = da.difference(&db).cloned().collect();
+    out
+}
+
+/// The answers of each interface record, compared field by field.
+fn interface_changes(base: &CryptoBom, head: &CryptoBom) -> Vec<InterfaceChange> {
+    use crate::interfaces::{rows, InterfaceRow};
+    fn fields(r: &InterfaceRow) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        let mut put = |k: &str, v: Option<String>| {
+            if let Some(v) = v.filter(|v| !v.is_empty()) {
+                m.insert(k.to_string(), v);
+            }
+        };
+        put("protocolVersion", r.protocol_version.clone());
+        put("keyExchange", Some(r.key_exchange.clone()));
+        put("authentication", Some(r.authentication.clone()));
+        put("enablement", Some(r.enablement.clone()));
+        put("minimumVersion", r.minimum_version.clone());
+        put("blocker", Some(r.blocker.clone()));
+        put("coexistence", Some(r.coexistence.clone()));
+        put("assurance", Some(r.assurance.clone()));
+        for (k, v) in &r.algorithms {
+            put(&format!("algorithms:{k}"), Some(v.join(", ")));
+        }
+        for (k, v) in &r.capability {
+            put(&format!("capability:{k}"), Some(v.clone()));
+        }
+        put("judgement:nextStep", r.next_step_text.clone());
+        put("judgement:whoActs", r.who_acts.clone());
+        put("judgement:priority", r.priority.clone());
+        m
+    }
+    let to_rows = |b: &CryptoBom| -> BTreeMap<String, InterfaceRow> {
+        rows(&b.to_cyclonedx_value())
+            .into_iter()
+            .map(|r| (r.bom_ref.clone(), r))
+            .collect()
+    };
+    let (a, b) = (to_rows(base), to_rows(head));
+    let mut out = Vec::new();
+    let refs: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    for r in refs {
+        match (a.get(r), b.get(r)) {
+            (None, Some(h)) => out.push(InterfaceChange {
+                bom_ref: r.clone(),
+                name: h.name.clone(),
+                change: "added".into(),
+                fields: Vec::new(),
+            }),
+            (Some(x), None) => out.push(InterfaceChange {
+                bom_ref: r.clone(),
+                name: x.name.clone(),
+                change: "removed".into(),
+                fields: Vec::new(),
+            }),
+            (Some(x), Some(h)) => {
+                let (fa, fb) = (fields(x), fields(h));
+                let keys: BTreeSet<&String> = fa.keys().chain(fb.keys()).collect();
+                let changed: Vec<FieldChange> = keys
+                    .into_iter()
+                    .filter(|k| fa.get(*k) != fb.get(*k))
+                    .map(|k| FieldChange {
+                        field: k.clone(),
+                        before: fa.get(k).cloned(),
+                        after: fb.get(k).cloned(),
+                    })
+                    .collect();
+                if !changed.is_empty() {
+                    out.push(InterfaceChange {
+                        bom_ref: r.clone(),
+                        name: h.name.clone(),
+                        change: "changed".into(),
+                        fields: changed,
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
     out
 }
 
@@ -513,6 +610,21 @@ pub fn to_markdown(d: &CbomDiff) -> String {
                 c.before.as_deref().unwrap_or("-"),
                 c.after.as_deref().unwrap_or("-")
             ));
+        }
+        s.push('\n');
+    }
+    if !d.interfaces.is_empty() {
+        s.push_str("### Interfaces\n\n");
+        for i in &d.interfaces {
+            s.push_str(&format!("- `{}` ({}): {}\n", i.bom_ref, i.name, i.change));
+            for f in &i.fields {
+                s.push_str(&format!(
+                    "  - {}: {} -> {}\n",
+                    f.field,
+                    f.before.as_deref().unwrap_or("-"),
+                    f.after.as_deref().unwrap_or("-")
+                ));
+            }
         }
         s.push('\n');
     }

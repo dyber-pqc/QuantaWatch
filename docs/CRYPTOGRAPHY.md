@@ -89,6 +89,19 @@ The document keeps what was **observed** apart from what a **policy concludes**:
   `...:notAssessedCategories`. An absent certificate or key therefore reads as
   *not assessed*, not as *absent*. `composition/library-capabilities`
   (`incomplete`) marks the libraries' `provides` lists as catalogue-derived.
+- **Interfaces.** A CBOM built from endpoints, keys at rest, HSMs or PKI
+  carries one record per cryptographic interface (a `services[]` entry with
+  `pkic:profile:interfaceType`), answering the PKI Consortium CBOM WG's PQC
+  migration questions per interface — capability per purpose, enablement,
+  blocker, peers, assurance, key depth — with anything QuantaWatch cannot
+  determine stated as `pkic:profile:disclosure:<attribute> = unknown`, and the
+  next step / who acts as dated `quantawatch:interface-plan/v1` annotations.
+  The document's subject is `metadata.component`. The self-CBOM is a
+  dependency inventory: it observes no interface, so it has neither. See
+  [CBOM-PROFILES.md](CBOM-PROFILES.md), which also covers
+  `qw cbom validate --profile baseline|pqc-migration|...` (PASS / FAIL per
+  named rule of the WG's draft rules) and `qw cbom export --profile`, which
+  names the profile in `metadata.properties` only when the document conforms.
 
 ## Verifying the self-CBOM
 

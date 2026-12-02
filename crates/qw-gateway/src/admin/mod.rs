@@ -19,6 +19,7 @@ pub mod governance;
 pub mod graph;
 pub mod hardware_api;
 pub mod integrations_api;
+pub mod interfaces_api;
 pub mod k8s_admission;
 pub mod metrics_api;
 pub mod migration;
