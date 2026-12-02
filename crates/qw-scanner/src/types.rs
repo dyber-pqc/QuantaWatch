@@ -513,6 +513,7 @@ pub const AI_EVIDENCE_KEYS: &[&str] = &[
     "signature_identity",
     "signature_digest_match",
     "ai_service",
+    "service_name",
     "transport",
     "authenticated",
     "models_exposed",

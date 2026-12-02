@@ -469,6 +469,7 @@ pub fn findings_for(
     let https = base.starts_with("https://");
     let mut meta: HashMap<String, String> = HashMap::new();
     meta.insert("ai_service".into(), id.service.clone());
+    meta.insert("service_name".into(), id.display.clone());
     meta.insert(
         "transport".into(),
         if https { "https" } else { "http" }.into(),

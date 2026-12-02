@@ -43,7 +43,7 @@ function ModelsTable({ models }: { models: AiModel[] }) {
               </Td>
               <Td mono>{m.format ?? "-"}</Td>
               <Td>{m.executesCodeOnLoad
-                ? <Badge size="sm" radius="xs" variant="light" color="red" tt="none">Runs code on load</Badge>
+                ? <Badge size="sm" radius="xs" variant="light" color="red" tt="none">Runs code</Badge>
                 : <Badge size="sm" radius="xs" variant="light" color="signal" tt="none">Data only</Badge>}</Td>
               <Td>
                 {m.signature === "none" ? <Badge size="sm" radius="xs" variant="light" color="yellow" tt="none">Unsigned</Badge>
@@ -76,7 +76,7 @@ function ServicesTable({ services }: { services: AiService[] }) {
               <Td mono>{s.endpoint}</Td>
               <Td>{s.transport === "http"
                 ? <Badge size="sm" radius="xs" variant="light" color="red" tt="none">Plaintext HTTP</Badge>
-                : <Badge size="sm" radius="xs" variant="light" color="signal" tt="none">{s.tlsVersion ?? "TLS"}</Badge>}</Td>
+                : <Badge size="sm" radius="xs" variant="light" color="signal" tt="none">{(s.tlsVersion ?? "TLS").replace("TLSv1_", "TLS 1.")}</Badge>}</Td>
               <Td>{s.authenticated === "false"
                 ? <Badge size="sm" radius="xs" variant="light" color="red" tt="none">None required</Badge>
                 : s.authenticated === "true" ? <Badge size="sm" radius="xs" variant="light" color="signal" tt="none">Required</Badge>

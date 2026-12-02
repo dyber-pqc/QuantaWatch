@@ -294,7 +294,10 @@ impl CbomBuilder {
         }
         let svc = CryptoService {
             bom_ref: bom_ref.clone(),
-            name: f.asset.name.clone(),
+            name: m
+                .get("service_name")
+                .cloned()
+                .unwrap_or_else(|| f.asset.name.clone()),
             endpoints: vec![endpoint],
             authenticated: m.get("authenticated").map(String::as_str) == Some("true"),
             tls_version: f.asset.protocol_version.clone(),
