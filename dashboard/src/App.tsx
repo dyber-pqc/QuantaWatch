@@ -22,6 +22,7 @@ import EndpointsPage from "./pages/EndpointsPage";
 import CertificatesPage from "./pages/CertificatesPage";
 import RemediationsPage from "./pages/RemediationsPage";
 import SettingsPage from "./pages/SettingsPage";
+import HardwarePage from "./pages/HardwarePage";
 
 export default function App() {
   return (
@@ -43,6 +44,7 @@ export default function App() {
         <Route path="/estate" element={<EstatePage />} />
         <Route path="/estate/map" element={<EstatePage />} />
         <Route path="/endpoints" element={<EndpointsPage />} />
+        <Route path="/hardware" element={<HardwarePage />} />
         <Route path="/certificates" element={<CertificatesPage />} />
         <Route path="/rbac" element={<RbacPage />} />
         <Route path="/sessions" element={<SessionsPage />} />
