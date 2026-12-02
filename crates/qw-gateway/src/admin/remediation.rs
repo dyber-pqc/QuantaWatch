@@ -15,7 +15,6 @@ use qw_scanner::{
 };
 
 use crate::auth::{tenant_of, AuthContext};
-use crate::config::AssetConfig;
 use crate::state::AppState;
 
 /// Trailing `:port` of a location like `host:443`, if present.
@@ -46,28 +45,14 @@ fn host_of(s: &str) -> &str {
 }
 
 /// Resolve the business context for a finding by matching its location against
-/// the declared assets (exact address, or same host). Unmatched findings get
-/// the default (unknown) context rather than being dropped.
-fn business_context_for(assets: &[AssetConfig], location: &str) -> qw_cbom::BusinessContext {
-    let loc_host = host_of(location);
-    for a in assets {
-        let a_host = host_of(&a.address);
-        let matched = a.address == location || (!a_host.is_empty() && a_host == loc_host);
-        if matched {
-            return qw_cbom::BusinessContext {
-                application: a.application.clone(),
-                criticality: a
-                    .criticality
-                    .as_deref()
-                    .map(qw_cbom::Criticality::parse)
-                    .unwrap_or(qw_cbom::Criticality::Unknown),
-                owner: a.owner.clone(),
-                environment: Some(a.environment.clone()),
-                data_classification: a.data_classification.clone(),
-            };
-        }
-    }
-    qw_cbom::BusinessContext::default()
+/// the declared assets — config `assets:` first, then CMDB context (exact
+/// address, or same host). Unmatched findings get the default (unknown)
+/// context rather than being dropped.
+fn business_context_for(
+    assets: &[qw_cbom::migration_program::DeclaredAsset],
+    location: &str,
+) -> qw_cbom::BusinessContext {
+    crate::connectors::cmdb::context_for_location(assets, location)
 }
 
 /// Business-prioritized migration work list: every finding's plan, tagged with
@@ -78,7 +63,7 @@ pub async fn get_risk(
     ctx: Option<Extension<AuthContext>>,
 ) -> impl IntoResponse {
     let tenant = tenant_of(&ctx);
-    let assets = &state.config.assets;
+    let assets = &crate::connectors::cmdb::effective_assets(&state, &tenant);
 
     let mut ranked: Vec<(u32, serde_json::Value)> = state
         .store
@@ -204,7 +189,8 @@ pub async fn remediate(
         let mut body = qw_cbom::plan_to_markdown(&plan);
         // Lead with the business context so the PR reviewer sees *what this
         // protects* before the crypto detail.
-        let context = business_context_for(&state.config.assets, &record.location);
+        let assets = crate::connectors::cmdb::effective_assets(&state, &tenant);
+        let context = business_context_for(&assets, &record.location);
         if context.application.is_some() {
             body = format!("**Affects:** {}\n\n{}", context.summary(), body);
         }

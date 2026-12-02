@@ -77,6 +77,14 @@ pub struct BusinessContext {
     pub environment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_classification: Option<String>,
+    /// Business service the asset supports (e.g. a CMDB `cmdb_ci_service`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_service: Option<String>,
+    /// Where this context came from: `config` (the `assets:` section),
+    /// `cmdb:<name>` (a CMDB connector or import), or `config+cmdb:<name>`
+    /// when a declared asset had empty fields filled from a CMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl BusinessContext {

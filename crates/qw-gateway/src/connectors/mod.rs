@@ -13,6 +13,10 @@
 //!   and credentials (`connector_type: cert_manager`, and automatically as part
 //!   of `kubernetes` discovery).
 //!
+//! * [`cmdb`] — business context (owner, application, business service,
+//!   environment, criticality) from a CMDB: ServiceNow Table API or CSV/JSON
+//!   exports (`connector_type: cmdb`, and the [`cmdb_api`] upload).
+//!
 //! All of these reach only local files or *internal* control planes, so —
 //! like the Kubernetes connector — they keep running when `air_gapped` is set.
 //!
@@ -23,6 +27,8 @@
 
 pub mod cert_manager;
 pub mod certs;
+pub mod cmdb;
+pub mod cmdb_api;
 pub mod log_watch;
 pub mod passive_tls;
 pub mod passive_tls_api;
@@ -36,7 +42,7 @@ use crate::config::ConnectorConfig;
 use crate::state::AppState;
 
 /// Connector types implemented in this module.
-pub const CONNECTOR_TYPES: &[&str] = &["passive_tls", "vault_pki", "cert_manager"];
+pub const CONNECTOR_TYPES: &[&str] = &["passive_tls", "vault_pki", "cert_manager", "cmdb"];
 
 /// Is `connector_type` one of the connectors implemented here?
 pub fn handles(connector_type: &str) -> bool {
@@ -88,6 +94,19 @@ async fn run(state: &AppState, tenant: &str, c: &ConnectorConfig) -> ConnectorOu
             assets: cert_manager::discover_standalone(&state.http_client, c).await,
             results: Vec::new(),
         },
+        // Context only: CIs are stored per tenant and merged into business
+        // context at read time; they are not crypto assets themselves.
+        "cmdb" => {
+            match cmdb::run(state, tenant, c).await {
+                Ok(n) => {
+                    tracing::info!(connector = %c.name, tenant, cis = n, "cmdb: context synced")
+                }
+                Err(e) => {
+                    tracing::warn!(connector = %c.name, tenant, error = %e, "cmdb: sync skipped")
+                }
+            }
+            ConnectorOutput::default()
+        }
         _ => ConnectorOutput::default(),
     }
 }

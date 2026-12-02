@@ -48,6 +48,8 @@ pub const RBAC_RESOURCES: &[&str] = &[
     "stats",
     "hardware",
     "migration",
+    "context",
+    "assurance",
 ];
 
 /// A resolved set of permission patterns. Patterns are `resource:action`, where

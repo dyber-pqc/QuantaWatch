@@ -17,6 +17,7 @@ members = [
     "crates/qw-tpm",
     "crates/qw-tee",
     "crates/qw-hardware",
+    "crates/qw-assurance",
 ]
 
 [workspace.package]
