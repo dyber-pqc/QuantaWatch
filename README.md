@@ -52,11 +52,39 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - **Dependency scanner** &mdash; parses `Cargo.toml`, `package.json`,
   `requirements.txt`, `go.mod`, `pom.xml`, `Gemfile`, and `composer.json` and
   flags crypto libraries by PQC status.
-- **Certificate & code scanners** &mdash; X.509 algorithm/key-size/expiry
-  checks, and regex-based detection of hardcoded keys and weak primitives.
-- **Cloud connectors** &mdash; AWS KMS, ACM, ACM Private CA and ALB/NLB TLS
-  listener policies (SigV4), Azure Key Vault, GCP Cloud KMS and Kubernetes TLS
-  secrets, discovered from configured credentials.
+- **Certificate scanner** &mdash; X.509 algorithm/key-size/expiry checks.
+- **Code analysis** &mdash; syntax-aware (tree-sitter) call-site analysis for
+  Python, Java, Go, JavaScript/TypeScript and C#: finds crypto API calls,
+  resolves literal algorithm and key-size arguments (`initialize(1024)` &rarr;
+  RSA-1024), and flags hard-coded algorithms as an agility signal. Other
+  languages fall back to regex detection of hardcoded keys and weak primitives.
+- **Container images & binaries** &mdash; inspects `docker save` tarballs, OCI
+  layouts and registry images (`qw scan image`), and binaries on disk
+  (`qw scan binary`): OpenSSL / LibreSSL / BoringSSL / wolfSSL / GnuTLS / NSS
+  (including statically linked copies), Go build info (toolchain, crypto
+  modules, `tlsmlkem=0`), Bouncy Castle / Conscrypt jars, .NET and Python
+  packages. Each library version is classified for PQC support and
+  end-of-life, with the source cited.
+- **Keys & keystores at rest** &mdash; PEM/DER keys and certificates,
+  PKCS#12, JKS/JCEKS and OpenSSH keys (`qw scan keystore`); flags unencrypted
+  private keys. Only fingerprints and metadata are recorded, never key material.
+- **Cloud connectors** &mdash; AWS KMS, ACM, ACM Private CA, ALB/NLB TLS
+  listener policies and **CloudFront** distributions (viewer security policy
+  and origin protocol), Azure Key Vault and **Application Gateway** SSL
+  policies, GCP Cloud KMS and **load-balancer SSL policies** (including Google's
+  post-quantum key-exchange setting), and Kubernetes TLS secrets, discovered
+  from configured credentials.
+- **Internal PKI** &mdash; HashiCorp **Vault PKI** (issuers, roles and their
+  allowed key types, optionally issued certificates) and **cert-manager**
+  (`Certificate`, `Issuer`, `ClusterIssuer`).
+- **Passive TLS observation** &mdash; ingest Zeek `ssl.log`/`x509.log` and
+  Suricata `eve.json` (upload via `POST /api/assets/passive-tls` or a watched
+  directory) to see the TLS versions, ciphers, key-exchange groups (including
+  hybrid ML-KEM) and certificates actually negotiated on the wire, without
+  probing anything.
+- **Hardware facts** &mdash; a Redfish connector reads BMC and system firmware
+  inventory; the host agent reports CPU crypto extensions, firmware, TPM and
+  Secure Boot state (see *Hardware upgrade engine* below).
 - **Host agent** ([`deploy/agent`](deploy/agent/)) &mdash; a read-only script
   for **Windows 10/11, Windows Server 2016&ndash;2025 (incl. Datacenter and
   Server Core), Linux and macOS** that reports the crypto only visible from
@@ -69,7 +97,8 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   applications. **Passive** mode reads configuration only; **active** mode also
   handshake-probes the host's own services over loopback (detecting
   `X25519MLKEM768`) &mdash; direct TLS, RDP, SSH, and STARTTLS for SMTP / IMAP /
-  POP3 / FTP / LDAP / PostgreSQL &mdash; and looks inside running containers.
+  POP3 / FTP / LDAP / PostgreSQL, and SQL Server TLS inside TDS (PRELOGIN and
+  TDS 8.0 strict) &mdash; and looks inside running containers.
 
 ### Prioritize
 - **Posture engine** &mdash; a 0&ndash;100 score weighted across TLS, certs,
@@ -78,6 +107,15 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   203&ndash;204 with deadline-aware prioritization.
 - **Quantum attack-path graph** &mdash; surfaces harvest-now-decrypt-later
   (HNDL) toxic combinations, not just isolated findings.
+- **Hardware upgrade engine** &mdash; decides, per device, whether its crypto
+  can be fixed in software (firmware, OS or library update) or the hardware
+  must be **replaced** (for example a TPM 1.2 fixed to RSA and SHA-1, or a
+  classical boot-root key fused in silicon), using a rules file in which every
+  rule cites its public source. Combines each device's refresh cycle with the
+  CNSA 2.0 deadlines into a replace-before date and a P0&ndash;P3 priority.
+  Recommendations are **vendor-neutral capability requirements**, with an
+  RFP-language export (`qw hardware-requirements`, `GET /api/hardware/requirements`)
+  and an optional user-supplied product catalog.
 
 ### Remediate
 - **Migration planner** &mdash; turns a finding into a concrete plan: target
@@ -87,14 +125,36 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   patch.
 - **Closed-loop** &mdash; file the plan as a ticket, or have the GitHub
   integration open a pull request with the migration playbook.
+- **Migration program** &mdash; groups findings into waves in dependency order
+  (PKI and key management first, clients and libraries able to negotiate
+  hybrid before servers require it, leaf certificates after their CA), with
+  owners, effort estimates and entry/exit criteria. Tracks progress against
+  **CNSA 2.0**, **NIST IR 8547** (final) or **OMB M-26-15** timelines with a
+  burn-down and projected completion, flags waves that can't finish in time,
+  and exports the **OMB M-23-02** inventory (CSV/JSON).
+- **Interop canary** &mdash; before a server requires hybrid key exchange,
+  `qw migration canary` tests the path with classical, split hybrid and
+  hybrid-only ClientHellos, detecting resets, timeouts and middleboxes that
+  break on large handshakes.
 
 ### Govern
-- **Signed CBOM + attestation** &mdash; export a CycloneDX CBOM with an ML-DSA-65
-  attestation quote binding the inventory to a signing key, optionally bound to
-  a real **TPM 2.0 quote** of the host's boot measurements
-  (`attestation.provider: tpm2`). `qw tpm-enroll` certifies the TPM's
-  attestation key: the endorsement-key certificate is checked against the TPM
-  vendor's CA, and credential activation proves the key is in that TPM.
+- **CycloneDX 1.6 CBOM** &mdash; full `cryptoProperties` for algorithms,
+  certificates, protocols and keys, with `dependencies` and evidence
+  occurrences, validated against the official CycloneDX 1.6 schema in CI. The
+  same certificate or key seen through different sources (endpoint, Kubernetes
+  secret, ACM, keystore, host agent) becomes one asset with every sighting
+  listed. `qw cbom import | merge | diff` (and the matching API) ingest other
+  tools' CBOMs and CycloneDX/SPDX SBOMs and fail CI on crypto regressions.
+- **Signed CBOM + attestation** &mdash; the CBOM carries an ML-DSA-65
+  attestation quote, optionally bound to a hardware root of trust:
+  - a **TPM 2.0 quote** of the host's boot measurements (`tpm2`). `qw tpm-enroll`
+    certifies the attestation key against the TPM vendor's EK certificate
+    (RSA 2048&ndash;4096 and ECC P-256/P-384/P-521 EK templates, including the
+    high-range ones) and records a PCR baseline; `qw verify-attestation`
+    fails on PCR drift or a `--pcr-policy` mismatch;
+  - an **AWS Nitro Enclaves** attestation document (`nitro`) or an **AMD
+    SEV-SNP** report (`sev-snp`), verified offline against the pinned AWS and
+    AMD roots.
 - **Signed evidence packs** and a **board report** for auditors.
 - **SLOs as code** &mdash; `GET /api/slos?gate=1` returns HTTP 422 when a
   policy objective is breached, so a CI job fails on posture regressions.
@@ -109,8 +169,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - **Threat detection** on requests and responses: regex patterns plus
   model-free heuristics (invisible-character and homoglyph obfuscation, encoded
   payloads, and paraphrased instruction-overrides), and an optional bundled
-  **semantic classifier** ([`models/prompt-injection`](models/prompt-injection/MODEL_CARD.md))
-  that catches overrides the patterns miss.
+  **multilingual classifier** ([`models/prompt-injection`](models/prompt-injection/MODEL_CARD.md),
+  also on [Hugging Face](https://huggingface.co/dyber-pqc/quantawatch-prompt-injection))
+  that catches reworded overrides the patterns miss.
 - **Data-path resilience** &mdash; per-request timeouts, retry-on-transport-error,
   and a per-provider circuit breaker.
 - **Tamper-evident audit log** &mdash; every event is ML-DSA-65 signed and linked
@@ -203,9 +264,11 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-store`](crates/qw-store/) | Tenant-scoped persistence: embedded SQLite, or shared PostgreSQL / FortressQL for multiple replicas |
 | [`qw-graph`](crates/qw-graph/) | Quantum attack-path engine: crypto security graph + HNDL kill-chains |
 | [`qw-pki`](crates/qw-pki/) | Local hybrid CA: Ed25519 X.509 leaf + ML-DSA-65 binding |
-| [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm), offline quote verifier, EK certificate chain check and credential activation |
+| [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm), offline quote verifier, EK certificate chain check (low- and high-range templates), credential activation and PCR reference values |
+| [`qw-tee`](crates/qw-tee/) | AWS Nitro Enclaves and AMD SEV-SNP evidence collection and offline verification against pinned vendor roots |
+| [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`, `verify-evidence`, `verify-attestation` |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`), `posture`, `cbom` (export/import/merge/diff), `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -260,7 +323,15 @@ cargo run -p qw-cli -- verify-attestation ./cbom.json
 # certificate against vendor CAs, prove the AK is in that TPM, and keep the
 # record; then require every CBOM quote to come from that AK
 cargo run -p qw-cli -- tpm-enroll --gateway https://gateway:9091 --ek-roots ./tpm-vendor-cas/
-cargo run -p qw-cli -- verify-attestation ./cbom.json --enrollment tpm-enrollment.json
+cargo run -p qw-cli -- verify-attestation ./cbom.json --enrollment tpm-enrollment.json \
+  --pcr-policy ./pcr-policy.json      # fail on PCR drift / unexpected boot state
+
+# Nitro / SEV-SNP evidence in the CBOM is checked against the pinned AWS / AMD
+# roots; for SEV-SNP pass the chip's VCEK if the CBOM doesn't carry it
+cargo run -p qw-cli -- verify-attestation ./cbom.json --sev-vcek ./vcek.der
+
+# CBOM diff in CI: exit 1 when a weak or quantum-vulnerable asset appears
+cargo run -p qw-cli -- cbom diff base.cbom.json head.cbom.json --fail-on regression
 
 # Signed evidence pack
 cargo run -p qw-cli -- verify-evidence ./evidence.json
@@ -360,68 +431,81 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Attestation: real TPM 2.0 with EK certification, with limits.** With
-  `attestation.provider: tpm2` the CBOM quote is ML-DSA-65 signed **and**
-  bound to a genuine TPM 2.0 quote of PCRs 0-7 (Windows TBS or Linux
-  `/dev/tpmrm0`), verified offline by `qw verify-attestation`. `qw tpm-enroll`
-  certifies the attestation key: the EK certificate must chain to a TPM vendor
-  CA you supply, and credential activation proves the key is in that TPM.
-  CI runs that end to end against swtpm. Limits:
-  - It covers the standard RSA 2048 and ECC P-256 EKs. High-range EKs, such as
-    swtpm's P-384 one, are not supported.
-  - No vendor CA bundle ships with QuantaWatch; use e.g. Microsoft's
-    `TrustedTpm.cab`.
-  - Firmware TPMs often keep no EK certificate in the TPM; pass `--ek-cert`.
-  - On Windows, TPM Base Services blocks credential activation for ordinary
-    accounts, so the gateway must run elevated or as a LocalSystem service.
-    Reading the EK certificates of a real Infineon SLB 9672 has been verified;
-    activation on hardware has not yet been run.
-  - PCR values are signed and reported, but not compared against reference
-    measurements.
-
-  Without enrollment, verifiers pin the AK fingerprint on first use. AWS Nitro,
-  SEV-SNP and TDX reports are not wired in. The default provider is still
-  software (`software-ml-dsa-65`), and every provider reports its actual type.
-- **Detection is pattern + heuristic based by default; the bundled classifier
-  is small.** The regex / heuristic detectors catch known phrasings,
-  obfuscation, and paraphrased overrides. A trained classifier ships with
-  releases ([model card](models/prompt-injection/MODEL_CARD.md); off until
-  `monitor.ml.enabled`), but it is a ~1 MB bag-of-words model trained on public
-  data (deepset/prompt-injections + OpenAssistant oasst1), English and German
-  only: 90% precision / 60% recall on the deepset test split and 1.8% false
-  positives on held-out ordinary prompts. It adds coverage; it is not a
-  transformer-grade detector, and you can swap in your own weights.
+- **Hardware roots of trust are tested against software, not yet physical
+  hardware.**
+  - *TPM 2.0:* EK certification and credential activation cover the TCG
+    low-range templates and the high-range RSA 2048/3072/4096 and ECC
+    P-256/P-384/P-521 templates (H-5, SM2, is not supported). CI runs it end
+    to end against swtpm, including the P-384 EK; RSA 4096 is untested
+    because swtpm can't create it. On real hardware, reading an Infineon SLB
+    9672's EK certificates is verified; credential activation has not yet
+    been run on a physical TPM. No TPM vendor CA bundle ships (use e.g.
+    Microsoft's `TrustedTpm.cab`); firmware TPMs often keep no EK certificate
+    in NV (pass `--ek-cert`); on Windows the gateway must run elevated or as
+    LocalSystem for activation. PCR values are now compared against the
+    enrollment baseline and an optional `--pcr-policy`.
+  - *AWS Nitro and AMD SEV-SNP:* collection and offline verification are
+    implemented and tested with generated certificate chains plus the real
+    pinned AWS and AMD roots, but have not yet run inside a real enclave or
+    SEV-SNP guest. The AWS SEV-SNP signing key (VLEK) needs its chain passed
+    with `--sev-chain`; VCEKs are not fetched automatically.
+  - *Intel TDX* is not wired in; `tdx` falls back to the software provider and
+    says so. Every provider reports its actual type.
+- **The bundled classifier adds coverage; it is not a large model.** Retrained
+  on seven permissively licensed datasets, it catches 90% of held-out attacks
+  (up from 39%) in English, German, French, Spanish, Italian, Portuguese,
+  Romanian and Turkish, with 1.6% false positives across ordinary prompts in
+  26 languages (2.5% for English). It is weaker on the deepset test split
+  (50% recall) and misses injections in languages it has no training data
+  for, such as Russian, Chinese, Japanese, Hindi and Arabic. It is off until
+  `monitor.ml.enabled`; see the
+  [model card](models/prompt-injection/MODEL_CARD.md).
 - **Storage tiers.** The single-node default is embedded SQLite (a
   `ReadWriteOnce` volume). For **horizontal scale-out**, point every replica at a
   shared PostgreSQL / FortressQL store and share the signing identity
   (`identity.seed_env`) — sessions, lockouts, and the audit chain are all
   replica-aware, and active/active has been verified with multiple replicas
   behind one store.
-- **Cloud connectors** cover AWS (KMS, ACM, Private CA, ALB/NLB TLS listener
-  policies), Azure Key Vault, GCP Cloud KMS and Kubernetes TLS secrets, with
-  credentials from the environment. They are not exhaustive (e.g. CloudFront,
-  Azure Application Gateway and GCP load-balancer SSL policies are not covered
-  yet).
+- **Cloud and PKI connectors are tested against recorded API responses, not
+  live accounts.** AWS (incl. CloudFront), Azure (Key Vault, Application
+  Gateway), GCP (Cloud KMS, load-balancer SSL policies), Kubernetes,
+  cert-manager and Redfish are fixture-tested; the Vault PKI connector was
+  also run against a real Vault. AWS temporary credentials
+  (`AWS_SESSION_TOKEN`) aren't supported, and Application Gateway certificate
+  key algorithms aren't read.
+- **Discovery depth has edges.** The image scanner doesn't read RPM databases
+  (RHEL/UBI) or `node_modules`; code analysis resolves constants within one
+  file only; JKS key entries are never decrypted. Passive TLS can't see
+  certificates in TLS 1.3 traffic (they're encrypted), and Suricata doesn't
+  log the negotiated key-exchange group, so it is inferred.
+- **The hardware engine says "unknown" rather than guess.** Rules only encode
+  facts with a public source, so many devices (e.g. TPM 2.0 below library
+  v1.85, BMC firmware) come back unknown until you add facts or overrides.
+  The agents' PowerShell 7 and macOS hardware paths haven't been run on real
+  machines yet.
+- **Migration program.** Burn-down history starts when snapshots begin (no
+  backfill from older scans), and the interop canary is advisory: it is not
+  yet a hard gate on a wave's entry criteria.
 - **Host-agent coverage varies by platform.** The Windows agent is the most
   complete and is exercised in CI on real Windows Server 2022 and 2025
   Datacenter runners (IIS, AD CS, DNSSEC); the POSIX agent runs in CI on
   Ubuntu and macOS. Some facts are inferred rather than measured and are
   labelled as such in the report: SChannel protocol defaults by OS build, TPM
-  algorithm lists, and macOS PQC support by OS version. Active probing covers
-  direct TLS, RDP, SSH banners and STARTTLS for SMTP / IMAP / POP3 / FTP /
-  LDAP / PostgreSQL; protocols such as SQL Server's TDS-wrapped TLS are listed
-  but not fingerprinted.
+  algorithm lists, and macOS PQC support by OS version. SQL Server TLS is now
+  fingerprinted (tested against SQL Server 2022 and 2025 on Linux); on POSIX
+  hosts it needs `perl`, and SQL Server running on Windows hasn't been tested.
 - **Windows artifacts are not yet code-signed.** Authenticode signing through
   SSL.com eSigner is wired into the release workflow (desktop exe, MSI,
   `setup.exe` and the PowerShell agent scripts), but eSigner cloud signing is
   not yet enrolled on our EV certificate (pending with SSL.com), so releases
-  ship unsigned and SmartScreen shows an "unknown publisher" warning. Each release run now reports the real
-  signature state of every Windows artifact. The integrity of every artifact is
-  still covered by the ML-DSA-65 and Sigstore-signed `SHA256SUMS`.
+  ship unsigned and SmartScreen shows an "unknown publisher" warning. Each
+  release run reports the real signature state of every Windows artifact. The
+  integrity of every artifact is still covered by the ML-DSA-65 and
+  Sigstore-signed `SHA256SUMS`.
 - **Packages.** The Python SDK (PyPI) and container images are published. The
   Rust crates (incl. the `qw` verifier, `cargo install qw-cli`) and the npm SDK
-  are publish-ready and wired into the release workflow, pending registry
-  credentials.
+  pass the publish dry run and are wired into the release workflow, pending
+  registry credentials.
 
 ## Development
 

@@ -206,9 +206,24 @@ that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
 - **Windows.** TPM Base Services blocks `TPM2_ActivateCredential` for ordinary
   accounts (`0x80280400`). Run the gateway elevated or as a service under
   LocalSystem when enrolling.
-- **Supported EKs.** The standard RSA 2048 and ECC P-256 EKs (TCG templates
-  L-1 / L-2) are supported. High-range EKs (for example swtpm's ECC P-384) are
-  not.
+- **Supported EKs.** The low-range RSA 2048 and ECC P-256 EKs (TCG templates
+  L-1 / L-2) and the high-range templates H-1 to H-4, H-6 and H-7 (RSA 2048 /
+  3072 / 4096, ECC P-256 / P-384 / P-521) are supported; H-5 (SM2) is not.
+  Pick one with `--ek-kind` (e.g. `ecc-p384-h3`).
+- **PCR reference values.** `tpm-enroll` records a PCR 0-7 baseline from a
+  fresh quote. `verify-attestation --enrollment` fails on drift unless you pass
+  `--allow-pcr-drift`; `--pcr-policy policy.json` lists acceptable digests per
+  PCR (`{"pcrs": {"0": ["<hex>", "<hex>"], "7": "<hex>"}}`) and a mismatch
+  always fails.
+
+### AWS Nitro Enclaves and AMD SEV-SNP
+
+With `attestation.provider: nitro` or `sev-snp`, the quote carries a Nitro
+attestation document or an SEV-SNP report whose nonce / `REPORT_DATA` is the
+SHA-256 of the quote payload. `qw verify-attestation` checks it offline against
+the pinned AWS Nitro Enclaves root G1 or AMD ARK (Milan, Genoa). For SEV-SNP,
+set `attestation.sev_vcek` on the gateway so the VCEK travels with the report,
+or pass `--sev-vcek` (and `--sev-chain` for a VLEK). Intel TDX is not wired in.
 
 ## Maintainer: crates.io and npm publishing
 

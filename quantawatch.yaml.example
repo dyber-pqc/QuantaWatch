@@ -392,13 +392,31 @@ assets:
     application: dev-sandbox
     criticality: low
     owner: platform-team
+  # Federal agencies: fields for the OMB M-23-02 inventory export
+  # (GET /api/migration/export/m-23-02, `qw migration export-m2302`).
+  # - id: benefits-portal
+  #   address: "benefits.agency.gov:443"
+  #   criticality: critical
+  #   federal:
+  #     fisma_system_id: "AGY-0042"
+  #     fips199: high              # low | moderate | high
+  #     hva_id: "HVA-7"
+  #     hosting: cloud
+  #     cloud_provider: "FedRAMP High IaaS"
+  #     data_types: ["PII"]
+  #     data_time_to_live: "25y"
 
 # Agentless, API-first discovery connectors. Unlike a network probe, these pull
 # the inventory straight from a platform API — including certs that never appear
 # on a scannable endpoint (e.g. TLS secrets sitting in a cluster).
 #   aws / azure / gcp  -> KMS keys, ACM/Key Vault/Cloud KMS certs
 #   kubernetes         -> kubernetes.io/tls secrets (classified certs) + Ingress
-#                         TLS hosts (queued for the TLS scanner)
+#                         TLS hosts (queued for the TLS scanner), plus
+#                         cert-manager Certificates / Issuers (tag
+#                         `no_cert_manager` to skip)
+#   vault_pki          -> HashiCorp Vault PKI issuers, roles, optional issued certs
+#   passive_tls        -> watch Zeek ssl/x509 logs or Suricata eve.json
+#   redfish            -> BMC hardware + firmware inventory
 #   generic            -> a plain host list to TLS-scan (endpoints below)
 connectors:
   - name: prod-cluster
@@ -416,6 +434,18 @@ connectors:
       - "ca_cert:/etc/quantawatch/cluster-ca.crt"
       # Dev only — skip API-server certificate verification entirely:
       # - "insecure"
+  # HashiCorp Vault PKI: CA issuers, role key types (an agility signal) and,
+  # with `issued_certs`, the certificates it issued. Token from an env var.
+  # - name: vault
+  #   connector_type: vault_pki
+  #   endpoints: ["https://vault.internal:8200"]
+  #   tags: ["token_env:VAULT_TOKEN", "mounts:pki,pki_int", "issued_certs"]
+  # Passive TLS: what is actually negotiated on the wire, from sensor logs.
+  # (Or upload logs: POST /api/assets/passive-tls.)
+  # - name: zeek
+  #   connector_type: passive_tls
+  #   endpoints: ["/var/log/zeek/current"]
+  #   tags: ["watch_secs:300"]
   # Redfish: BMC hardware + firmware inventory (make/model, BIOS, BMC, TPM,
   # Secure Boot, firmware versions) for the hardware upgrade engine. Read-only.
   # - name: datacenter-bmcs

@@ -10,6 +10,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added since 0.1.8 — discovery, CBOM, migration and hardware
+
+- **Container image and binary discovery** (`qw scan image|binary`): crypto
+  libraries in `docker save`/OCI images, registry pulls and binaries, with
+  version-based PQC and end-of-life classification (each claim cites its
+  release notes).
+- **Syntax-aware code analysis** (tree-sitter) for Python, Java, Go,
+  JavaScript/TypeScript and C#, resolving algorithm and key-size arguments.
+- **Keys and keystores at rest** (`qw scan keystore`): PEM/DER, PKCS#12,
+  JKS/JCEKS, OpenSSH; metadata and fingerprints only.
+- **Cloud connectors:** CloudFront, Azure Application Gateway and GCP
+  load-balancer SSL policies.
+- **Internal PKI:** HashiCorp Vault PKI and cert-manager connectors.
+- **Passive TLS:** Zeek and Suricata log ingest (`POST /api/assets/passive-tls`
+  or a watched directory).
+- **SQL Server TLS** fingerprinting in both host agents (TDS PRELOGIN and TDS
+  8.0 strict), plus the real TLS 1.2 key-exchange group on every port.
+- **CycloneDX 1.6 CBOM:** full `cryptoProperties`, dependencies and evidence,
+  validated against the official schema; one asset per certificate or key
+  across sources; the gateway CBOM now includes every stored finding and
+  discovered asset; `qw cbom import|merge|diff` and matching API endpoints.
+- **Hardware upgrade engine** (`qw-hardware`): host-agent hardware facts, a
+  Redfish connector, cited rules deciding software-upgradable vs. replace,
+  replace-before dates against CNSA 2.0, vendor-neutral capability
+  requirements, RFP export, and a Hardware dashboard page.
+- **Migration program:** dependency-ordered waves, CNSA 2.0 / NIST IR 8547 /
+  OMB M-26-15 timelines, burn-down, an interop canary (`qw migration canary`)
+  and an OMB M-23-02 inventory export, plus a Migration dashboard page.
+- **Attestation:** high-range TPM EK templates (RSA 3072/4096, ECC
+  P-384/P-521), PCR baselines and `--pcr-policy`; AWS Nitro Enclaves and AMD
+  SEV-SNP providers verified offline against pinned roots (new `qw-tee` crate).
+- **Prompt-injection classifier** retrained on seven permissively licensed
+  datasets: held-out recall 39% → 90% across eight languages, false positives
+  on ordinary prompts 6.4% → 1.6%.
+- Dependencies moved off yanked `der`, `digest` and `chacha20` releases.
+
 ### Added since 0.1.8 — TPM attestation key certification
 
 - **EK certificate chain + credential activation.** `qw tpm-enroll` certifies
