@@ -340,10 +340,12 @@ jobs:
           QW_AGENT_REPORTS="$PWD/agent-reports" cargo test -p qw-gateway classifies_real_agent_reports -- --nocapture
 
   # TPM 2.0 attestation against a software TPM (swtpm), provisioned the way a
-  # TPM manufacturer provisions hardware: an RSA EK certificate in NV signed by
-  # a CA (root + intermediate). Create the endorsement AK, quote PCRs 0-7,
-  # verify offline; then certify the AK - EK certificate chain + credential
-  # activation - through qw-tpm, the gateway admin API and `qw tpm-enroll`.
+  # TPM manufacturer provisions hardware: RSA 2048 (low range) and ECC P-384
+  # (high range) EK certificates in NV signed by a CA (root + intermediate).
+  # Create the endorsement AK, quote PCRs 0-7, verify offline; then certify
+  # the AK - EK certificate chain + credential activation, with both EKs -
+  # through qw-tpm, the gateway admin API and `qw tpm-enroll`, and check PCRs
+  # against the enrollment baseline and a PCR policy.
   # Same wire protocol a physical TPM speaks via /dev/tpmrm0 or Windows TBS.
   tpm-attestation:
     name: TPM 2.0 attestation (swtpm)
@@ -380,10 +382,35 @@ jobs:
         env:
           QW_TEST_TPM: swtpm:127.0.0.1:2321
           QW_TEST_EK_ROOTS: ${{ runner.temp }}/ek-roots
+          # swtpm_setup provisions an RSA 2048 EK certificate (template L-1, NV
+          # 0x01C00002) and an ECC P-384 one (high-range template H-3, NV
+          # 0x01C00016: SHA-384, AES-256, PolicyB). Both must be reported and
+          # activate.
+          QW_TEST_EK_KINDS: rsa,ecc-p384-h3
+          QW_TEST_CBOM_OUT: ${{ runner.temp }}/cbom.json
         run: |
           cargo test -p qw-tpm -- --nocapture --test-threads=1
           cargo test -p qw-gateway --test integration_test tpm_enrollment -- --nocapture
-          cargo run -q -p qw-cli -- tpm-enroll --device "$QW_TEST_TPM"             --ek-roots "$QW_TEST_EK_ROOTS" -o "$RUNNER_TEMP/tpm-enrollment.json"
+          cargo build -q -p qw-cli
+          qw=target/debug/qw
+          t="$RUNNER_TEMP"
+          $qw tpm-enroll --device "$QW_TEST_TPM" --ek-roots "$QW_TEST_EK_ROOTS" -o "$t/tpm-enrollment.json"
+          # Enroll through the high-range P-384 EK, with a PCR baseline.
+          $qw tpm-enroll --device "$QW_TEST_TPM" --ek-roots "$QW_TEST_EK_ROOTS" \
+            --ek-kind ecc-p384-h3 -o "$t/tpm-enrollment-p384.json"
+          jq -e '.ekKind == "ecc-p384-h3" and (.pcrBaseline.pcrs | length) == 8' "$t/tpm-enrollment-p384.json"
+          # PCR reference values against the gateway's TPM-attested CBOM: a
+          # policy seeded from the baseline, plus a second accepted PCR 0 value.
+          e="$t/tpm-enrollment-p384.json"; c="$t/cbom.json"
+          jq '{description: "CI", pcrs: (.pcrBaseline.pcrs | map({key: (.index | tostring), value: [.value]}) | from_entries)} | .pcrs["0"] += ["11" * 32]' "$e" > "$t/pcr-policy.json"
+          $qw verify-attestation "$c" --enrollment "$e" --pcr-policy "$t/pcr-policy.json"
+          # Drift from the enrollment baseline fails unless explicitly allowed.
+          jq '.pcrBaseline.pcrs[7].value = ("ab" * 32)' "$e" > "$t/drifted.json"
+          if $qw verify-attestation "$c" --enrollment "$t/drifted.json"; then echo "drift was not detected"; exit 1; fi
+          $qw verify-attestation "$c" --enrollment "$t/drifted.json" --allow-pcr-drift
+          # A policy mismatch fails even with --allow-pcr-drift.
+          jq '.pcrs["7"] = ["22" * 32]' "$t/pcr-policy.json" > "$t/bad-policy.json"
+          if $qw verify-attestation "$c" --pcr-policy "$t/bad-policy.json" --allow-pcr-drift; then echo "policy mismatch was not detected"; exit 1; fi
 
   dashboard-build:
     name: Dashboard Build

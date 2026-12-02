@@ -23,6 +23,9 @@
 //! resident in that same TPM. The result is a [`TpmEnrollment`] a verifier
 //! keeps and checks quotes against.
 //!
+//! [`pcr`] compares quoted PCR values with reference values: the baseline
+//! recorded at enrollment and/or an operator's [`PcrPolicy`].
+//!
 //! The marshalling follows the TCG TPM 2.0 Library spec, Part 2 (structures)
 //! and Part 3 (commands); only the handful of structures needed are
 //! implemented.
@@ -32,12 +35,15 @@ use sha2::{Digest, Sha256};
 
 pub mod client;
 pub mod ek;
+pub mod pcr;
 
 pub use client::{activate_credential, produce_quote, read_endorsement, Tpm};
 pub use ek::{
-    begin_enrollment, finish_enrollment, verify_ek_certificate, ActivationChallenge,
-    ActivationResponse, EkCertVerdict, EkEntry, EkInfo, EkKind, EkTrustStore, TpmEnrollment,
+    begin_enrollment, begin_enrollment_with, finish_enrollment, verify_ek_certificate,
+    ActivationChallenge, ActivationResponse, EkCertVerdict, EkEntry, EkInfo, EkKind, EkTrustStore,
+    TpmEnrollment,
 };
+pub use pcr::{PcrBaseline, PcrPolicy, PcrReport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TpmError {

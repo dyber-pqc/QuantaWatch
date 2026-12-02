@@ -353,6 +353,7 @@ fn admin_routes() -> Router<AppState> {
             "/api/cbom/tpm/activate",
             post(crate::admin::cbom::activate_tpm_credential),
         )
+        .route("/api/cbom/tpm/quote", post(crate::admin::cbom::tpm_quote))
         .route(
             "/api/cbom/components",
             get(crate::admin::cbom::list_components),

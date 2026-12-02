@@ -90,9 +90,20 @@ enum Commands {
         /// Path to the CBOM JSON (from /api/cbom or /api/cbom/download)
         path: PathBuf,
         /// TPM enrollment record from `qw tpm-enroll`: require the TPM quote to
-        /// come from that certified attestation key
+        /// come from that certified attestation key, and compare its PCRs to
+        /// the PCR baseline recorded at enrollment (drift fails verification
+        /// unless --allow-pcr-drift)
         #[arg(long)]
         enrollment: Option<PathBuf>,
+        /// JSON policy of acceptable SHA-256 digests per PCR, e.g.
+        /// {"pcrs": {"0": ["<hex>", "<hex>"], "7": "<hex>"}}. Every listed PCR
+        /// must hold one of its listed values; unlisted PCRs are not checked
+        #[arg(long)]
+        pcr_policy: Option<PathBuf>,
+        /// Report PCR drift from the enrollment baseline without failing
+        /// (a --pcr-policy mismatch still fails)
+        #[arg(long)]
+        allow_pcr_drift: bool,
     },
     /// Certify a gateway's TPM attestation key: verify the TPM's endorsement-key
     /// (EK) certificate against TPM vendor CAs, then prove with credential
@@ -113,6 +124,11 @@ enum Commands {
         /// EK certificate to use when the TPM holds none in NV (firmware TPMs)
         #[arg(long)]
         ek_cert: Option<PathBuf>,
+        /// Enroll with this EK template only: rsa (L-1), ecc (L-2), rsa2048-h1,
+        /// ecc-p256-h2, ecc-p384-h3, ecc-p521-h4, rsa3072-h6, rsa4096-h7 (or the
+        /// template ID, e.g. H-3). Default: the first EK with a trusted certificate
+        #[arg(long)]
+        ek_kind: Option<String>,
         /// Admin API token (or set QW_API_TOKEN)
         #[arg(long)]
         token: Option<String>,
@@ -256,15 +272,30 @@ fn load_audit_export(
 
 /// `qw tpm-enroll`: certify a TPM attestation key against the TPM's EK
 /// certificate, over the gateway admin API or directly on a local TPM.
+#[allow(clippy::too_many_arguments)]
 async fn tpm_enroll(
     gateway: Option<String>,
     device: Option<String>,
     ek_roots: PathBuf,
     ek_cert: Option<PathBuf>,
+    ek_kind: Option<String>,
     token: Option<String>,
     insecure: bool,
     output: PathBuf,
 ) -> Result<()> {
+    let only = match &ek_kind {
+        Some(k) => Some(qw_tpm::EkKind::parse(k).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown EK kind '{k}' (expected one of: {})",
+                qw_tpm::EkKind::ALL
+                    .iter()
+                    .map(|k| k.id())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?),
+        None => None,
+    };
     println!("QuantaWatch TPM Enrollment");
     println!("==========================");
     let store = qw_tpm::EkTrustStore::load(&ek_roots).map_err(|e| anyhow::anyhow!(e))?;
@@ -345,11 +376,16 @@ async fn tpm_enroll(
             Some(c) => qw_tpm::ek::describe_certificate(&hex::decode(c).unwrap_or_default()),
             None => "no certificate in TPM NV".into(),
         };
-        println!("  {:<15}{desc}", format!("{} EK:", ek.kind));
+        println!(
+            "  EK:            {} (NV 0x{:08x}): {desc}",
+            ek.kind,
+            ek.kind.nv_cert_index()
+        );
     }
 
-    let (challenge, pending) = qw_tpm::begin_enrollment(&info, &store, ek_cert.as_deref(), &source)
-        .map_err(|e| anyhow::anyhow!("EK certificate check failed: {e}"))?;
+    let (challenge, pending) =
+        qw_tpm::begin_enrollment_with(&info, &store, ek_cert.as_deref(), &source, only)
+            .map_err(|e| anyhow::anyhow!("EK certificate check failed: {e}"))?;
     println!(
         "  EK cert:       VALID ({} EK) — chain: {}",
         challenge.ek_kind,
@@ -376,8 +412,42 @@ async fn tpm_enroll(
     let mut record =
         qw_tpm::finish_enrollment(pending, &response).map_err(|e| anyhow::anyhow!(e))?;
     record.enrolled_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    std::fs::write(&output, serde_json::to_string_pretty(&record)? + "\n")?;
     println!("  Activation:    OK — the AK is resident in the TPM that owns this EK");
+
+    // PCR baseline: a fresh quote (our nonce) by the AK just certified.
+    let nonce = qw_tpm::sha256(qw_crypto::random_token(32).as_bytes());
+    let quote: Result<qw_tpm::TpmQuote> = match (&remote, &device) {
+        (Some((client, base)), _) => {
+            api(
+                client
+                    .post(format!("{base}/api/cbom/tpm/quote"))
+                    .json(&serde_json::json!({ "nonce": hex::encode(nonce) })),
+                &token,
+            )
+            .await
+        }
+        (None, Some(dev)) => qw_tpm::produce_quote(dev, &nonce).map_err(|e| anyhow::anyhow!("{e}")),
+        _ => unreachable!(),
+    };
+    match quote {
+        Ok(q) => {
+            let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            record
+                .set_pcr_baseline(&q, &nonce, &at)
+                .map_err(|e| anyhow::anyhow!("PCR baseline quote rejected: {e}"))?;
+            let idx: Vec<u8> = q.pcrs.iter().map(|p| p.index).collect();
+            println!(
+                "  PCR baseline:  PCRs {} ({}) recorded from a fresh quote by this AK",
+                qw_tpm::pcr::format_indices(&idx),
+                q.pcr_bank
+            );
+        }
+        // An older gateway without the quote endpoint: enroll without one.
+        Err(e) => println!(
+            "  PCR baseline:  NOT RECORDED ({e}); verify-attestation will not detect PCR drift"
+        ),
+    }
+    std::fs::write(&output, serde_json::to_string_pretty(&record)? + "\n")?;
     println!();
     println!(
         "ENROLLED — AK {} is certified by a TPM EK certificate chaining to '{}'.",
@@ -395,6 +465,150 @@ async fn tpm_enroll(
         output.display()
     );
     Ok(())
+}
+
+/// Print the PCR comparison lines of `qw verify-attestation` and return the
+/// one-line PCR summary for the verdict (None when no TPM quote is involved
+/// and no PCR reference was requested).
+fn print_pcr_section(
+    report: &Option<Result<qw_tpm::PcrReport, String>>,
+    enrollment: Option<&qw_tpm::TpmEnrollment>,
+    policy: Option<(&str, &qw_tpm::PcrPolicy)>,
+    allow_drift: bool,
+    have_quote: bool,
+) -> Option<String> {
+    // "PCR 7" / "PCRs 0-7".
+    let idx = |v: &[u8]| match v {
+        [one] => format!("PCR {one}"),
+        _ => format!("PCRs {}", qw_tpm::pcr::format_indices(v)),
+    };
+    let short = |v: &str| format!("{}..", &v[..v.len().min(16)]);
+    let no_baseline_note = matches!(enrollment, Some(e) if e.pcr_baseline.is_none());
+    if no_baseline_note && have_quote {
+        println!(
+            "  PCR baseline:  none — this enrollment record predates PCR baselines; \
+             re-run `qw tpm-enroll` to record one"
+        );
+    }
+    let r =
+        match report {
+            None if have_quote => return Some(
+                "PCRs: the quoted values are signed and reported, but were NOT compared to any \
+                 reference value (no enrollment baseline, no --pcr-policy)."
+                    .into(),
+            ),
+            None => return None,
+            Some(Err(e)) => {
+                println!("  PCR check:     NOT PERFORMED — {e}");
+                return Some(format!("PCRs: not compared ({e})."));
+            }
+            Some(Ok(r)) => r,
+        };
+    let mut summary = Vec::new();
+    if r.has_baseline {
+        let when = enrollment
+            .and_then(|e| e.pcr_baseline.as_ref())
+            .map(|b| b.captured_at.as_str())
+            .unwrap_or("?");
+        let compared = r.baseline_compared();
+        let drifted = r.drifted();
+        if drifted.is_empty() {
+            println!(
+                "  PCR baseline:  MATCH — {} unchanged since enrollment ({when})",
+                idx(&compared)
+            );
+            summary.push(format!(
+                "match the enrollment baseline ({})",
+                idx(&compared)
+            ));
+        } else {
+            let unexplained = r.unexplained_drift();
+            let (short_state, state) = if unexplained.is_empty() {
+                ("accepted by the PCR policy", "accepted by the PCR policy")
+            } else if allow_drift {
+                (
+                    "allowed by --allow-pcr-drift",
+                    "allowed by --allow-pcr-drift",
+                )
+            } else {
+                (
+                    "not allowed",
+                    "FAILS verification (pass --allow-pcr-drift, or list the new values in a \
+                     --pcr-policy)",
+                )
+            };
+            println!(
+                "  PCR baseline:  DRIFT — {} changed since enrollment \
+                 ({when}); {} of {} match; drift {state}",
+                idx(&drifted),
+                compared.len() - drifted.len(),
+                compared.len()
+            );
+            summary.push(format!(
+                "DRIFTED from the enrollment baseline on {} ({short_state})",
+                idx(&drifted)
+            ));
+        }
+    }
+    if let Some((name, p)) = policy {
+        let compared = r.policy_compared();
+        let violations = r.policy_violations();
+        let desc = p
+            .description
+            .as_deref()
+            .map(|d| format!(" \"{d}\""))
+            .unwrap_or_default();
+        if violations.is_empty() {
+            println!(
+                "  PCR policy:    MATCH — accepted values for {} ({name}{desc})",
+                idx(&compared)
+            );
+            summary.push(format!("satisfy the PCR policy ({})", idx(&compared)));
+        } else {
+            println!(
+                "  PCR policy:    VIOLATED — no accepted value for {} ({name}{desc})",
+                idx(&violations)
+            );
+            summary.push(format!("VIOLATE the PCR policy on {}", idx(&violations)));
+        }
+    }
+    for row in &r.rows {
+        let b = row.baseline_result();
+        let p = row.policy_result();
+        let bad_b = matches!(b, Some(c) if c != qw_tpm::pcr::Compare::Match);
+        let bad_p = matches!(p, Some(c) if c != qw_tpm::pcr::Compare::Match);
+        if !bad_b && !bad_p {
+            continue;
+        }
+        let now = row.value.as_deref().map_or("not quoted".into(), short);
+        let mut parts = vec![format!("now {now}")];
+        if bad_b {
+            parts.push(format!(
+                "enrollment {}",
+                short(row.baseline.as_deref().unwrap_or(""))
+            ));
+        }
+        match p {
+            Some(qw_tpm::pcr::Compare::Match) => parts.push("accepted by policy".into()),
+            Some(_) => parts.push(format!(
+                "policy accepts {}",
+                row.allowed
+                    .as_ref()
+                    .map(|a| a.iter().map(|v| short(v)).collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default()
+            )),
+            None => {}
+        }
+        println!("    PCR {:<2}       {}", row.index, parts.join("; "));
+    }
+    let unchecked = r.unchecked();
+    if !unchecked.is_empty() {
+        println!(
+            "  Unchecked:     {} (no baseline or policy value)",
+            idx(&unchecked)
+        );
+    }
+    Some(format!("PCRs: quoted values {}.", summary.join("; ")))
 }
 
 async fn async_main() -> Result<()> {
@@ -639,13 +853,29 @@ async fn async_main() -> Result<()> {
             device,
             ek_roots,
             ek_cert,
+            ek_kind,
             token,
             insecure,
             output,
         } => {
-            tpm_enroll(gateway, device, ek_roots, ek_cert, token, insecure, output).await?;
+            tpm_enroll(
+                gateway, device, ek_roots, ek_cert, ek_kind, token, insecure, output,
+            )
+            .await?;
         }
-        Commands::VerifyAttestation { path, enrollment } => {
+        Commands::VerifyAttestation {
+            path,
+            enrollment,
+            pcr_policy,
+            allow_pcr_drift,
+        } => {
+            let pcr_policy = match &pcr_policy {
+                Some(p) => Some((
+                    p.display().to_string(),
+                    qw_tpm::PcrPolicy::load(p).map_err(|e| anyhow::anyhow!("PCR policy {e}"))?,
+                )),
+                None => None,
+            };
             let enrollment: Option<qw_tpm::TpmEnrollment> = match &enrollment {
                 Some(p) => {
                     let text = std::fs::read_to_string(p)?;
@@ -718,10 +948,14 @@ async fn async_main() -> Result<()> {
 
             // Hardware quote (provider tpm2): a TPM 2.0 quote whose nonce is the
             // SHA-256 of the exact payload the ML-DSA-65 signature covers.
-            let tpm_result: Option<Result<qw_tpm::QuoteVerdict, String>> =
+            let tpm_quote: Option<Result<qw_tpm::TpmQuote, String>> =
                 att.get("tpmQuote").filter(|v| !v.is_null()).map(|v| {
                     serde_json::from_value::<qw_tpm::TpmQuote>(v.clone())
                         .map_err(|e| format!("malformed tpmQuote: {e}"))
+                });
+            let tpm_result: Option<Result<qw_tpm::QuoteVerdict, String>> =
+                tpm_quote.as_ref().map(|q| {
+                    q.clone()
                         .and_then(|q| qw_tpm::verify_quote(&q, &qw_tpm::sha256(quote.as_bytes())))
                 });
             // The ML-DSA-signed measurements name the TPM AK. That closes two
@@ -765,6 +999,37 @@ async fn async_main() -> Result<()> {
                     None => Err("the CBOM carries no TPM quote".into()),
                 });
             let enroll_ok = !matches!(enroll_result, Some(Err(_)));
+
+            // PCR reference values: the enrollment baseline (only meaningful
+            // for the enrolled AK) and/or the operator's policy, compared with
+            // the PCR values of a quote that verified.
+            let baseline = enrollment
+                .as_ref()
+                .filter(|_| enroll_ok)
+                .and_then(|e| e.pcr_baseline.as_ref());
+            let verified_quote = match (&tpm_quote, &tpm_result) {
+                (Some(Ok(q)), Some(Ok(_))) if tpm_ok => Some(q),
+                _ => None,
+            };
+            let pcr_report: Option<Result<qw_tpm::PcrReport, String>> =
+                if baseline.is_some() || pcr_policy.is_some() {
+                    Some(match verified_quote {
+                        Some(q) => qw_tpm::PcrReport::new(
+                            &q.pcr_bank,
+                            &q.pcrs,
+                            baseline,
+                            pcr_policy.as_ref().map(|(_, p)| p),
+                        ),
+                        None => Err("there is no verified TPM quote to compare".into()),
+                    })
+                } else {
+                    None
+                };
+            let pcr_ok = match &pcr_report {
+                None => true,
+                Some(Ok(r)) => r.passes(allow_pcr_drift),
+                Some(Err(_)) => false,
+            };
 
             println!(
                 "  Type:          {}",
@@ -841,8 +1106,15 @@ async fn async_main() -> Result<()> {
                 (Some(Err(err)), _) => println!("  TPM AK cert:   NOT ENROLLED — {err}"),
                 _ => {}
             }
+            let pcr_summary = print_pcr_section(
+                &pcr_report,
+                enrollment.as_ref(),
+                pcr_policy.as_ref().map(|(n, p)| (n.as_str(), p)),
+                allow_pcr_drift,
+                verified_quote.is_some(),
+            );
             println!();
-            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok {
+            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok && pcr_ok {
                 if matches!(tpm_result, Some(Ok(_))) {
                     if enrollment.is_some() {
                         println!(
@@ -857,6 +1129,9 @@ async fn async_main() -> Result<()> {
                              or certify it with `qw tpm-enroll` and pass --enrollment."
                         );
                     }
+                    if let Some(s) = pcr_summary {
+                        println!("{s}");
+                    }
                     return Ok(());
                 }
                 let rooted = matches!(chain_result, Some(Ok(_)));
@@ -870,6 +1145,11 @@ async fn async_main() -> Result<()> {
                 }
             } else {
                 println!("VERIFICATION FAILED.");
+                if !pcr_ok {
+                    if let Some(s) = pcr_summary {
+                        println!("{s}");
+                    }
+                }
                 std::process::exit(1);
             }
         }
