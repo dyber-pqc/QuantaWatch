@@ -88,6 +88,10 @@ pub async fn sync_assets(state: &AppState, tenant: &str) -> (usize, usize) {
         }
     }
 
+    // Passive TLS log ingest, Vault PKI, cert-manager (local / internal
+    // sources, so they run air-gapped too). Findings are recorded inside.
+    assets.extend(crate::connectors::sync(state, tenant).await);
+
     let total = assets.len();
     let mut scanned = 0;
 

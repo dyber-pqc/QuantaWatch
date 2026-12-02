@@ -24,6 +24,9 @@ pub fn spawn(state: AppState) {
         });
     }
 
+    // Tail passive-TLS log directories on their own timer (watch_secs tag).
+    crate::connectors::log_watch::spawn_watchers(state.clone());
+
     // Periodic cleanup of expired auth sessions / OIDC states. Validation
     // already drops expired sessions lazily; this reaps ones never presented
     // again so the tables don't grow unbounded. Cheap; every 15 minutes.

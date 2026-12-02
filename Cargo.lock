@@ -5368,6 +5368,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-service",
+ "x509-parser",
 ]
 
 [[package]]
