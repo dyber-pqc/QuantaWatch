@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:2d8fcbc1-50c4-55e2-b579-5930f123bf1a",
+  "serialNumber": "urn:uuid:0487fb93-3c09-52fb-8082-4fe3f921b279",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -206,6 +206,40 @@
     },
     {
       "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdh-p384",
+      "name": "ECDH-P384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp384r1",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.132.1.12"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/ecdsa-p256",
       "name": "ECDSA-P256",
       "cryptoProperties": {
@@ -224,6 +258,41 @@
             "verify"
           ],
           "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.10045.2.1"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa-p384",
+      "name": "ECDSA-P384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp384r1",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 192,
           "nistQuantumSecurityLevel": 0
         },
         "oid": "1.2.840.10045.2.1"
@@ -1118,6 +1187,51 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/p384",
+      "name": "p384",
+      "purl": "pkg:cargo/p384",
+      "evidence": {
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-tee/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-tpm/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/rustls",
       "name": "rustls",
       "purl": "pkg:cargo/rustls",
@@ -1191,6 +1305,10 @@
           },
           {
             "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-tee/Cargo.toml",
             "additionalContext": "source=dependency-manifest; scanner=dependency"
           },
           {
@@ -1312,6 +1430,13 @@
       ]
     },
     {
+      "ref": "pkg:cargo/p384",
+      "provides": [
+        "crypto/algorithm/ecdh-p384",
+        "crypto/algorithm/ecdsa-p384"
+      ]
+    },
+    {
       "ref": "pkg:cargo/rustls",
       "provides": [
         "crypto/algorithm/aes-128-gcm",
@@ -1345,11 +1470,11 @@
   "properties": [
     {
       "name": "quantawatch:posture:overallScore",
-      "value": "92"
+      "value": "91.8"
     },
     {
       "name": "quantawatch:posture:totalAssets",
-      "value": "10"
+      "value": "11"
     },
     {
       "name": "quantawatch:posture:calculatedAt",
@@ -1357,7 +1482,7 @@
     },
     {
       "name": "quantawatch:posture:status:classical_secure",
-      "value": "8"
+      "value": "9"
     },
     {
       "name": "quantawatch:posture:status:pqc_ready",
@@ -1381,11 +1506,11 @@
     },
     {
       "name": "quantawatch:posture:category:Dependencies:score",
-      "value": "68"
+      "value": "67.27272727272727"
     },
     {
       "name": "quantawatch:posture:category:Dependencies:assetCount",
-      "value": "10"
+      "value": "11"
     },
     {
       "name": "quantawatch:posture:category:Keys & Code:score",
