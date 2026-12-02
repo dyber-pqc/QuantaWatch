@@ -300,6 +300,17 @@ fn admin_routes() -> Router<AppState> {
             "/api/context/assets",
             get(crate::connectors::cmdb_api::merged_assets),
         )
+        // Crypto-module assurance: FIPS 140 / CC / EUCC. RBAC: assurance.
+        .route("/api/assurance", get(crate::admin::assurance_api::lookup))
+        .route(
+            "/api/assurance/findings",
+            get(crate::admin::assurance_api::for_findings),
+        )
+        .route(
+            "/api/assurance/refresh",
+            get(crate::admin::assurance_api::refresh_status)
+                .post(crate::admin::assurance_api::refresh),
+        )
         // Executive board report + signed evidence pack
         .route("/api/report/board", get(crate::admin::report::board_report))
         .route("/api/evidence", get(crate::admin::evidence::evidence_pack))

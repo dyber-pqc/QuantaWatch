@@ -1,0 +1,4892 @@
+{
+ "schema": 1,
+ "version": "2026.12.02",
+ "generated": "2026-12-02",
+ "generator": "tools/assurance/build_snapshot.py",
+ "notes": [
+  "Curated, not exhaustive: a library or device missing here is not evidence that it is unvalidated.",
+  "Status is as of the retrieval date; use the online refresh (NIST certificate pages) for current status.",
+  "Matching hints (families, aliases, normalized versions) are QuantaWatch curation; certificate facts come from the source pages."
+ ],
+ "sources": [
+  {
+   "id": "nist-cmvp",
+   "name": "NIST Cryptographic Module Validation Program (CMVP) certificates",
+   "url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/validated-modules",
+   "terms": "NIST web information is public and may be distributed or copied; credit requested. Vendor Security Policy PDFs are vendor-copyrighted and only linked.",
+   "terms_url": "https://www.nist.gov/oism/copyrights",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "nist-cavp",
+   "name": "NIST Cryptographic Algorithm Validation Program (CAVP) references (as cited on CMVP certificates)",
+   "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/validation-search",
+   "terms": "As NIST CMVP.",
+   "terms_url": "https://www.nist.gov/oism/copyrights",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-portal",
+   "name": "Common Criteria Portal certified products (CSV)",
+   "url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "terms": "Portal pages are marked public domain; certification reports and security targets belong to the schemes and vendors and are only linked.",
+   "terms_url": "https://www.commoncriteriaportal.org/",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "enisa-eucc",
+   "name": "ENISA EUCC certificate register",
+   "url": "https://certification.enisa.europa.eu/certificates_en",
+   "terms": "Reproduction authorised provided the source is acknowledged (ENISA legal notice 1.2).",
+   "terms_url": "https://certification.enisa.europa.eu/legal-notice_en",
+   "retrieved": "2026-12-02"
+  }
+ ],
+ "families": [
+  {
+   "id": "openssl-fips-provider",
+   "display": "OpenSSL FIPS provider",
+   "components": [
+    "openssl"
+   ],
+   "aliases": [
+    "openssl",
+    "openssl library",
+    "libssl",
+    "libcrypto",
+    "openssl 3"
+   ],
+   "fips_aliases": [
+    "openssl fips provider",
+    "openssl fips",
+    "fips so",
+    "fips dll",
+    "fips dylib",
+    "openssl fips module"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "fips provider",
+    "fips so",
+    "fipsmodule cnf",
+    "openssl fips"
+   ],
+   "note": "Only the separately built FIPS provider (fips.so / fips.dll / fips.dylib) is the validated module; libssl/libcrypto of the same version are not, and the provider must be loaded and activated (fipsmodule.cnf). OpenSSL documents using a validated provider version with a newer 3.x library."
+  },
+  {
+   "id": "rhel9-openssl-fips",
+   "display": "Red Hat Enterprise Linux 9 OpenSSL FIPS provider",
+   "components": [
+    "openssl"
+   ],
+   "aliases": [
+    "openssl",
+    "openssl libs",
+    "openssl-libs"
+   ],
+   "fips_aliases": [
+    "red hat enterprise linux 9 openssl fips provider"
+   ],
+   "platforms": [
+    "rhel 9",
+    "rhel9",
+    "red hat enterprise linux 9",
+    "el9"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "fips mode",
+    "fips 1",
+    "fips enabled"
+   ],
+   "note": "RHEL 9's validated OpenSSL module; the host must run in FIPS mode (fips-mode-setup / fips=1). RPM release numbers differ from the module identifier, so an RPM version alone is a candidate, not a validation claim."
+  },
+  {
+   "id": "rhel9-nss",
+   "display": "Red Hat Enterprise Linux 9 NSS cryptographic module",
+   "components": [
+    "nss"
+   ],
+   "aliases": [
+    "nss",
+    "mozilla nss",
+    "network security services"
+   ],
+   "fips_aliases": [
+    "red hat enterprise linux 9 nss cryptographic module"
+   ],
+   "platforms": [
+    "rhel 9",
+    "rhel9",
+    "red hat enterprise linux 9",
+    "el9"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "fips mode",
+    "fips enabled"
+   ]
+  },
+  {
+   "id": "ubuntu-openssl-fips",
+   "display": "Canonical Ubuntu OpenSSL cryptographic module",
+   "components": [
+    "openssl"
+   ],
+   "aliases": [
+    "openssl",
+    "libssl3",
+    "libssl3t64"
+   ],
+   "fips_aliases": [
+    "ubuntu openssl cryptographic module"
+   ],
+   "platforms": [
+    "ubuntu"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "ubuntu pro fips",
+    "fips updates"
+   ],
+   "note": "Ubuntu's validated packages come from the Ubuntu Pro FIPS archive and carry +Fips in the package version."
+  },
+  {
+   "id": "boringcrypto",
+   "display": "BoringCrypto (BoringSSL FIPS module)",
+   "components": [
+    "boringssl"
+   ],
+   "aliases": [
+    "boringssl"
+   ],
+   "fips_aliases": [
+    "boringcrypto",
+    "boringssl fips",
+    "goexperiment boringcrypto"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "boringcrypto",
+    "boringssl fips",
+    "fips build"
+   ],
+   "version_scheme": "exact",
+   "note": "Only BoringSSL built in FIPS mode from a validated revision is the module; BoringCrypto versions are release dates or commit hashes."
+  },
+  {
+   "id": "aws-lc",
+   "display": "AWS-LC cryptographic module",
+   "components": [
+    "aws-lc"
+   ],
+   "aliases": [
+    "aws-lc",
+    "awslc",
+    "aws lc",
+    "aws-lc-sys",
+    "aws-lc-rs"
+   ],
+   "fips_aliases": [
+    "aws-lc-fips",
+    "aws-lc-fips-sys",
+    "aws lc fips",
+    "aws-lc cryptographic module"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "aws lc fips",
+    "fips build"
+   ],
+   "note": "Validated only when built in FIPS mode (e.g. aws-lc-fips-sys / AWS_LC_FIPS); the non-FIPS aws-lc-sys build is not the module."
+  },
+  {
+   "id": "bc-fja",
+   "display": "Bouncy Castle FIPS Java API (BC-FJA)",
+   "components": [
+    "bouncycastle"
+   ],
+   "aliases": [
+    "bouncy castle",
+    "bouncycastle",
+    "bcprov"
+   ],
+   "fips_aliases": [
+    "bc-fips",
+    "bc fips",
+    "bcfips",
+    "bc-fja",
+    "bouncy castle fips",
+    "bouncy castle fips java api"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "bc fips",
+    "bcfips",
+    "fips"
+   ],
+   "note": "Only the bc-fips jar is the validated module; the regular bcprov jar is not."
+  },
+  {
+   "id": "bc-fna",
+   "display": "Bouncy Castle FIPS .NET API (BC-FNA)",
+   "components": [
+    "bouncycastle-net"
+   ],
+   "aliases": [
+    "bouncycastle net",
+    "bouncy castle net",
+    "bouncycastle cryptography"
+   ],
+   "fips_aliases": [
+    "bc-fna",
+    "bc fips net",
+    "bouncy castle fips net"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "bc fips",
+    "fips"
+   ]
+  },
+  {
+   "id": "go-crypto-module",
+   "display": "Go Cryptographic Module",
+   "components": [
+    "go"
+   ],
+   "aliases": [
+    "go",
+    "golang",
+    "go crypto"
+   ],
+   "fips_aliases": [
+    "go cryptographic module",
+    "crypto internal fips140",
+    "gofips140"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "gofips140",
+    "fips140",
+    "fips140 on",
+    "fips140 only"
+   ],
+   "note": "The module version (e.g. v1.0.0, selected with GOFIPS140) is not the Go toolchain version; pass the module version."
+  },
+  {
+   "id": "windows-cng",
+   "display": "Windows Cryptographic Primitives Library (CNG, user mode)",
+   "components": [
+    "windows-cng"
+   ],
+   "aliases": [
+    "windows cng",
+    "cng",
+    "bcrypt",
+    "bcryptprimitives",
+    "bcryptprimitives dll",
+    "cryptographic primitives library",
+    "windows cryptographic primitives library"
+   ],
+   "requires_marker": false,
+   "branch_depth": 3,
+   "note": "Validated for the listed Windows builds; applications get the approved mode only with the FIPS policy enabled (FipsAlgorithmPolicy)."
+  },
+  {
+   "id": "windows-cng-kernel",
+   "display": "Windows Kernel Mode Cryptographic Primitives Library (cng.sys)",
+   "components": [],
+   "aliases": [
+    "cng sys",
+    "kernel mode cryptographic primitives library",
+    "windows kernel cng"
+   ],
+   "requires_marker": false,
+   "branch_depth": 3
+  },
+  {
+   "id": "symcrypt",
+   "display": "Microsoft SymCrypt cryptographic library (Linux)",
+   "components": [
+    "symcrypt"
+   ],
+   "aliases": [
+    "symcrypt",
+    "libsymcrypt",
+    "microsoft symcrypt cryptographic library"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "wolfcrypt",
+   "display": "wolfCrypt FIPS module",
+   "components": [
+    "wolfssl"
+   ],
+   "aliases": [
+    "wolfssl",
+    "wolfcrypt"
+   ],
+   "fips_aliases": [
+    "wolfcrypt fips",
+    "wolfssl fips"
+   ],
+   "requires_marker": true,
+   "markers": [
+    "fips",
+    "have fips",
+    "wolfcrypt fips"
+   ],
+   "note": "wolfCrypt FIPS module versions (v5.2.x) are not wolfSSL library release numbers; only the FIPS-boundary build is validated."
+  },
+  {
+   "id": "apple-corecrypto",
+   "display": "Apple corecrypto",
+   "components": [
+    "corecrypto"
+   ],
+   "aliases": [
+    "corecrypto",
+    "apple corecrypto",
+    "apple corecrypto module"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "thales-luna-k7",
+   "display": "Thales Luna K7 cryptographic module",
+   "components": [],
+   "aliases": [
+    "luna k7",
+    "thales luna k7",
+    "thales luna k7 cryptographic module",
+    "luna pcie hsm k7"
+   ],
+   "related": [
+    {
+     "name": "luna network hsm 7",
+     "note": "Thales documents the Luna Network HSM 7 as built on the Luna K7 module; not stated on the certificate."
+    },
+    {
+     "name": "luna pcie hsm 7",
+     "note": "Thales documents the Luna PCIe HSM 7 as the K7 card; not stated on the certificate."
+    }
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "thales-luna-g7",
+   "display": "Thales Luna G7 cryptographic module",
+   "aliases": [
+    "luna g7",
+    "thales luna g7",
+    "luna backup hsm g7"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "thales-luna-t7",
+   "display": "Thales Luna T7",
+   "aliases": [
+    "luna t7",
+    "thales luna t7"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "thales-luna-m7",
+   "display": "Thales Luna M7 cryptographic module",
+   "aliases": [
+    "luna m7",
+    "thales luna m7"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "entrust-nshield-5s",
+   "display": "Entrust nShield 5s HSM",
+   "aliases": [
+    "nshield 5s",
+    "nshield5s",
+    "entrust nshield 5s",
+    "nc5536e"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "entrust-nshield-solo-xc",
+   "display": "Entrust nShield Solo XC HSM",
+   "aliases": [
+    "nshield solo xc",
+    "entrust nshield solo xc"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "yubihsm2",
+   "display": "YubiHSM 2",
+   "aliases": [
+    "yubihsm 2",
+    "yubihsm2",
+    "yubihsm 2 fips"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "utimaco-utrust-anchor",
+   "display": "Utimaco u.trust Anchor",
+   "aliases": [
+    "u trust anchor",
+    "utrust anchor",
+    "utimaco u trust anchor"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "utimaco-cryptoserver-se-gen2",
+   "display": "Utimaco CryptoServer Se-Series Gen2",
+   "aliases": [
+    "cryptoserver se gen2",
+    "cryptoserver se series gen2",
+    "utimaco cryptoserver se gen2",
+    "cryptoserver cp5"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "marvell-ls2",
+   "display": "Marvell LiquidSecurity 2 (LS2) HSM",
+   "aliases": [
+    "marvell ls2",
+    "ls2 hsm",
+    "marvell liquidsecurity 2",
+    "liquidsecurity 2"
+   ],
+   "related": [
+    {
+     "name": "aws cloudhsm",
+     "note": "AWS documents CloudHSM hsm2m on Marvell LiquidSecurity; no CMVP certificate names AWS CloudHSM."
+    }
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "fortanix-dsm",
+   "display": "Fortanix DSM appliance",
+   "aliases": [
+    "fortanix dsm",
+    "fortanix dsm appliance",
+    "fx2200"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "securosys-primus",
+   "display": "Securosys Primus HSM",
+   "aliases": [
+    "primus hsm",
+    "securosys primus",
+    "securosys primus hsm"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "google-hsm",
+   "display": "Google HSM",
+   "aliases": [
+    "google hsm"
+   ],
+   "requires_marker": false,
+   "note": "The certificate names the module 'Google HSM'; it does not state which Google Cloud service uses it."
+  },
+  {
+   "id": "aws-kms-hsm",
+   "display": "AWS Key Management Service HSM",
+   "aliases": [
+    "aws kms hsm",
+    "aws key management service hsm"
+   ],
+   "related": [
+    {
+     "name": "aws kms",
+     "note": "The certificate covers the HSM behind AWS KMS, not the KMS service as a whole."
+    }
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "swissbit-cloud-csp-l",
+   "display": "Swissbit Cloud CSP-L",
+   "aliases": [
+    "swissbit cloud csp l",
+    "cloud csp l"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "st-neslib-pqml",
+   "display": "STMicroelectronics NesLib-PQML cryptographic library",
+   "aliases": [
+    "neslib pqml",
+    "neslib",
+    "st neslib"
+   ],
+   "requires_marker": false
+  },
+  {
+   "id": "gmv-gnss-crypto",
+   "display": "GMV GNSS Cryptographic Module",
+   "aliases": [
+    "gmv gnss cryptographic module"
+   ],
+   "requires_marker": false
+  }
+ ],
+ "modules": [
+  {
+   "id": "cc-2024.1288",
+   "program": "cc",
+   "portal_id": "2024.1288",
+   "family": "entrust-nshield-5s",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2029-09-24",
+   "validation_date": "2024-09-24",
+   "vendor": "Entrust, Inc.",
+   "module_name": "nShield5s Hardware Security Module Version 13.5.1",
+   "versions": [
+    "13.5.1"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.4",
+   "scheme": "SG",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[CER] nShield5s Hardware Security Module Certificate Report.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[DD] [ST] nShield5s HSM Security Target (SCCS certification)-v12.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-2200057-01",
+   "program": "cc",
+   "certificate": "NSCIB-CC-2200057-01",
+   "portal_id": "2024.1172",
+   "family": "entrust-nshield-5s",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2029-04-11",
+   "validation_date": "2024-04-11",
+   "vendor": "Entrust, Inc.",
+   "module_name": "Entrust nShield5s v13.5.1",
+   "versions": [
+    "13.5.1"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.5",
+   "scheme": "NL",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2200057-01-CR3.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2200057-01-ST_115.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-2022.1151",
+   "program": "cc",
+   "portal_id": "2022.1151",
+   "family": "entrust-nshield-solo-xc",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2027-06-27",
+   "validation_date": "2022-06-27",
+   "vendor": "Entrust, Inc.",
+   "module_name": "nShield Solo XC Hardware Security Module Version 12.60.15",
+   "versions": [
+    "12.60.15"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.5",
+   "scheme": "SG",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[CER] nShield Solo XC HSM Certificate Report.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[DD] nShield Solo XC HSM Security Target.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-csa_cc_25004",
+   "program": "cc",
+   "certificate": "CSA_CC_25004",
+   "portal_id": "2026.1277",
+   "family": "marvell-ls2",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2031-08-04",
+   "validation_date": "2026-08-04",
+   "vendor": "Marvell Semiconductor, Inc",
+   "module_name": "Marvell LS2 HSM, Hardware version: CN9310410-03 C, Firmware version: MARVELL-LS2-FW-10.24-0780, Bootloader version: MARVELL-LS2-UBOOT-10.24-0702-R01-SB or MARVELL-LS2-UBOOT-10.24-0702-R02-SB",
+   "versions": [
+    "10.24-0780"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.3,AVA_VAN.5",
+   "scheme": "SG",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/CSA_CC_25004 SCCS Certification Report.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/Marvell-HSM-ST-v1.18 20022026.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-2400151-01",
+   "program": "cc",
+   "certificate": "NSCIB-CC-2400151-01",
+   "portal_id": "2026.1104",
+   "family": "marvell-ls2",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2031-02-23",
+   "validation_date": "2026-02-23",
+   "vendor": "Marvell Semiconductor, Inc",
+   "module_name": "Marvell LS2 HSM Hardware version: CN9310410-03 C Firmware version: MARVELL-LS2-FW-10.24-0780 Bootloader version: MARVELL-LS2-UBOOT-10.24-0702-R01-SB or MARVELL-LS2-UBOOT-10.24-0702-R02-SB",
+   "versions": [
+    "10.24-0780"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.3,AVA_VAN.5",
+   "scheme": "NL",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400151-01-CR.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400151-01-ST.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-2026.1084",
+   "program": "cc",
+   "portal_id": "2026.1084",
+   "family": "securosys-primus",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2031-02-23",
+   "validation_date": "2026-02-23",
+   "vendor": "Securosys SA",
+   "module_name": "Primus HSM FW 3.1.0 Series E, Series E2, Series X, Series X2",
+   "versions": [
+    "3.1.0"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,AVA_VAN.5",
+   "scheme": "IT",
+   "protection_profiles": "ANSSI-CC-PP-2016/05,TSS SERVER SIGNING",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/cr_primus_hsm_fw310_v1.0_en.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/st_primus_hsm_fw310_v3.1.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-2022.1239",
+   "program": "cc",
+   "portal_id": "2022.1239",
+   "family": "thales-luna-k7",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2027-08-03",
+   "validation_date": "2022-08-03",
+   "vendor": "Thales",
+   "module_name": "Thales Luna K7 Cryptographic Module",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.5",
+   "scheme": "SG",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "maintenance": [
+    {
+     "date": "2023-08-08",
+     "title": "Thales Luna K7"
+    }
+   ],
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[CER] Thales Luna K7 Certificate Report (2022).pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/[DD] 002-010985-001_Luna-PCIe-HSM7_CC_SecurityTarget_RevM.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-195307",
+   "program": "cc",
+   "certificate": "NSCIB-CC-195307",
+   "portal_id": "2022.1187",
+   "family": "thales-luna-k7",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2027-07-20",
+   "validation_date": "2022-07-20",
+   "vendor": "Thales",
+   "module_name": "Thales Luna K7 Cryptographic Module",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.5",
+   "scheme": "NL",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "maintenance": [
+    {
+     "date": "2023-03-16",
+     "title": "Assurance Continuity Maintenance Report"
+    }
+   ],
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-195307-CR2-1.0.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-195307-ST_RevM.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-2400054-01",
+   "program": "cc",
+   "certificate": "NSCIB-CC-2400054-01",
+   "portal_id": "2025.1359",
+   "family": "thales-luna-k7",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2030-05-09",
+   "validation_date": "2025-05-09",
+   "vendor": "Thales",
+   "module_name": "Thales Luna K7 Cryptographic Module",
+   "level": "EAL4+,ALC_FLR.2,AVA_VAN.5,ALC_FLR.2",
+   "scheme": "NL",
+   "protection_profiles": "PP_SSCD_PART5_V1.0.1",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400054-01-CR.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400054-01_ST.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-2300142-02",
+   "program": "cc",
+   "certificate": "NSCIB-CC-2300142-02",
+   "portal_id": "2025.1227",
+   "family": "utimaco-cryptoserver-se-gen2",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2030-05-26",
+   "validation_date": "2025-05-26",
+   "vendor": "Utimaco IS GmbH",
+   "module_name": "Utimaco CryptoServer Se-Series Gen2 CP5, versions: CryptoServer CP5 Se12 5.1.2.0, CryptoServer CP5 Se52 5.1.2.0, CryptoServer CP5 Se500 5.1.2.0, CryptoServer CP5 Se1500 5.1.2.0",
+   "versions": [
+    "5.1.2.0"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,AVA_VAN.5",
+   "scheme": "NL",
+   "protection_profiles": "ANSSI-CC-PP-2016/05",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2300142-02-CR.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2300142-02-ST_lite.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cc-nscib-cc-2400107-01",
+   "program": "cc",
+   "certificate": "NSCIB-CC-2400107-01",
+   "portal_id": "2025.1180",
+   "family": "utimaco-utrust-anchor",
+   "standard": "Common Criteria",
+   "status": "active",
+   "sunset_date": "2030-04-21",
+   "validation_date": "2025-04-21",
+   "vendor": "Utimaco IS GmbH",
+   "module_name": "Utimaco u.trust Anchor 4.49.1",
+   "versions": [
+    "4.49.1"
+   ],
+   "versions_source": "product_name",
+   "level": "EAL4+,ALC_FLR.3,AVA_VAN.5",
+   "scheme": "NL",
+   "module_type": "Products for Digital Signatures",
+   "certification_report_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400107-01-CR.pdf",
+   "security_target_url": "http://www.commoncriteriaportal.org:443/files/epfiles/NSCIB-CC-2400107-01-ST-Lite_v1-0-4.pdf",
+   "source_url": "https://www.commoncriteriaportal.org/products/certified_products.csv",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "eucc-eucc-3095-2025-07-01",
+   "program": "eucc",
+   "certificate": "EUCC-3095-2025-07-01",
+   "family": "gmv-gnss-crypto",
+   "standard": "EUCC (Regulation (EU) 2024/482); CC 3.1 Revision 5",
+   "status": "active",
+   "sunset_date": "2030-07-22",
+   "validation_date": "2025-07-23",
+   "vendor": "GMV Aerospace and Defense S.A.",
+   "module_name": "GMV GNSS Cryptographic Module",
+   "versions_stated": "v2.1.7",
+   "versions_source": "register_page",
+   "versions": [
+    "2.1.7"
+   ],
+   "level": "Substantial; AVA_VAN.2; Specific assurance package EAL2",
+   "module_type": "Cryptographic Module",
+   "source_url": "https://certification.enisa.europa.eu/certificates/eucc-3095-2025-07-01_en",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "eucc-eucc-3090-2026-000067-i-00",
+   "program": "eucc",
+   "certificate": "EUCC-3090-2026-000067-I-00",
+   "family": "st-neslib-pqml",
+   "standard": "EUCC (Regulation (EU) 2024/482); CC:2022 Revision 1",
+   "status": "active",
+   "sunset_date": "2031-07-16",
+   "validation_date": "2026-07-17",
+   "vendor": "STMICROELECTRONICS",
+   "module_name": "Cryptographic Library NesLib-PQML 2.1 on ST33K1M5A and ST33K1M5M B04",
+   "versions_stated": "B01",
+   "versions_source": "register_page",
+   "versions": [
+    "2.1"
+   ],
+   "level": "High; AVA_VAN.5; EAL5 augmented by ALC_DVS.2, ALC_FLR.2, AVA_VAN.5, Composite product package (COMP)",
+   "module_type": "Smartcards and similar devices",
+   "source_url": "https://certification.enisa.europa.eu/certificates/eucc-3090-2026-000067-i-00_en",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "eucc-eucc-3206-2026-000001-i-00",
+   "program": "eucc",
+   "certificate": "EUCC-3206-2026-000001-I-00",
+   "family": "swissbit-cloud-csp-l",
+   "standard": "EUCC (Regulation (EU) 2024/482); CC:2022 Revision 1",
+   "status": "active",
+   "sunset_date": "2031-09-24",
+   "validation_date": "2026-09-25",
+   "vendor": "Swissbit",
+   "module_name": "Swissbit Cloud CSP-L 1.1.0",
+   "versions_stated": "1.1.0",
+   "versions_source": "register_page",
+   "versions": [
+    "1.1.0"
+   ],
+   "level": "Substantial; AVA_VAN.2; EAL2, augmented by ALC_CMS.3 and ALC_LCD.1",
+   "module_type": "Other devices and systems",
+   "source_url": "https://certification.enisa.europa.eu/certificates/eucc-3206-2026-000001-i-00_en",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5184",
+   "program": "fips140",
+   "certificate": "5184",
+   "family": "apple-corecrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-03-10",
+   "validation_date": "2026-03-11",
+   "last_update_date": "2026-03-11",
+   "vendor": "Apple Inc.",
+   "module_name": "Apple corecrypto Module 18.3 [Apple silicon, User, Software, SL1]",
+   "versions_stated": "18.3 (corecrypto-1736.80.2)",
+   "versions_source": "security_policy",
+   "versions": [
+    "18.3"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A6507",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6507"
+    },
+    {
+     "id": "A6508",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6508"
+    },
+    {
+     "id": "A6509",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6509"
+    },
+    {
+     "id": "A6510",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6510"
+    },
+    {
+     "id": "A6511",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6511"
+    },
+    {
+     "id": "A6512",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6512"
+    },
+    {
+     "id": "A6513",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6513"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5184",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5184.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5216",
+   "program": "fips140",
+   "certificate": "5216",
+   "family": "apple-corecrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-03-29",
+   "validation_date": "2026-03-30",
+   "last_update_date": "2026-03-30",
+   "vendor": "Apple Inc.",
+   "module_name": "Apple corecrypto Module v14.0 [Apple silicon, User, Software, SL1]",
+   "versions_stated": "14.0 (corecrypto-1608.60.11)",
+   "versions_source": "security_policy",
+   "versions": [
+    "14.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A5983",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5983"
+    },
+    {
+     "id": "A5984",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5984"
+    },
+    {
+     "id": "A5985",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5985"
+    },
+    {
+     "id": "A5986",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5986"
+    },
+    {
+     "id": "A5987",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5987"
+    },
+    {
+     "id": "A5988",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5988"
+    },
+    {
+     "id": "A5989",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5989"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5216",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5216.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5387",
+   "program": "fips140",
+   "certificate": "5387",
+   "family": "apple-corecrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-07-08",
+   "validation_date": "2026-07-09",
+   "last_update_date": "2026-07-09",
+   "vendor": "Apple Inc.",
+   "module_name": "Apple corecrypto Module 18.3 [Apple silicon, Kernel, Software, SL1]",
+   "versions_stated": "18.3 (xnu-11215.82.4)",
+   "versions_source": "security_policy",
+   "versions": [
+    "18.3"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A6403",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6403"
+    },
+    {
+     "id": "A6404",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6404"
+    },
+    {
+     "id": "A6405",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6405"
+    },
+    {
+     "id": "A6406",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6406"
+    },
+    {
+     "id": "A6407",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6407"
+    },
+    {
+     "id": "A6408",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6408"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5387",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5387.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4884",
+   "program": "fips140",
+   "certificate": "4884",
+   "family": "aws-kms-hsm",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-11-17",
+   "validation_date": "2024-11-18",
+   "last_update_date": "2024-11-18",
+   "vendor": "Amazon Web Services, Inc.",
+   "module_name": "AWS Key Management Service HSM",
+   "versions_stated": "HW 3.0; FW 1.8.104",
+   "versions_source": "certificate_page",
+   "versions": [
+    "1.8.104"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "Interim validation. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A1791",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1791"
+    },
+    {
+     "id": "A1908",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1908"
+    },
+    {
+     "id": "A1910",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1910"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4884",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4884.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4631",
+   "program": "fips140",
+   "certificate": "4631",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2028-10-05",
+   "validation_date": "2023-10-06",
+   "last_update_date": "2025-06-27",
+   "vendor": "Amazon Web Services Inc.",
+   "module_name": "AWS-LC Cryptographic Module",
+   "versions_stated": "AWS-LC FIPS 1.0.2 [1] and AWS-LC FIPS 1.1.0 [2]",
+   "versions_source": "certificate_page",
+   "versions": [
+    "1.0.2",
+    "1.1.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A2177",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2177"
+    },
+    {
+     "id": "A2178",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2178"
+    },
+    {
+     "id": "A2179",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2179"
+    },
+    {
+     "id": "A2180",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2180"
+    },
+    {
+     "id": "A2181",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2181"
+    },
+    {
+     "id": "A2182",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2182"
+    },
+    {
+     "id": "A2183",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2183"
+    },
+    {
+     "id": "A2184",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2184"
+    },
+    {
+     "id": "A2185",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2185"
+    },
+    {
+     "id": "A2186",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2186"
+    },
+    {
+     "id": "A2187",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2187"
+    },
+    {
+     "id": "A2188",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2188"
+    },
+    {
+     "id": "A2189",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2189"
+    },
+    {
+     "id": "A2190",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2190"
+    },
+    {
+     "id": "A2191",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2191"
+    },
+    {
+     "id": "A2192",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2192"
+    },
+    {
+     "id": "A2193",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2193"
+    },
+    {
+     "id": "A2194",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2194"
+    },
+    {
+     "id": "A2195",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2195"
+    },
+    {
+     "id": "A2196",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2196"
+    },
+    {
+     "id": "A2197",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2197"
+    },
+    {
+     "id": "A2198",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2198"
+    },
+    {
+     "id": "A2199",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2199"
+    },
+    {
+     "id": "A2200",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2200"
+    },
+    {
+     "id": "A4666",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4666"
+    },
+    {
+     "id": "A4667",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4667"
+    },
+    {
+     "id": "A4668",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4668"
+    },
+    {
+     "id": "A4669",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4669"
+    },
+    {
+     "id": "A4670",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4670"
+    },
+    {
+     "id": "A4671",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4671"
+    },
+    {
+     "id": "A4672",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4672"
+    },
+    {
+     "id": "A4673",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4673"
+    },
+    {
+     "id": "A4674",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4674"
+    },
+    {
+     "id": "A4692",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4692"
+    },
+    {
+     "id": "A4693",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4693"
+    },
+    {
+     "id": "A4694",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4694"
+    },
+    {
+     "id": "A4695",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4695"
+    },
+    {
+     "id": "A4696",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4696"
+    },
+    {
+     "id": "A4697",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4697"
+    },
+    {
+     "id": "A4698",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4698"
+    },
+    {
+     "id": "A4699",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4699"
+    },
+    {
+     "id": "A4700",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4700"
+    },
+    {
+     "id": "A4701",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4701"
+    },
+    {
+     "id": "A4702",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4702"
+    },
+    {
+     "id": "A4703",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4703"
+    },
+    {
+     "id": "A4704",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4704"
+    },
+    {
+     "id": "A4705",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4705"
+    },
+    {
+     "id": "A4706",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4706"
+    },
+    {
+     "id": "A4725",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4725"
+    },
+    {
+     "id": "A4726",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4726"
+    },
+    {
+     "id": "A4727",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4727"
+    },
+    {
+     "id": "A4728",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4728"
+    },
+    {
+     "id": "A4729",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4729"
+    },
+    {
+     "id": "A4730",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4730"
+    },
+    {
+     "id": "A4731",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4731"
+    },
+    {
+     "id": "A4732",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4732"
+    },
+    {
+     "id": "A4733",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4733"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4631",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4631.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4816",
+   "program": "fips140",
+   "certificate": "4816",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-09-30",
+   "validation_date": "2024-10-01",
+   "last_update_date": "2024-10-01",
+   "vendor": "Amazon Web Services Inc.",
+   "module_name": "AWS-LC Cryptographic Module (static)",
+   "versions_stated": "AWS-LC FIPS 2.0.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "2.0.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys)",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A4509",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4509"
+    },
+    {
+     "id": "A4510",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4510"
+    },
+    {
+     "id": "A4511",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4511"
+    },
+    {
+     "id": "A4512",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4512"
+    },
+    {
+     "id": "A4513",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4513"
+    },
+    {
+     "id": "A4514",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4514"
+    },
+    {
+     "id": "A4515",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4515"
+    },
+    {
+     "id": "A4516",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4516"
+    },
+    {
+     "id": "A4517",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4517"
+    },
+    {
+     "id": "A4518",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4518"
+    },
+    {
+     "id": "A4519",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4519"
+    },
+    {
+     "id": "A4520",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4520"
+    },
+    {
+     "id": "A4521",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4521"
+    },
+    {
+     "id": "A4522",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4522"
+    },
+    {
+     "id": "A4523",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4523"
+    },
+    {
+     "id": "A4524",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4524"
+    },
+    {
+     "id": "A4525",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4525"
+    },
+    {
+     "id": "A4526",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4526"
+    },
+    {
+     "id": "A4527",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4527"
+    },
+    {
+     "id": "A4528",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4528"
+    },
+    {
+     "id": "A4529",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4529"
+    },
+    {
+     "id": "A4530",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4530"
+    },
+    {
+     "id": "A4531",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4531"
+    },
+    {
+     "id": "A4532",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4532"
+    },
+    {
+     "id": "A4533",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4533"
+    },
+    {
+     "id": "A4534",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4534"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4816",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4816.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5146",
+   "program": "fips140",
+   "certificate": "5146",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-01-25",
+   "validation_date": "2026-01-26",
+   "last_update_date": "2026-01-26",
+   "vendor": "Amazon Web Services, Inc",
+   "module_name": "AWS-LC Cryptographic Module (dynamic)",
+   "versions_stated": "AWS-LC FIPS 1.29.1 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "1.29.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys)",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A5422",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5422"
+    },
+    {
+     "id": "A5423",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5423"
+    },
+    {
+     "id": "A5424",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5424"
+    },
+    {
+     "id": "A5425",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5425"
+    },
+    {
+     "id": "A5426",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5426"
+    },
+    {
+     "id": "A5427",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5427"
+    },
+    {
+     "id": "A5428",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5428"
+    },
+    {
+     "id": "A5429",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5429"
+    },
+    {
+     "id": "A5430",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5430"
+    },
+    {
+     "id": "A5431",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5431"
+    },
+    {
+     "id": "A5432",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5432"
+    },
+    {
+     "id": "A5433",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5433"
+    },
+    {
+     "id": "A5434",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5434"
+    },
+    {
+     "id": "A5435",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5435"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5146",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5146.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5298",
+   "program": "fips140",
+   "certificate": "5298",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-06-02",
+   "validation_date": "2026-06-03",
+   "last_update_date": "2026-06-03",
+   "vendor": "Amazon Web Services, Inc",
+   "module_name": "AWS-LC 3 Cryptographic Module (dynamic)",
+   "versions_stated": "AWS-LC FIPS 3.1.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.1.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A6160",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6160"
+    },
+    {
+     "id": "A6161",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6161"
+    },
+    {
+     "id": "A6162",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6162"
+    },
+    {
+     "id": "A6163",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6163"
+    },
+    {
+     "id": "A6164",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6164"
+    },
+    {
+     "id": "A6165",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6165"
+    },
+    {
+     "id": "A6166",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6166"
+    },
+    {
+     "id": "A6167",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6167"
+    },
+    {
+     "id": "A6168",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6168"
+    },
+    {
+     "id": "A6169",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6169"
+    },
+    {
+     "id": "A6170",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6170"
+    },
+    {
+     "id": "A6171",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6171"
+    },
+    {
+     "id": "A6172",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6172"
+    },
+    {
+     "id": "A6173",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6173"
+    },
+    {
+     "id": "A6174",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6174"
+    },
+    {
+     "id": "A6175",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6175"
+    },
+    {
+     "id": "A6176",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6176"
+    },
+    {
+     "id": "A6177",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6177"
+    },
+    {
+     "id": "A6178",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6178"
+    },
+    {
+     "id": "A6179",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6179"
+    },
+    {
+     "id": "A6180",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6180"
+    },
+    {
+     "id": "A6181",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6181"
+    },
+    {
+     "id": "A6182",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6182"
+    },
+    {
+     "id": "A6183",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6183"
+    },
+    {
+     "id": "A6184",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6184"
+    },
+    {
+     "id": "A6273",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6273"
+    },
+    {
+     "id": "A6274",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6274"
+    },
+    {
+     "id": "A6275",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6275"
+    },
+    {
+     "id": "A6276",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6276"
+    },
+    {
+     "id": "A6277",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6277"
+    },
+    {
+     "id": "A6278",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6278"
+    },
+    {
+     "id": "A6279",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6279"
+    },
+    {
+     "id": "A6280",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6280"
+    },
+    {
+     "id": "A8121",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8121"
+    },
+    {
+     "id": "A8122",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8122"
+    },
+    {
+     "id": "A8123",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8123"
+    },
+    {
+     "id": "A8124",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8124"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5298",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5298.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5314",
+   "program": "fips140",
+   "certificate": "5314",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-06-04",
+   "validation_date": "2026-06-05",
+   "last_update_date": "2026-06-05",
+   "vendor": "Amazon Web Services, Inc",
+   "module_name": "AWS-LC 3 Cryptographic Module (static)",
+   "versions_stated": "AWS-LC FIPS 3.1.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.1.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A6283",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6283"
+    },
+    {
+     "id": "A6284",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6284"
+    },
+    {
+     "id": "A6285",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6285"
+    },
+    {
+     "id": "A6286",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6286"
+    },
+    {
+     "id": "A6287",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6287"
+    },
+    {
+     "id": "A6288",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6288"
+    },
+    {
+     "id": "A6289",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6289"
+    },
+    {
+     "id": "A6290",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6290"
+    },
+    {
+     "id": "A6291",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6291"
+    },
+    {
+     "id": "A6292",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6292"
+    },
+    {
+     "id": "A6293",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6293"
+    },
+    {
+     "id": "A6294",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6294"
+    },
+    {
+     "id": "A6295",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6295"
+    },
+    {
+     "id": "A6296",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6296"
+    },
+    {
+     "id": "A6297",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6297"
+    },
+    {
+     "id": "A6298",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6298"
+    },
+    {
+     "id": "A6299",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6299"
+    },
+    {
+     "id": "A6300",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6300"
+    },
+    {
+     "id": "A6301",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6301"
+    },
+    {
+     "id": "A6302",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6302"
+    },
+    {
+     "id": "A6303",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6303"
+    },
+    {
+     "id": "A6304",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6304"
+    },
+    {
+     "id": "A6305",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6305"
+    },
+    {
+     "id": "A6306",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6306"
+    },
+    {
+     "id": "A6307",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6307"
+    },
+    {
+     "id": "A6308",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6308"
+    },
+    {
+     "id": "A6309",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6309"
+    },
+    {
+     "id": "A6310",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6310"
+    },
+    {
+     "id": "A6312",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6312"
+    },
+    {
+     "id": "A6313",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6313"
+    },
+    {
+     "id": "A6314",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6314"
+    },
+    {
+     "id": "A6315",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6315"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5314",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5314.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5429",
+   "program": "fips140",
+   "certificate": "5429",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-08-13",
+   "validation_date": "2026-07-20",
+   "last_update_date": "2026-07-20",
+   "vendor": "Amazon Web Services Inc.",
+   "module_name": "AWS-LC Cryptographic Module (dynamic)",
+   "versions_stated": "AWS-LC FIPS 2.0.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "2.0.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A4483",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4483"
+    },
+    {
+     "id": "A4484",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4484"
+    },
+    {
+     "id": "A4485",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4485"
+    },
+    {
+     "id": "A4486",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4486"
+    },
+    {
+     "id": "A4487",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4487"
+    },
+    {
+     "id": "A4488",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4488"
+    },
+    {
+     "id": "A4489",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4489"
+    },
+    {
+     "id": "A4490",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4490"
+    },
+    {
+     "id": "A4491",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4491"
+    },
+    {
+     "id": "A4492",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4492"
+    },
+    {
+     "id": "A4493",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4493"
+    },
+    {
+     "id": "A4494",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4494"
+    },
+    {
+     "id": "A4495",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4495"
+    },
+    {
+     "id": "A4496",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4496"
+    },
+    {
+     "id": "A4497",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4497"
+    },
+    {
+     "id": "A4498",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4498"
+    },
+    {
+     "id": "A4499",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4499"
+    },
+    {
+     "id": "A4500",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4500"
+    },
+    {
+     "id": "A4501",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4501"
+    },
+    {
+     "id": "A4502",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4502"
+    },
+    {
+     "id": "A4503",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4503"
+    },
+    {
+     "id": "A4504",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4504"
+    },
+    {
+     "id": "A4505",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4505"
+    },
+    {
+     "id": "A4506",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4506"
+    },
+    {
+     "id": "A4507",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4507"
+    },
+    {
+     "id": "A4508",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4508"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5429",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5429.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5595",
+   "program": "fips140",
+   "certificate": "5595",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-11-18",
+   "validation_date": "2026-11-19",
+   "last_update_date": "2026-11-19",
+   "vendor": "Amazon Web Services, Inc.",
+   "module_name": "AWS-LC 4 Cryptographic Module (dynamic)",
+   "versions_stated": "AWS-LC FIPS 4.0.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "4.0.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A7839",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7839"
+    },
+    {
+     "id": "A7840",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7840"
+    },
+    {
+     "id": "A7841",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7841"
+    },
+    {
+     "id": "A7842",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7842"
+    },
+    {
+     "id": "A7843",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7843"
+    },
+    {
+     "id": "A7844",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7844"
+    },
+    {
+     "id": "A7845",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7845"
+    },
+    {
+     "id": "A7846",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7846"
+    },
+    {
+     "id": "A7847",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7847"
+    },
+    {
+     "id": "A7848",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7848"
+    },
+    {
+     "id": "A7849",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7849"
+    },
+    {
+     "id": "A7850",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7850"
+    },
+    {
+     "id": "A7851",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7851"
+    },
+    {
+     "id": "A7852",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7852"
+    },
+    {
+     "id": "A7853",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7853"
+    },
+    {
+     "id": "A7854",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7854"
+    },
+    {
+     "id": "A7855",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7855"
+    },
+    {
+     "id": "A7856",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7856"
+    },
+    {
+     "id": "A7857",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7857"
+    },
+    {
+     "id": "A7858",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7858"
+    },
+    {
+     "id": "A7859",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7859"
+    },
+    {
+     "id": "A7860",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7860"
+    },
+    {
+     "id": "A7861",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7861"
+    },
+    {
+     "id": "A7862",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7862"
+    },
+    {
+     "id": "A7863",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7863"
+    },
+    {
+     "id": "A7864",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7864"
+    },
+    {
+     "id": "A7865",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7865"
+    },
+    {
+     "id": "A7866",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7866"
+    },
+    {
+     "id": "A7867",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7867"
+    },
+    {
+     "id": "A7868",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7868"
+    },
+    {
+     "id": "A7869",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7869"
+    },
+    {
+     "id": "A7870",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7870"
+    },
+    {
+     "id": "A7871",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7871"
+    },
+    {
+     "id": "A7872",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7872"
+    },
+    {
+     "id": "A7873",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7873"
+    },
+    {
+     "id": "A7874",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7874"
+    },
+    {
+     "id": "A7875",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7875"
+    },
+    {
+     "id": "A7876",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7876"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5595.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5596",
+   "program": "fips140",
+   "certificate": "5596",
+   "family": "aws-lc",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-11-18",
+   "validation_date": "2026-11-19",
+   "last_update_date": "2026-11-19",
+   "vendor": "Amazon Web Services, Inc.",
+   "module_name": "AWS-LC 4 Cryptographic Module (static)",
+   "versions_stated": "AWS-LC FIPS 4.0.0 (bcm.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "4.0.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A7886",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7886"
+    },
+    {
+     "id": "A7887",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7887"
+    },
+    {
+     "id": "A7888",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7888"
+    },
+    {
+     "id": "A7889",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7889"
+    },
+    {
+     "id": "A7890",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7890"
+    },
+    {
+     "id": "A7891",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7891"
+    },
+    {
+     "id": "A7892",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7892"
+    },
+    {
+     "id": "A7893",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7893"
+    },
+    {
+     "id": "A7894",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7894"
+    },
+    {
+     "id": "A7895",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7895"
+    },
+    {
+     "id": "A7896",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7896"
+    },
+    {
+     "id": "A7897",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7897"
+    },
+    {
+     "id": "A7898",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7898"
+    },
+    {
+     "id": "A7899",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7899"
+    },
+    {
+     "id": "A7900",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7900"
+    },
+    {
+     "id": "A7901",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7901"
+    },
+    {
+     "id": "A7902",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7902"
+    },
+    {
+     "id": "A7903",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7903"
+    },
+    {
+     "id": "A7904",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7904"
+    },
+    {
+     "id": "A7905",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7905"
+    },
+    {
+     "id": "A7906",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7906"
+    },
+    {
+     "id": "A7907",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7907"
+    },
+    {
+     "id": "A7908",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7908"
+    },
+    {
+     "id": "A7909",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7909"
+    },
+    {
+     "id": "A7910",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7910"
+    },
+    {
+     "id": "A7911",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7911"
+    },
+    {
+     "id": "A7912",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7912"
+    },
+    {
+     "id": "A7913",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7913"
+    },
+    {
+     "id": "A7914",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7914"
+    },
+    {
+     "id": "A7915",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7915"
+    },
+    {
+     "id": "A7916",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7916"
+    },
+    {
+     "id": "A7917",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7917"
+    },
+    {
+     "id": "A7918",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7918"
+    },
+    {
+     "id": "A7919",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7919"
+    },
+    {
+     "id": "A7920",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7920"
+    },
+    {
+     "id": "A7921",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7921"
+    },
+    {
+     "id": "A7922",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7922"
+    },
+    {
+     "id": "A7923",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7923"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4616",
+   "program": "fips140",
+   "certificate": "4616",
+   "family": "bc-fja",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-09-27",
+   "last_update_date": "2023-10-10",
+   "vendor": "Legion of the Bouncy Castle Inc.",
+   "module_name": "BC-FJA (Bouncy Castle FIPS Java API)",
+   "versions_stated": "1.0.2.1 [1], 1.0.2.2 [2], 1.0.2.3 [3] and 1.0.2.4 [4]",
+   "versions_source": "certificate_page",
+   "versions": [
+    "1.0.2.1",
+    "1.0.2.2",
+    "1.0.2.3",
+    "1.0.2.4"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When installed, initialized and configured as specified in the Security Policy Section 8 and operated in FIPS mode. The module generates cryptographic keys whose strengths are modified by available entropy",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A1641",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1641"
+    },
+    {
+     "id": "A2113",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2113"
+    },
+    {
+     "id": "A3594",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3594"
+    },
+    {
+     "id": "C2204",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2204"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4616",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4616.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4743",
+   "program": "fips140",
+   "certificate": "4743",
+   "family": "bc-fja",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-07-28",
+   "validation_date": "2024-07-29",
+   "last_update_date": "2024-07-29",
+   "vendor": "Legion of the Bouncy Castle Inc.",
+   "module_name": "BC-FJA (Bouncy Castle FIPS Java API)",
+   "versions_stated": "2.0.0",
+   "versions_source": "certificate_page",
+   "versions": [
+    "2.0.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys).",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A4399",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4399"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4743",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4743.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4943",
+   "program": "fips140",
+   "certificate": "4943",
+   "family": "bc-fja",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-01-16",
+   "validation_date": "2025-01-17",
+   "last_update_date": "2026-11-10",
+   "vendor": "Legion of the Bouncy Castle Inc.",
+   "module_name": "BC-FJA (Bouncy Castle FIPS Java API)",
+   "versions_stated": "2.1.1",
+   "versions_source": "certificate_page",
+   "versions": [
+    "2.1.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "Interim Validation. When operated in approved mode. The module generates SSPs (e.g., keys) whose strengths are modified by available entropy",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A4270",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4270"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4943",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4943.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-2792",
+   "program": "fips140",
+   "certificate": "2792",
+   "family": "bc-fna",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2016-11-14",
+   "last_update_date": "2021-04-19",
+   "vendor": "Legion of the Bouncy Castle Inc.",
+   "module_name": "BC-FNA (Bouncy Castle FIPS .NET API)",
+   "versions_stated": "1.0.1.1",
+   "versions_source": "certificate_page",
+   "versions": [
+    "1.0.1.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When installed, initialized and configured as specified in the Security Policy Section 8 and operated in FIPS mode. The module generates cryptographic keys whose strengths are modified by available entropy. No assurance of the minimum strength of generated keys.",
+   "lab": "CGI Information Systems & Management Consultants Inc",
+   "cavp": [
+    {
+     "id": "C2202",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2202"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/2792",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp2792.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4416",
+   "program": "fips140",
+   "certificate": "4416",
+   "family": "bc-fna",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-01-18",
+   "last_update_date": "2023-01-18",
+   "vendor": "Legion of the Bouncy Castle Inc.",
+   "module_name": "BC-FNA (Bouncy Castle FIPS .NET API)",
+   "versions_stated": "1.0.2",
+   "versions_source": "certificate_page",
+   "versions": [
+    "1.0.2"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode. No assurance of the minimum strength of generated keys.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A1905",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1905"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4416",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4416.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-3678",
+   "program": "fips140",
+   "certificate": "3678",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2020-07-13",
+   "last_update_date": "2022-07-05",
+   "vendor": "Google, LLC",
+   "module_name": "BoringCrypto",
+   "versions_stated": "ae223d6138807a13006342edfeef32e813246b39",
+   "versions_source": "certificate_page",
+   "versions": [
+    "ae223d6138807a13006342edfeef32e813246b39"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When installed, initialized and configured as specified in Section 12.1 of the Security Policy and operated in FIPS mode. The module generates cryptographic keys whose strengths are modified by available entropy",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "C1063",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1063"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/3678",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp3678.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4407",
+   "program": "fips140",
+   "certificate": "4407",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-01-04",
+   "last_update_date": "2023-01-04",
+   "vendor": "Google, LLC.",
+   "module_name": "BoringCrypto",
+   "versions_stated": "853ca1ea1168dff08011e5d42d94609cc0ca2e27",
+   "versions_source": "certificate_page",
+   "versions": [
+    "853ca1ea1168dff08011e5d42d94609cc0ca2e27"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode. No assurance of the minimum strength of generated keys.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A1657",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1657"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4407",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4407.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4735",
+   "program": "fips140",
+   "certificate": "4735",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-07-22",
+   "validation_date": "2024-07-23",
+   "last_update_date": "2024-07-23",
+   "vendor": "Google, LLC.",
+   "module_name": "BoringCrypto",
+   "versions_stated": "2022061300",
+   "versions_source": "certificate_page",
+   "versions": [
+    "2022061300"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "No assurance of the minimum strength of generated SSPs (e.g., keys). When operated in approved mode.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A2811",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2811"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4735",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4735.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5104",
+   "program": "fips140",
+   "certificate": "5104",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-12-08",
+   "validation_date": "2025-12-09",
+   "last_update_date": "2025-12-09",
+   "vendor": "Google, LLC",
+   "module_name": "BoringCrypto",
+   "versions_stated": "20240407",
+   "versions_source": "security_policy",
+   "versions": [
+    "20240407"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys)",
+   "lab": "DEKRA Cybersecurity Certification Laboratory",
+   "cavp": [
+    {
+     "id": "A5370",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5370"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5104",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5104.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5244",
+   "program": "fips140",
+   "certificate": "5244",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-04-17",
+   "validation_date": "2026-04-18",
+   "last_update_date": "2026-04-18",
+   "vendor": "Google, LLC",
+   "module_name": "BoringCrypto",
+   "versions_stated": "20240805",
+   "versions_source": "security_policy",
+   "versions": [
+    "20240805"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys).  No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "DEKRA Cybersecurity Certification Laboratory",
+   "cavp": [
+    {
+     "id": "A6134",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6134"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5244",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5244.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5296",
+   "program": "fips140",
+   "certificate": "5296",
+   "family": "boringcrypto",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-01-26",
+   "validation_date": "2026-06-02",
+   "last_update_date": "2026-06-02",
+   "vendor": "Google, LLC",
+   "module_name": "BoringCrypto",
+   "versions_stated": "2023042800",
+   "versions_source": "security_policy",
+   "versions": [
+    "2023042800"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "DEKRA Cybersecurity Certification Laboratory",
+   "cavp": [
+    {
+     "id": "A4687",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4687"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5296",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5296.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4745",
+   "program": "fips140",
+   "certificate": "4745",
+   "family": "entrust-nshield-5s",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-07-30",
+   "validation_date": "2024-07-31",
+   "last_update_date": "2026-09-23",
+   "vendor": "Entrust Corporation",
+   "module_name": "nShield 5s Hardware Security Module",
+   "versions_stated": "HW PCA10005-01 revision 03 and 04; PCA10051-01 revision 01; FW primary-version 13.2.4; recovery-version 13.2.4;  uboot-version 1.1.0, uboot-version 1.4.1 and uboot-version 14.2.2",
+   "versions_source": "certificate_page",
+   "versions": [
+    "13.2.4"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When installed, initialized and configured as specified in Section 11.3 of the Security Policy",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A2404",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2404"
+    },
+    {
+     "id": "A2512",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2512"
+    },
+    {
+     "id": "A2513",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2513"
+    },
+    {
+     "id": "A6385",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6385"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4745",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4745.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5329",
+   "program": "fips140",
+   "certificate": "5329",
+   "family": "entrust-nshield-5s",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-08-18",
+   "validation_date": "2026-06-15",
+   "last_update_date": "2026-11-10",
+   "vendor": "Entrust Corporation",
+   "module_name": "nShield 5s Hardware Security Module",
+   "versions_stated": "nShield 5s F3 (nC5536E) PCA10005-01 / PCA10051-01; FW primary 13.4.5, recovery 13.2.4, uboot 1.1.0/1.4.1/14.2.2",
+   "versions_source": "security_policy",
+   "versions": [
+    "13.4.5"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When installed, initialized and configured as specified in Section 11.3 of the Security Policy",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A2404",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2404"
+    },
+    {
+     "id": "A3706",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3706"
+    },
+    {
+     "id": "A3707",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3707"
+    },
+    {
+     "id": "A6385",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6385"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5329",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5329.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5555",
+   "program": "fips140",
+   "certificate": "5555",
+   "family": "fortanix-dsm",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-10-18",
+   "validation_date": "2026-10-19",
+   "last_update_date": "2026-10-19",
+   "vendor": "Fortanix, Inc.",
+   "module_name": "Fortanix DSM Appliance",
+   "versions_stated": "FX2200 FW 4.28.2471",
+   "versions_source": "security_policy",
+   "versions": [
+    "4.28.2471"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When utilizing a Trusted Channel as specified in the Security Policy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A5244",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5244"
+    },
+    {
+     "id": "A5245",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5245"
+    },
+    {
+     "id": "A5344",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5344"
+    },
+    {
+     "id": "A5345",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5345"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5555",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5555.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5247",
+   "program": "fips140",
+   "certificate": "5247",
+   "family": "go-crypto-module",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-04-26",
+   "validation_date": "2026-04-27",
+   "last_update_date": "2026-07-07",
+   "vendor": "Geomys LLC",
+   "module_name": "Go Cryptographic Module",
+   "versions_stated": "v1.0.0 and v1.0.1 (fips.o)",
+   "versions_source": "security_policy",
+   "versions": [
+    "1.0.0",
+    "1.0.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A6650",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6650"
+    },
+    {
+     "id": "A8668",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8668"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5247",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5247.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5581",
+   "program": "fips140",
+   "certificate": "5581",
+   "family": "go-crypto-module",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-11-12",
+   "validation_date": "2026-11-13",
+   "last_update_date": "2026-11-20",
+   "vendor": "Geomys LLC",
+   "module_name": "Go Cryptographic Module",
+   "versions_stated": "v1.26.0 (fips.o, source v1.26.0-cd900eea.zip)",
+   "versions_source": "security_policy",
+   "versions": [
+    "1.26.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A8028",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=8028"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5272",
+   "program": "fips140",
+   "certificate": "5272",
+   "family": "google-hsm",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-05-18",
+   "validation_date": "2026-05-19",
+   "last_update_date": "2026-05-19",
+   "vendor": "Google, LLC",
+   "module_name": "Google HSM",
+   "versions_stated": "FW 0.1.0, HW H1D3P",
+   "versions_source": "security_policy",
+   "versions": [
+    "0.1.0"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Single-Chip",
+   "caveat": "None",
+   "lab": "Gossamer Security Solutions",
+   "cavp": [
+    {
+     "id": "A6546",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6546"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5272",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5272.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4703",
+   "program": "fips140",
+   "certificate": "4703",
+   "family": "marvell-ls2",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-06-05",
+   "validation_date": "2024-06-06",
+   "last_update_date": "2026-11-12",
+   "vendor": "Marvell Semiconductor, Inc.",
+   "module_name": "Marvell LS2 HSM Family",
+   "versions_stated": "HW LS2-G-A050-B0; LS2-G-A100-B0; LS2-G-A200-B0; LS2-G-A300-B0; LS2-G-A400-B0; FW MARVELL-LS2-FW-10.02-1102, MARVELL-LS2-UBOOT-10.01-10; MARVELL-LS2-FW-10.02-1102, MARVELL-LS2-UBOOT-10.02-1200; MARVELL-LS2-FW-10.02-1102, MARVELL-LS2-UBOOT-10.23-1107-R01-SB; MARVELL-LS2-FW-10.02-1102, MARVELL-LS2-UBOOT-10.23-1107-R02-SB; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.01-10; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.02-1200; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.23-1107-R01-SB; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.23-1107-R02-SB; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.01-10, PIN-App:10.23-1107; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.02-1200, PIN-App:10.23-1107; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.23-1107-R01-SB, PIN-App:10.23-1107; MARVELL-LS2-FW-10.23-1107, MARVELL-LS2-UBOOT-10.23-1107-R02-SB, PIN-App:10.23-1107 MARVELL-LS2-FW-10.23-1202, MARVELL-LS2-UBOOT-10.23-1107-R01-SB;  MARVELL-LS2-FW-10.23-1202, MARVELL-LS2-UBOOT-10.23-1107-R02-SB, PIN-App:10.23-1107; MARVELL-LS2-FW-10.23-1204, MARVELL-LS2-UBOOT-10.23-1107-R01-SB;  MARVELL-LS2-FW-10.23-1204, MARVELL-LS2-UBOOT-10.23-1107-R02-SB, PIN-App:10.23-1107",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.02-1102",
+    "10.23-1107",
+    "10.23-1202",
+    "10.23-1204"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11 of the Security Policy",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A1946",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1946"
+    },
+    {
+     "id": "A1947",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1947"
+    },
+    {
+     "id": "A1948",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1948"
+    },
+    {
+     "id": "A2393",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2393"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4703",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4703.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5502",
+   "program": "fips140",
+   "certificate": "5502",
+   "family": "marvell-ls2",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-08-24",
+   "validation_date": "2026-08-25",
+   "last_update_date": "2026-08-25",
+   "vendor": "Marvell Semiconductor, Inc.",
+   "module_name": "Marvell LS2 HSM Family",
+   "versions_stated": "HW CN9310410-03 C; FW MARVELL-LS2-FW-10.23-0602, MARVELL-LS2-UBOOT-10.02-1200-SB",
+   "versions_source": "security_policy",
+   "versions": [
+    "10.23-0602"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When installed, initialized and configured as specified in Section 11.1 of the Security Policy. When operated in approved mode",
+   "lab": "Teron Labs",
+   "cavp": [
+    {
+     "id": "A1946",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1946"
+    },
+    {
+     "id": "A1948",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1948"
+    },
+    {
+     "id": "A7544",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7544"
+    },
+    {
+     "id": "A7545",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7545"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5502",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5502.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5588",
+   "program": "fips140",
+   "certificate": "5588",
+   "family": "marvell-ls2",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-11-15",
+   "validation_date": "2026-11-16",
+   "last_update_date": "2026-11-16",
+   "vendor": "Marvell Semiconductor, Inc.",
+   "module_name": "LS2 HSM Family module",
+   "versions_stated": "HW CN9310410-03 C; FW MARVELL-LS2-FW-10.24-0703, MARVELL-LS2-UBOOT-10.24-0702-R01-SB/R02-SB, HPS-App 10.24-0703",
+   "versions_source": "security_policy",
+   "versions": [
+    "10.24-0703"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A1948",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1948"
+    },
+    {
+     "id": "A6875",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6875"
+    },
+    {
+     "id": "A6876",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6876"
+    },
+    {
+     "id": "A6877",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6877"
+    },
+    {
+     "id": "A6878",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6878"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5588",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5588.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4282",
+   "program": "fips140",
+   "certificate": "4282",
+   "family": "openssl-fips-provider",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2022-08-23",
+   "last_update_date": "2024-07-10",
+   "vendor": "The OpenSSL Project",
+   "module_name": "OpenSSL FIPS Provider",
+   "versions_stated": "3.0.8, 3.0.9",
+   "versions_source": "certificate_page",
+   "versions": [
+    "3.0.8",
+    "3.0.9"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode. No assurance of the minimum strength of generated keys.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A3500",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3500"
+    },
+    {
+     "id": "A4086",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4086"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4282",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4282.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4811",
+   "program": "fips140",
+   "certificate": "4811",
+   "family": "openssl-fips-provider",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2024-09-24",
+   "last_update_date": "2024-09-24",
+   "vendor": "The OpenSSL Project",
+   "module_name": "OpenSSL FIPS Provider",
+   "versions_stated": "3.0.8, 3.0.9",
+   "versions_source": "certificate_page",
+   "versions": [
+    "3.0.8",
+    "3.0.9"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode. No assurance of the minimum strength of generated keys.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A3500",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3500"
+    },
+    {
+     "id": "A4086",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4086"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4811",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4811.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4985",
+   "program": "fips140",
+   "certificate": "4985",
+   "family": "openssl-fips-provider",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-03-10",
+   "validation_date": "2025-03-11",
+   "last_update_date": "2025-11-21",
+   "vendor": "The OpenSSL Project",
+   "module_name": "OpenSSL FIPS Provider",
+   "versions_stated": "fips.so/fips.dll/fips.dylib 3.1.2",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.1.2"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys).",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A3548",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3548"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4985",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4985.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5586",
+   "program": "fips140",
+   "certificate": "5586",
+   "family": "openssl-fips-provider",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-11-12",
+   "validation_date": "2026-11-13",
+   "last_update_date": "2026-11-25",
+   "vendor": "The OpenSSL Corporation",
+   "module_name": "OpenSSL FIPS Provider",
+   "versions_stated": "fips.so/fips.dll/fips.dylib 3.5.9",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.5.9"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A9077",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=9077"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5586",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5586.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5022",
+   "program": "fips140",
+   "certificate": "5022",
+   "family": "rhel9-nss",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-05-29",
+   "validation_date": "2025-05-30",
+   "last_update_date": "2025-05-30",
+   "vendor": "Red Hat, Inc",
+   "module_name": "Red Hat Enterprise Linux 9 NSS Cryptographic Module",
+   "versions_stated": "3.90.0-4408e3bb8a34af3a",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.90.0-4408e3bb8a34af3a"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode and installed, initialized and configured as specified in the Security Policy. The module generates cryptographic keys whose strengths are modified by available entropy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A4986",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4986"
+    },
+    {
+     "id": "A4987",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4987"
+    },
+    {
+     "id": "A4988",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4988"
+    },
+    {
+     "id": "A4989",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4989"
+    },
+    {
+     "id": "A4990",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4990"
+    },
+    {
+     "id": "A4991",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4991"
+    },
+    {
+     "id": "A4992",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4992"
+    },
+    {
+     "id": "A4993",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4993"
+    },
+    {
+     "id": "A4994",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4994"
+    },
+    {
+     "id": "A5559",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5559"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5022",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5022.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5573",
+   "program": "fips140",
+   "certificate": "5573",
+   "family": "rhel9-openssl-fips",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-10-28",
+   "validation_date": "2026-11-09",
+   "last_update_date": "2026-11-09",
+   "vendor": "Red Hat(R), Inc.",
+   "module_name": "Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider",
+   "versions_stated": "3.0.7-cda111b5812c30d4",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.0.7-cda111b5812c30d4"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. The module generates SSPs (e.g., keys) whose strengths are modified by available entropy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A4807",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4807"
+    },
+    {
+     "id": "A4808",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4808"
+    },
+    {
+     "id": "A4809",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4809"
+    },
+    {
+     "id": "A4810",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4810"
+    },
+    {
+     "id": "A4811",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4811"
+    },
+    {
+     "id": "A4812",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4812"
+    },
+    {
+     "id": "A4813",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4813"
+    },
+    {
+     "id": "A4814",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4814"
+    },
+    {
+     "id": "A4815",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4815"
+    },
+    {
+     "id": "A4816",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4816"
+    },
+    {
+     "id": "A4817",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4817"
+    },
+    {
+     "id": "A4818",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4818"
+    },
+    {
+     "id": "A4819",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4819"
+    },
+    {
+     "id": "A4820",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4820"
+    },
+    {
+     "id": "A4821",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4821"
+    },
+    {
+     "id": "A4822",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4822"
+    },
+    {
+     "id": "A4823",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4823"
+    },
+    {
+     "id": "A4824",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4824"
+    },
+    {
+     "id": "A4825",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4825"
+    },
+    {
+     "id": "A4826",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4826"
+    },
+    {
+     "id": "A4837",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4837"
+    },
+    {
+     "id": "A4838",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4838"
+    },
+    {
+     "id": "A4839",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4839"
+    },
+    {
+     "id": "A4840",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4840"
+    },
+    {
+     "id": "A4841",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4841"
+    },
+    {
+     "id": "A4843",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4843"
+    },
+    {
+     "id": "A4844",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4844"
+    },
+    {
+     "id": "A4845",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4845"
+    },
+    {
+     "id": "A5560",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5560"
+    },
+    {
+     "id": "A5576",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5576"
+    },
+    {
+     "id": "A5577",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5577"
+    },
+    {
+     "id": "A5578",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5578"
+    },
+    {
+     "id": "A5579",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5579"
+    },
+    {
+     "id": "A5580",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5580"
+    },
+    {
+     "id": "A5581",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5581"
+    },
+    {
+     "id": "A5582",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5582"
+    },
+    {
+     "id": "A5583",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5583"
+    },
+    {
+     "id": "A5584",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5584"
+    },
+    {
+     "id": "A5585",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5585"
+    },
+    {
+     "id": "A5586",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5586"
+    },
+    {
+     "id": "A5587",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5587"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5573",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5573.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4583",
+   "program": "fips140",
+   "certificate": "4583",
+   "family": "securosys-primus",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-09-05",
+   "last_update_date": "2023-09-05",
+   "vendor": "Securosys SA",
+   "module_name": "Primus HSM",
+   "versions_stated": "HW P/Ns E20 / 60-1004 Rev0, E60 / 60-1004 Rev0, E150 / 60-1004 Rev0, EP700 / 60-1008 Rev0, X200 / 60-1002 Rev1, X400 / 60-1002 Rev1, X700 / 60-1002 Rev1 and X1000 / 60-1010 Rev1; FW 2.5.14",
+   "versions_source": "certificate_page",
+   "versions": [
+    "2.5.14"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode as specified in the Security Policy",
+   "lab": "UL Verification Services, Inc.",
+   "cavp": [
+    {
+     "id": "A2382",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2382"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4583",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4583.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5313",
+   "program": "fips140",
+   "certificate": "5313",
+   "family": "symcrypt",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-06-04",
+   "validation_date": "2026-06-05",
+   "last_update_date": "2026-06-05",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Microsoft SymCrypt Cryptographic Library",
+   "versions_stated": "libsymcrypt.so 103.8.0",
+   "versions_source": "security_policy",
+   "versions": [
+    "103.8.0"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. The module generates SSPs (e.g., keys) and random strings whose strengths are modified by available entropy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "DEKRA Cybersecurity Certification Laboratory",
+   "cavp": [
+    {
+     "id": "A6701",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6701"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5313",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5313.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4962",
+   "program": "fips140",
+   "certificate": "4962",
+   "family": "thales-luna-g7",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2027-02-06",
+   "validation_date": "2025-02-07",
+   "last_update_date": "2025-02-07",
+   "vendor": "Thales",
+   "module_name": "Thales Luna G7 Cryptographic Module",
+   "versions_stated": "HW 808-000080-001, 808-000080-002, 808-000064-005, 808-000064-006; FW 7.7.3 with bootloader versions 1.3.0, 1.5.0 and 1.6.0",
+   "versions_source": "certificate_page",
+   "versions": [
+    "7.7.3"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "Interim validation. When operated in approved mode. When installed, initialized and configured as specified in Section 11.2 of the Security Policy",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A674",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=674"
+    },
+    {
+     "id": "A2125",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2125"
+    },
+    {
+     "id": "A6549",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6549"
+    },
+    {
+     "id": "C2020",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2020"
+    },
+    {
+     "id": "C2022",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2022"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4962",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4962.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4684",
+   "program": "fips140",
+   "certificate": "4684",
+   "family": "thales-luna-k7",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-04-01",
+   "validation_date": "2024-04-02",
+   "last_update_date": "2025-07-07",
+   "vendor": "Thales",
+   "module_name": "Thales Luna K7 Cryptographic Module",
+   "versions_stated": "HW 808-000048-002, 808-000048-003, 808-000066-001, 808-000073-001, 808-000073-002; FW 7.8.4 with bootloader version 1.1.1, 1.1.2, 1.1.4 or 1.1.5; 7.8.5 with bootloader version 1.1.1, 1.1.2, 1.1.4 or 1.1.5",
+   "versions_source": "certificate_page",
+   "versions": [
+    "7.8.4",
+    "7.8.5"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When operated in approved mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A478",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=478"
+    },
+    {
+     "id": "A479",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=479"
+    },
+    {
+     "id": "A480",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=480"
+    },
+    {
+     "id": "A481",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=481"
+    },
+    {
+     "id": "A3164",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3164"
+    },
+    {
+     "id": "C1701",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1701"
+    },
+    {
+     "id": "C1707",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1707"
+    },
+    {
+     "id": "C1717",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1717"
+    },
+    {
+     "id": "C1718",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1718"
+    },
+    {
+     "id": "C1719",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1719"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4684",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4684.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5300",
+   "program": "fips140",
+   "certificate": "5300",
+   "family": "thales-luna-m7",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-06-02",
+   "validation_date": "2026-06-03",
+   "last_update_date": "2026-06-03",
+   "vendor": "Thales Trusted Cyber Technologies",
+   "module_name": "Luna M7 Cryptographic Module",
+   "versions_stated": "HW 872-500026-001, FW 7.13.3, Boot Loader 1.6.0",
+   "versions_source": "security_policy",
+   "versions": [
+    "7.13.3"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When operated in approved mode. The module generates SSPs (e.g., keys) whose strengths are modified by available entropy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A5021",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5021"
+    },
+    {
+     "id": "A5022",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5022"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5300",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5300.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5450",
+   "program": "fips140",
+   "certificate": "5450",
+   "family": "thales-luna-t7",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-07-28",
+   "validation_date": "2026-07-29",
+   "last_update_date": "2026-07-29",
+   "vendor": "Thales Trusted Cyber Technologies",
+   "module_name": "Luna T7",
+   "versions_stated": "HW 872-500025-001 (T7) FW 7.15.1 BL 2.0.1; HW 875-500025-002 (T7U) FW 7.15.1 BL 2.0.2",
+   "versions_source": "security_policy",
+   "versions": [
+    "7.15.1"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When installed, initialized and configured as specified in Section 11.1.2 of the Security Policy",
+   "lab": "Lightship Security, Inc.",
+   "cavp": [
+    {
+     "id": "A6645",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6645"
+    },
+    {
+     "id": "A6646",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6646"
+    },
+    {
+     "id": "A7879",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7879"
+    },
+    {
+     "id": "A7880",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7880"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5450",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5450.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4794",
+   "program": "fips140",
+   "certificate": "4794",
+   "family": "ubuntu-openssl-fips",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-09-10",
+   "validation_date": "2024-09-11",
+   "last_update_date": "2024-09-11",
+   "vendor": "Canonical Ltd.",
+   "module_name": "Canonical Ltd. Ubuntu 22.04 OpenSSL Cryptographic Module",
+   "versions_stated": "3.0.5-0ubuntu0.1+Fips2.1",
+   "versions_source": "certificate_page",
+   "versions": [
+    "3.0.5-0ubuntu0.1+fips2.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "Interim validation; When operated in approved mode; When installed, initialized and configured as specified in Section 11 of the Security Policy",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A3958",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3958"
+    },
+    {
+     "id": "A3959",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3959"
+    },
+    {
+     "id": "A3960",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3960"
+    },
+    {
+     "id": "A3961",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3961"
+    },
+    {
+     "id": "A3962",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3962"
+    },
+    {
+     "id": "A3963",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3963"
+    },
+    {
+     "id": "A3964",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3964"
+    },
+    {
+     "id": "A3965",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3965"
+    },
+    {
+     "id": "A3966",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3966"
+    },
+    {
+     "id": "A3967",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3967"
+    },
+    {
+     "id": "A3968",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3968"
+    },
+    {
+     "id": "A3969",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3969"
+    },
+    {
+     "id": "A3970",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3970"
+    },
+    {
+     "id": "A3971",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3971"
+    },
+    {
+     "id": "A3972",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3972"
+    },
+    {
+     "id": "A3973",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3973"
+    },
+    {
+     "id": "A3974",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3974"
+    },
+    {
+     "id": "A3975",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3975"
+    },
+    {
+     "id": "A3976",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3976"
+    },
+    {
+     "id": "A3977",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3977"
+    },
+    {
+     "id": "A3978",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3978"
+    },
+    {
+     "id": "A3979",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3979"
+    },
+    {
+     "id": "A3980",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3980"
+    },
+    {
+     "id": "A3981",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3981"
+    },
+    {
+     "id": "A3982",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3982"
+    },
+    {
+     "id": "A3983",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3983"
+    },
+    {
+     "id": "A3984",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3984"
+    },
+    {
+     "id": "A3985",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3985"
+    },
+    {
+     "id": "A3986",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3986"
+    },
+    {
+     "id": "A3987",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3987"
+    },
+    {
+     "id": "A3988",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3988"
+    },
+    {
+     "id": "A3989",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3989"
+    },
+    {
+     "id": "A3990",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3990"
+    },
+    {
+     "id": "A3991",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3991"
+    },
+    {
+     "id": "A3992",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3992"
+    },
+    {
+     "id": "A3993",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3993"
+    },
+    {
+     "id": "A3994",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3994"
+    },
+    {
+     "id": "A3995",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3995"
+    },
+    {
+     "id": "A3996",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3996"
+    },
+    {
+     "id": "A3997",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3997"
+    },
+    {
+     "id": "A3998",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3998"
+    },
+    {
+     "id": "A3999",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3999"
+    },
+    {
+     "id": "A4000",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4000"
+    },
+    {
+     "id": "A4001",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4001"
+    },
+    {
+     "id": "A4002",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4002"
+    },
+    {
+     "id": "A4003",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4003"
+    },
+    {
+     "id": "A4004",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4004"
+    },
+    {
+     "id": "A4005",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4005"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4794",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4794.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5115",
+   "program": "fips140",
+   "certificate": "5115",
+   "family": "ubuntu-openssl-fips",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-01-05",
+   "validation_date": "2026-01-06",
+   "last_update_date": "2026-01-06",
+   "vendor": "Canonical Ltd.",
+   "module_name": "Canonical Ltd. Ubuntu 24.04 OpenSSL Cryptographic Module",
+   "versions_stated": "3.0.13-0ubuntu3+Fips1",
+   "versions_source": "security_policy",
+   "versions": [
+    "3.0.13-0ubuntu3+fips1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "atsec information security corporation",
+   "cavp": [
+    {
+     "id": "A5744",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5744"
+    },
+    {
+     "id": "A5745",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5745"
+    },
+    {
+     "id": "A5746",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5746"
+    },
+    {
+     "id": "A5747",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5747"
+    },
+    {
+     "id": "A5748",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5748"
+    },
+    {
+     "id": "A5749",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5749"
+    },
+    {
+     "id": "A5750",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5750"
+    },
+    {
+     "id": "A5751",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5751"
+    },
+    {
+     "id": "A5752",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5752"
+    },
+    {
+     "id": "A5753",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5753"
+    },
+    {
+     "id": "A5754",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5754"
+    },
+    {
+     "id": "A5755",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5755"
+    },
+    {
+     "id": "A5756",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5756"
+    },
+    {
+     "id": "A5758",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5758"
+    },
+    {
+     "id": "A5759",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5759"
+    },
+    {
+     "id": "A5760",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5760"
+    },
+    {
+     "id": "A5761",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5761"
+    },
+    {
+     "id": "A5762",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5762"
+    },
+    {
+     "id": "A5763",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5763"
+    },
+    {
+     "id": "A5764",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5764"
+    },
+    {
+     "id": "A5765",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5765"
+    },
+    {
+     "id": "A5766",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5766"
+    },
+    {
+     "id": "A5767",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5767"
+    },
+    {
+     "id": "A5768",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5768"
+    },
+    {
+     "id": "A5769",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5769"
+    },
+    {
+     "id": "A5770",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5770"
+    },
+    {
+     "id": "A5771",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5771"
+    },
+    {
+     "id": "A5772",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5772"
+    },
+    {
+     "id": "A5773",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5773"
+    },
+    {
+     "id": "A5774",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5774"
+    },
+    {
+     "id": "A5775",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5775"
+    },
+    {
+     "id": "A5776",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5776"
+    },
+    {
+     "id": "A5777",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5777"
+    },
+    {
+     "id": "A5778",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5778"
+    },
+    {
+     "id": "A5779",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5779"
+    },
+    {
+     "id": "A5780",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5780"
+    },
+    {
+     "id": "A5781",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5781"
+    },
+    {
+     "id": "A5782",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5782"
+    },
+    {
+     "id": "A5783",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5783"
+    },
+    {
+     "id": "A5927",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5927"
+    },
+    {
+     "id": "A5928",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5928"
+    },
+    {
+     "id": "A5929",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5929"
+    },
+    {
+     "id": "A5930",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5930"
+    },
+    {
+     "id": "A5931",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5931"
+    },
+    {
+     "id": "A5932",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5932"
+    },
+    {
+     "id": "A5933",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5933"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5115",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5115.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5223",
+   "program": "fips140",
+   "certificate": "5223",
+   "family": "utimaco-utrust-anchor",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-03-31",
+   "validation_date": "2026-04-01",
+   "last_update_date": "2026-04-22",
+   "vendor": "Utimaco IS GmbH",
+   "module_name": "u.trust Anchor",
+   "versions_stated": "HW 7.03.00.03 (Se1); FW System v6.0.1.0-c, Sensory Controller v3.02.0.7/v3.02.0.8",
+   "versions_source": "security_policy",
+   "versions": [
+    "6.0.1.0-c"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Multi-Chip Embedded",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Penumbra Security, Inc.",
+   "cavp": [
+    {
+     "id": "A1563",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=1563"
+    },
+    {
+     "id": "A6713",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6713"
+    },
+    {
+     "id": "A6714",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6714"
+    },
+    {
+     "id": "A6715",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6715"
+    },
+    {
+     "id": "A6716",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6716"
+    },
+    {
+     "id": "A6717",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=6717"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5223",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5223.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4536",
+   "program": "fips140",
+   "certificate": "4536",
+   "family": "windows-cng",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-06-15",
+   "last_update_date": "2023-06-15",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Cryptographic Primitives Library",
+   "versions_stated": "10.0.18362[1], 10.0.18363[2] and 10.0.19041[3]",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.18362",
+    "10.0.18363",
+    "10.0.19041"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with modules Kernel Mode Cryptographic Primitives Library validated to FIPS 140-2 under Cert. #4515 operating in FIPS mode and Code Integrity validated to FIPS 140-2 under Cert. #4511 operating in FIPS mode or Secure Kernel Code Integrity validated to FIPS 140-2 under Cert. #4512 operating in FIPS mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "C785",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=785"
+    },
+    {
+     "id": "C800",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=800"
+    },
+    {
+     "id": "C1363",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1363"
+    },
+    {
+     "id": "C1365",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1365"
+    },
+    {
+     "id": "C1897",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1897"
+    },
+    {
+     "id": "C1949",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1949"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4536",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4536.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4687",
+   "program": "fips140",
+   "certificate": "4687",
+   "family": "windows-cng",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2024-04-03",
+   "last_update_date": "2024-04-03",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Cryptographic Primitives Library",
+   "versions_stated": "10.0.17763.10021 and 10.0.17763.10127; HW Intel Xeon Silver 4114, Intel Xeon Gold 6230, Intel Xeon Platinum 8260 and Intel Xeon D-1559",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.17763.10021",
+    "10.0.17763.10127"
+   ],
+   "level": "1",
+   "module_type": "Software-Hybrid",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with modules Kernel Mode Cryptographic Primitives Library validated to FIPS 140-2 under Cert. #4670 operating in FIPS mode and Code Integrity validated to FIPS 140-2 under Cert. #4602 operating in FIPS mode or Secure Kernel Code Integrity validated to FIPS 140-2 under Cert. #4640 operating in FIPS mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "C1577",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1577"
+    },
+    {
+     "id": "C1584",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1584"
+    },
+    {
+     "id": "C2044",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2044"
+    },
+    {
+     "id": "C2050",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2050"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4687",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4687.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4825",
+   "program": "fips140",
+   "certificate": "4825",
+   "family": "windows-cng",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2024-10-07",
+   "last_update_date": "2024-10-07",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Cryptographic Primitives Library",
+   "versions_stated": "10.0.19042, 10.0.19043, 10.0.20348 and 10.0.22000",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.19042",
+    "10.0.19043",
+    "10.0.20348",
+    "10.0.22000"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with modules Kernel Mode Cryptographic Primitives Library validated to FIPS 140-2 under Cert. #4766 operating in FIPS mode and Code Integrity validated to FIPS 140-2 under Cert. #4511 operating in FIPS mode or Secure Kernel Code Integrity validated to FIPS 140-2 under Cert. #4512 operating in FIPS mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A2001",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2001"
+    },
+    {
+     "id": "A2004",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2004"
+    },
+    {
+     "id": "A2019",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2019"
+    },
+    {
+     "id": "A2023",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2023"
+    },
+    {
+     "id": "A2025",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2025"
+    },
+    {
+     "id": "A2031",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2031"
+    },
+    {
+     "id": "A2066",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2066"
+    },
+    {
+     "id": "A2069",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2069"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4825",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4825.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5410",
+   "program": "fips140",
+   "certificate": "5410",
+   "family": "windows-cng",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-08-30",
+   "validation_date": "2026-08-31",
+   "last_update_date": "2026-08-31",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Cryptographic Primitives Library",
+   "versions_stated": "BCRYPTPRIMITIVES.DLL in Windows 11 22H2 build 10.0.22621.30001; Windows Server 2022 build 10.0.20348.30000",
+   "versions_source": "security_policy",
+   "versions": [
+    "10.0.22621.30001",
+    "10.0.20348.30000"
+   ],
+   "level": "1",
+   "module_type": "Software-hybrid",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. When operated in approved mode with module Kernel Mode Cryptographic Primitives Library validated to FIPS 140-3 under Cert. #5408 operating in approved mode and Code Integrity validated to FIPS 140-3 under Cert. #5406 operating in approved mode or Secure Kernel Code Integrity validated to FIPS 140-3 under Cert. #5407 operating in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs. No assurance of FIPS 140-3 requirements met for the components of the RBG construct that are external to the module boundary (e.g., DRBG, ESV) except for SP 800-90C compliance and security strength of the provided random bits",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A3763",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3763"
+    },
+    {
+     "id": "A3764",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3764"
+    },
+    {
+     "id": "A4008",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4008"
+    },
+    {
+     "id": "A4009",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4009"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5410",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5410.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4515",
+   "program": "fips140",
+   "certificate": "4515",
+   "family": "windows-cng-kernel",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-05-08",
+   "last_update_date": "2023-05-08",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Kernel Mode Cryptographic Primitives Library",
+   "versions_stated": "10.0.18362[1], 10.0.18363[2] and 10.0.19041[3]",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.18362",
+    "10.0.18363",
+    "10.0.19041"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with modules Windows OS Loader validated to FIPS 140-2 under Cert. #4339 operating in FIPS mode, Windows Resume validated to FIPS 140-2 under Cert. #4348 operating in FIPS mode, or TCB Launcher validated to FIPS 140-2 under Cert. #4457 operating in FIPS mode.",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "C785",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=785"
+    },
+    {
+     "id": "C795",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=795"
+    },
+    {
+     "id": "C800",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=800"
+    },
+    {
+     "id": "C1363",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1363"
+    },
+    {
+     "id": "C1365",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1365"
+    },
+    {
+     "id": "C1367",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1367"
+    },
+    {
+     "id": "C1897",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1897"
+    },
+    {
+     "id": "C1947",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1947"
+    },
+    {
+     "id": "C1949",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1949"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4515",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4515.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4670",
+   "program": "fips140",
+   "certificate": "4670",
+   "family": "windows-cng-kernel",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2023-12-12",
+   "last_update_date": "2023-12-12",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Kernel Mode Cryptographic Primitives Library",
+   "versions_stated": "10.0.17763.10021 and 10.0.17763.10127; HW Intel Xeon Silver 4114, Intel Xeon Gold 6230, Intel Xeon Platinum 8260 and Intel Xeon D-1559",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.17763.10021",
+    "10.0.17763.10127"
+   ],
+   "level": "1",
+   "module_type": "Software-Hybrid",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with module Windows OS Loader validated to FIPS 140-2 under Cert. #4545 operating in FIPS mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "C1577",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1577"
+    },
+    {
+     "id": "C1584",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1584"
+    },
+    {
+     "id": "C1586",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1586"
+    },
+    {
+     "id": "C2044",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2044"
+    },
+    {
+     "id": "C2050",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2050"
+    },
+    {
+     "id": "C2052",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=2052"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4670",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4670.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4766",
+   "program": "fips140",
+   "certificate": "4766",
+   "family": "windows-cng-kernel",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2024-08-19",
+   "last_update_date": "2024-08-19",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Kernel Mode Cryptographic Primitives Library",
+   "versions_stated": "10.0.19042, 10.0.19043, 10.0.20348 and 10.0.22000",
+   "versions_source": "certificate_page",
+   "versions": [
+    "10.0.19042",
+    "10.0.19043",
+    "10.0.20348",
+    "10.0.22000"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in FIPS mode with modules Windows OS Loader validated to FIPS 140-2 under Cert. #4339 operating in FIPS mode, Windows Resume validated to FIPS 140-2 under Cert. #4348 operating in FIPS mode, or TCB Launcher under Cert. #4457 operating in FIPS mode",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A2001",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2001"
+    },
+    {
+     "id": "A2003",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2003"
+    },
+    {
+     "id": "A2004",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2004"
+    },
+    {
+     "id": "A2018",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2018"
+    },
+    {
+     "id": "A2019",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2019"
+    },
+    {
+     "id": "A2023",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2023"
+    },
+    {
+     "id": "A2024",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2024"
+    },
+    {
+     "id": "A2025",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2025"
+    },
+    {
+     "id": "A2031",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2031"
+    },
+    {
+     "id": "A2066",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2066"
+    },
+    {
+     "id": "A2069",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2069"
+    },
+    {
+     "id": "A2071",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2071"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4766",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4766.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5408",
+   "program": "fips140",
+   "certificate": "5408",
+   "family": "windows-cng-kernel",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-08-30",
+   "validation_date": "2026-08-31",
+   "last_update_date": "2026-08-31",
+   "vendor": "Microsoft Corporation",
+   "module_name": "Kernel Mode Cryptographic Primitives Library",
+   "versions_stated": "CNG.SYS in Windows 11 22H2 build 10.0.22621.30001; Windows Server 2022 build 10.0.20348.30000",
+   "versions_source": "security_policy",
+   "versions": [
+    "10.0.22621.30001",
+    "10.0.20348.30000"
+   ],
+   "level": "1",
+   "module_type": "Software-hybrid",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. When installed, initialized and configured as specified in Section 11.1 of the Security Policy. When operated in approved mode with module Windows OS Loader validated to FIPS 140-3 under Cert. #5405 operating in approved mode. No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs. No assurance of FIPS 140-3 requirements met for the components of the RBG construct that are external to the module boundary (e.g., DRBG, ESV) except for SP 800-90C compliance and security strength of the provided random bits",
+   "lab": "Leidos Accredited Testing & Evaluation (AT&E) Lab",
+   "cavp": [
+    {
+     "id": "A3763",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3763"
+    },
+    {
+     "id": "A3764",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3764"
+    },
+    {
+     "id": "A3767",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3767"
+    },
+    {
+     "id": "A3768",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=3768"
+    },
+    {
+     "id": "A4008",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4008"
+    },
+    {
+     "id": "A4009",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4009"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5408",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5408.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-4718",
+   "program": "fips140",
+   "certificate": "4718",
+   "family": "wolfcrypt",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2029-07-10",
+   "validation_date": "2024-07-11",
+   "last_update_date": "2026-01-29",
+   "vendor": "wolfSSL Inc.",
+   "module_name": "wolfCrypt",
+   "versions_stated": "v5.2.1",
+   "versions_source": "security_policy",
+   "versions": [
+    "5.2.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "No assurance of the minimum strength of generated SSPs (e.g., keys)",
+   "lab": "AEGISOLVE, Inc.",
+   "cavp": [
+    {
+     "id": "A4308",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=4308"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4718",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4718.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5041",
+   "program": "fips140",
+   "certificate": "5041",
+   "family": "wolfcrypt",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2030-07-17",
+   "validation_date": "2025-07-18",
+   "last_update_date": "2025-07-18",
+   "vendor": "wolfSSL Inc.",
+   "module_name": "wolfCrypt",
+   "versions_stated": "v5.2.0.1",
+   "versions_source": "certificate_page",
+   "versions": [
+    "5.2.0.1"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g. keys).",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A2461",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=2461"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5041",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5041.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5548",
+   "program": "fips140",
+   "certificate": "5548",
+   "family": "wolfcrypt",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-10-08",
+   "validation_date": "2026-10-09",
+   "last_update_date": "2026-10-09",
+   "vendor": "wolfSSL Inc.",
+   "module_name": "wolfCrypt",
+   "versions_stated": "v5.2.3",
+   "versions_source": "security_policy",
+   "versions": [
+    "5.2.3"
+   ],
+   "level": "1",
+   "module_type": "Software",
+   "embodiment": "Multi-Chip Standalone",
+   "caveat": "When operated in approved mode. No assurance of the minimum strength of generated SSPs (e.g., keys). No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs",
+   "lab": "AEGISOLVE, Inc.",
+   "cavp": [
+    {
+     "id": "A7470",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=7470"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5548",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5548.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-3916",
+   "program": "fips140",
+   "certificate": "3916",
+   "family": "yubihsm2",
+   "standard": "FIPS 140-2",
+   "status": "historical",
+   "historical_reason": "Moved to historical list due to sunsetting",
+   "validation_date": "2021-05-03",
+   "last_update_date": "2021-05-03",
+   "vendor": "Yubico, Inc.",
+   "module_name": "YubiHSM 2 Cryptographic Module",
+   "versions_stated": "HW SLE78CLUFX3000PH and SLE78CLUFX5000PH; FW 2.2.0",
+   "versions_source": "certificate_page",
+   "versions": [
+    "2.2.0"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Single-Chip",
+   "caveat": "When operated in FIPS mode, installed, initialized, and configured as specified in Section 3 of the Security Policy. The module generates cryptographic keys whose strengths are modified by available entropy.",
+   "lab": "Acumen Security",
+   "cavp": [
+    {
+     "id": "A985",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=985"
+    },
+    {
+     "id": "C1680",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=C&number=1680"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/3916",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp3916.pdf",
+   "retrieved": "2026-12-02"
+  },
+  {
+   "id": "cmvp-5302",
+   "program": "fips140",
+   "certificate": "5302",
+   "family": "yubihsm2",
+   "standard": "FIPS 140-3",
+   "status": "active",
+   "sunset_date": "2031-06-02",
+   "validation_date": "2026-06-03",
+   "last_update_date": "2026-06-03",
+   "vendor": "Yubico, Inc.",
+   "module_name": "YubiHSM 2 Cryptographic Module",
+   "versions_stated": "FW 2.4.1 (hardware identifier 78CLUFX5000P)",
+   "versions_source": "security_policy",
+   "versions": [
+    "2.4.1"
+   ],
+   "level": "3",
+   "module_type": "Hardware",
+   "embodiment": "Single-Chip",
+   "caveat": "When operated in approved mode; When installed, initialized and configured as specified in Section 11.1 of the Security Policy; No assurance of minimum security of SSPs (e.g., keys, bit strings) that are externally loaded, or of SSPs established with externally loaded SSPs.",
+   "lab": "Penumbra Security, Inc.",
+   "cavp": [
+    {
+     "id": "A5891",
+     "url": "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/details?source=A&number=5891"
+    }
+   ],
+   "source_url": "https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5302",
+   "security_policy_url": "https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5302.pdf",
+   "retrieved": "2026-12-02"
+  }
+ ]
+}

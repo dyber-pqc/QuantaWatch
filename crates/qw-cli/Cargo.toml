@@ -19,6 +19,7 @@ qw-scanner = { path = "../qw-scanner", version = "0.1" }
 qw-cbom = { path = "../qw-cbom", version = "0.1" }
 qw-store = { path = "../qw-store", version = "0.1" }
 qw-hardware = { path = "../qw-hardware", version = "0.1" }
+qw-assurance = { path = "../qw-assurance", version = "0.1" }
 clap.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

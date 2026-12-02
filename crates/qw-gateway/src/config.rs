@@ -82,6 +82,10 @@ pub struct GatewayConfig {
     /// planned service life per device class (all optional).
     #[serde(default)]
     pub hardware: qw_hardware::HardwareConfig,
+    /// Crypto-module assurance lookup (FIPS 140 / CC / EUCC): optional newer
+    /// snapshot file, refresh URL and NIST request pacing.
+    #[serde(default)]
+    pub assurance: qw_assurance::AssuranceConfig,
 }
 
 /// Per-client (per-IP) token-bucket rate limiting. Protects the in-path proxy
@@ -1004,6 +1008,7 @@ impl Default for GatewayConfig {
             crypto_enforcement: CryptoEnforcementConfig::default(),
             rate_limit: RateLimitConfig::default(),
             hardware: qw_hardware::HardwareConfig::default(),
+            assurance: qw_assurance::AssuranceConfig::default(),
         }
     }
 }

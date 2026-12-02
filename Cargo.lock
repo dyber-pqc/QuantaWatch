@@ -5477,6 +5477,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qw-assurance"
+version = "0.1.8"
+dependencies = [
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "qw-audit"
 version = "0.1.8"
 dependencies = [
@@ -5519,6 +5529,7 @@ dependencies = [
  "chrono",
  "clap",
  "hex",
+ "qw-assurance",
  "qw-audit",
  "qw-cbom",
  "qw-crypto",
@@ -5601,6 +5612,7 @@ dependencies = [
  "http",
  "hyper",
  "jsonwebtoken",
+ "qw-assurance",
  "qw-audit",
  "qw-cbom",
  "qw-crypto",
