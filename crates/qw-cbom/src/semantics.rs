@@ -669,9 +669,11 @@ pub fn annotate_ownership(
         c.properties.dedup();
     }
     for s in services.iter_mut() {
+        // An interface record's `//host:port` network-path endpoint is the
+        // location `host:port`.
         let props = ownership_props(
             &s.properties,
-            s.endpoints.iter().map(String::as_str),
+            s.endpoints.iter().map(|e| e.trim_start_matches("//")),
             declared,
         );
         s.properties

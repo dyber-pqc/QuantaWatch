@@ -287,6 +287,38 @@ enum CbomAction {
         /// so each consumer can add its own under its own crypto policy.
         #[arg(long)]
         facts_only: bool,
+        /// Claim conformance to this profile (`baseline`, `pqc-migration`,
+        /// ... see `qw cbom profiles`): the document is validated and, only if
+        /// it conforms, names the profile in `metadata.properties`
+        /// (`quantawatch:profileClaim`). A document that does not conform is
+        /// still written, without the claim, and the failed rules are listed.
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Validate a CBOM (any producer) against a profile: PASS / FAIL per
+    /// named rule of the PKI Consortium CBOM WG draft rules, then CONFORMS /
+    /// DOES NOT CONFORM. Exit 0 conforms, 1 does not conform, 4 refused
+    /// (carrier version below the profile's minimum).
+    Validate {
+        /// The CBOM to validate (CycloneDX 1.6 / 1.7 / 2.0 JSON)
+        input: PathBuf,
+        /// Profile name (`qw cbom profiles`) or path to a `.rules.json` file
+        #[arg(long, default_value = "baseline")]
+        profile: String,
+        /// Print the report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the built-in CBOM profiles
+    Profiles,
+    /// One row per cryptographic interface in a CBOM: key-exchange and
+    /// authentication capability, next step, who acts, blocker, owner
+    Interfaces {
+        /// The CBOM
+        input: PathBuf,
+        /// Output format: text, csv or json
+        #[arg(long, default_value = "text")]
+        format: String,
     },
     /// Normalize an external CycloneDX CBOM/SBOM or SPDX 2.x JSON SBOM (e.g.
     /// IBM cbomkit output) into a QuantaWatch CBOM, with provenance
@@ -346,6 +378,54 @@ fn file_label(path: &std::path::Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("import")
         .to_string()
+}
+
+/// Record in `metadata.properties` that the document conforms to `p`.
+fn claim_profile(cbom: &mut qw_cbom::CryptoBom, p: &qw_cbom::profile::Profile) {
+    use qw_cbom::profile::{CLAIM_BASIS_PROPERTY, CLAIM_PROPERTY};
+    let props = &mut cbom.metadata.properties;
+    props.retain(|x| x.name != CLAIM_PROPERTY && x.name != CLAIM_BASIS_PROPERTY);
+    props.push(qw_cbom::Property::new(CLAIM_PROPERTY, p.claim_value()));
+    let basis = match p.implements() {
+        Some(i) => format!(
+            "implements PKIC CBOM WG DRAFT {}@{} (pkic/cbom@{}); not an official release",
+            i["profileId"].as_str().unwrap_or("?"),
+            i["version"].as_str().unwrap_or("?"),
+            &qw_cbom::profile::WG_SOURCE_COMMIT[..7]
+        ),
+        None => format!(
+            "PKIC CBOM WG DRAFT rules (pkic/cbom@{}); not an official release",
+            &qw_cbom::profile::WG_SOURCE_COMMIT[..7]
+        ),
+    };
+    props.push(qw_cbom::Property::new(CLAIM_BASIS_PROPERTY, basis));
+}
+
+/// The Interfaces table as text.
+fn print_interfaces(rows: &[qw_cbom::interfaces::InterfaceRow]) {
+    let w = rows
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(9)
+        .max(9);
+    println!(
+        "{:<w$}  {:<14} {:<14} {:<16} {:<15} {:<12} {:<16} next step",
+        "interface", "key exchange", "authentication", "enablement", "who acts", "blocker", "owner"
+    );
+    for r in rows {
+        println!(
+            "{:<w$}  {:<14} {:<14} {:<16} {:<15} {:<12} {:<16} {}",
+            r.name,
+            r.key_exchange,
+            r.authentication,
+            r.enablement,
+            r.who_acts.as_deref().unwrap_or("-"),
+            r.blocker,
+            r.owner.join(", "),
+            r.next_step_text.as_deref().unwrap_or("-"),
+        );
+    }
 }
 
 fn write_cbom(
@@ -859,6 +939,7 @@ async fn async_main() -> Result<()> {
                 recursive,
                 deterministic,
                 facts_only,
+                profile,
             } => {
                 // Dedupe before scoring so the posture summary describes exactly
                 // the components the document lists (a library used by ten
@@ -875,9 +956,48 @@ async fn async_main() -> Result<()> {
                 // The builder correlates rather than drops: every manifest a
                 // library appears in becomes one of its occurrences.
                 builder.ingest_scan_results(&raw);
+                // One record per interface found (keystores, data at rest,
+                // endpoints), with the directory as the subject.
+                let dir = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let dir_name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "directory".into());
+                builder.set_interface_context(qw_cbom::interfaces::InterfaceContext {
+                    subject: Some(qw_cbom::interfaces::SubjectInfo {
+                        identifier: format!(
+                            "tag:quantawatch.local,2026:directory/{}",
+                            qw_cbom::correlate::slug(&dir_name)
+                        ),
+                        name: dir_name,
+                        description: None,
+                    }),
+                    ..Default::default()
+                });
                 let mut cbom = builder.build_with_posture("cli", summary);
                 if deterministic {
                     qw_cbom::make_deterministic(&mut cbom);
+                }
+                if let Some(name) = profile {
+                    let p = qw_cbom::profile::load(&name).map_err(|e| anyhow::anyhow!(e))?;
+                    let report = qw_cbom::profile::validate(&cbom.to_cyclonedx_value(), &p);
+                    if report.conforms {
+                        claim_profile(&mut cbom, &p);
+                        if deterministic {
+                            qw_cbom::make_deterministic(&mut cbom);
+                        }
+                        eprintln!("Conforms to {}: claim recorded.", p.claim_value());
+                    } else {
+                        let failed = report.failed_must();
+                        eprintln!(
+                            "Does not conform to {} ({} MUST rule(s) failed); no claim recorded. Run `qw cbom validate` for the report.",
+                            p.claim_value(),
+                            failed.len()
+                        );
+                        for f in failed.iter().take(20) {
+                            eprintln!("  FAIL {f}");
+                        }
+                    }
                 }
                 let json = serde_json::to_string_pretty(&cbom)?;
                 match output {
@@ -934,6 +1054,44 @@ async fn async_main() -> Result<()> {
                     merged.components.len()
                 );
                 write_cbom(&mut merged, deterministic, output)?;
+            }
+            CbomAction::Validate {
+                input,
+                profile,
+                json,
+            } => {
+                let doc = read_json_doc(&input)?;
+                let p = qw_cbom::profile::load(&profile).map_err(|e| anyhow::anyhow!(e))?;
+                let report = qw_cbom::profile::validate(&doc, &p);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print!("{}", report.render_text(&input.display().to_string()));
+                }
+                let code = report.exit_code();
+                if code != 0 {
+                    std::process::exit(code);
+                }
+            }
+            CbomAction::Profiles => {
+                for b in qw_cbom::profile::BUILTIN {
+                    let p =
+                        qw_cbom::profile::load_builtin(b.name).map_err(|e| anyhow::anyhow!(e))?;
+                    println!("{:<28} {:<42} {}", b.name, p.claim_value(), b.summary);
+                }
+                println!(
+                    "\nPKI Consortium CBOM Profiles WG DRAFT rules (pkic/cbom@{}); not an official PKIC release.",
+                    &qw_cbom::profile::WG_SOURCE_COMMIT[..7]
+                );
+            }
+            CbomAction::Interfaces { input, format } => {
+                let doc = read_json_doc(&input)?;
+                let rows = qw_cbom::interfaces::rows(&doc);
+                match format.as_str() {
+                    "json" => println!("{}", serde_json::to_string_pretty(&rows)?),
+                    "csv" => print!("{}", qw_cbom::interfaces::rows_to_csv(&rows)),
+                    _ => print_interfaces(&rows),
+                }
             }
             CbomAction::Diff {
                 base,

@@ -77,6 +77,21 @@ fn devices(state: &AppState, tenant: &str, data: &TenantHardware) -> Vec<Device>
     out
 }
 
+/// Every device's assessment for the tenant (empty when the rules cannot be
+/// loaded), for consumers outside this API such as the CBOM's interface
+/// records.
+pub fn assessments(state: &AppState, tenant: &str) -> Vec<qw_hardware::Assessment> {
+    let Ok(eng) = engine(state) else {
+        return Vec::new();
+    };
+    let data = load_tenant(state, tenant);
+    let now = today();
+    devices(state, tenant, &data)
+        .iter()
+        .map(|d| eng.assess(d, data.overrides.get(&d.id), now))
+        .collect()
+}
+
 /// GET /api/hardware — every device's verdict, lifecycle and recommendations.
 pub async fn list_hardware(
     State(state): State<AppState>,

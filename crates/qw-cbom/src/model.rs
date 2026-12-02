@@ -348,6 +348,29 @@ pub struct BomMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lifecycles: Vec<Lifecycle>,
     pub tools: BomTools,
+    /// The subject the document describes (CycloneDX `metadata.component`):
+    /// for a tenant CBOM, the deployment, with the PKIC CBOM WG subject facts
+    /// (`pkic:profile:subjectType`, `subjectIdentifier`, `coverage`). Absent
+    /// when the document declares no interfaces (see [`crate::interfaces`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<MetadataComponent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<Property>,
+}
+
+/// CycloneDX `metadata.component`: the minimal component QuantaWatch emits
+/// as a document's subject.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataComponent {
+    #[serde(rename = "type")]
+    pub component_type: String,
+    #[serde(rename = "bom-ref", default, skip_serializing_if = "Option::is_none")]
+    pub bom_ref: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<Property>,
 }

@@ -1,0 +1,465 @@
+{
+  "$comment": "QuantaWatch implementation of the PKI Consortium CBOM Profiles WG DRAFT rules 'pkic.example.pqc-migration' v0.8 (pkic/cbom@6938d23, docs/methodology/profile-pqc-migration.rules.json; drafted in pkic/cbom PR #63, decision 0022, consolidated by decision 0025). NOT an official PKIC release. Every rule, rule id, attribute name and vocabulary below is copied verbatim from the draft, so a verdict names the WG's rule ids (pqc-migration#I4, pqc-migration#G1.2[...]). One deliberate divergence: the WG draft scopes this profile to products at the 'implemented' stage (decision 0025); an operator such as QuantaWatch describes a deployment it observed, so 'scope.subjectTypes' adds 'deployment' and 'scope.lifecycleStages' adds 'configured' and 'observed'. Because that widens the WG profile's scope, this file cannot 'extend' pkic.example.pqc-migration (extension is monotonic); it extends the same base the WG profile extends (the Interface Disclosure Baseline v0.10) and restates the WG rules unchanged. See docs/CBOM-PROFILES.md.",
+  "profileId": "quantawatch.pqc-migration",
+  "profileTag": "pqc-migration",
+  "title": "PQC Migration Readiness (QuantaWatch implementation of the PKIC WG draft)",
+  "version": "0.8-qw.1",
+  "implements": {
+    "profileId": "pkic.example.pqc-migration",
+    "version": "0.8",
+    "status": "draft",
+    "source": "https://github.com/pkic/cbom/blob/6938d230d8ca15eefcb9c30e6ca13ffbf209eb81/docs/methodology/profile-pqc-migration.rules.json",
+    "divergences": [
+      "scope.subjectTypes adds 'deployment' (WG draft: product only)",
+      "scope.lifecycleStages adds 'configured' and 'observed' (WG draft: implemented only)"
+    ]
+  },
+  "objective": {
+    "$comment": "C1. A derived profile states its own consumer and decision; it does not inherit the base's, because the whole reason to derive is that the decision differs. The same applies to decisionOptions: the base's consumer chooses whether to accept a disclosure, and this one chooses what to do about an interface.",
+    "consumer": "An operator planning a post-quantum migration across an estate of products it did not build.",
+    "decision": "For each interface a product exposes: whether it can be made quantum-safe, what enabling it requires, what enabling it costs in interoperability, and where the capability is not yet available, what is preventing it and who controls that.",
+    "decisionOptions": [
+      "enable the capability on the deployed product",
+      "schedule a software update to obtain it",
+      "replace the product, where no update path reaches it",
+      "accept the interface as it stands and revisit at the next review",
+      "escalate to the supplier, where the blocker is theirs to clear"
+    ]
+  },
+  "scope": {
+    "$comment": "C11. Narrows the base to products as built: subject type 'product', stage 'implemented'. A supplier's migration record describes what the shipped product can do. What a deployment has enabled and negotiated is the operator's record, under the deployment profile, and the readiness gap is read by joining the two (decision 0025). Where a producer can only report an intention, the fact belongs to the capability group G1, not to a lifecycle stage. 'cryptographicPurposes' declares which purposes this profile requires in depth; every purpose in the vocabulary still owes a status under G1. See decisions 0010 and 0022.",
+    "subjectTypes": [
+      "product",
+      "deployment"
+    ],
+    "orientation": "both",
+    "relationshipTypes": [
+      "interface"
+    ],
+    "lifecycleStages": [
+      "implemented",
+      "configured",
+      "observed"
+    ],
+    "cryptographicPurposes": [
+      "key-establishment",
+      "encryption",
+      "entity-authentication"
+    ]
+  },
+  "extends": {
+    "profileId": "pkic.example.interface-disclosure",
+    "version": "0.10",
+    "file": "../pkic/profile-interface-disclosure.rules.json"
+  },
+  "appliesTo": {
+    "$comment": "Carrier acceptance. The target is CycloneDX 2.0, pinned to CycloneDX/specification 2.0-dev commit 76f185c (23 October 2026) until Ecma ratifies the release; the pinned schema is in tests/schemas/cyclonedx-2.0. 'min' is the oldest version the adapter reads: CycloneDX 1.6 and 1.7 documents are evaluated and flagged legacy, because the tools that produce CBOMs today emit 1.x. Below 'min', evaluation is refused. A derived profile may narrow this range and may not widen it.",
+    "cyclonedx": {
+      "min": "1.6",
+      "tested": "2.0"
+    }
+  },
+  "$inherited": "The disclosure model and the requirement keywords are inherited from the base and are deliberately not restated. Restating an inherited block would override the base's value silently, so a later change to the base, such as a new marker prefix, would not reach this profile and every marker would stop being recognised without an error. Only appliesTo is restated, because narrowing the carrier range is a real choice and the validator checks that a restated range does not widen the base's.",
+  "$commentCryptographicPurpose": "The jobs cryptography does at an interface, each migrating on its own timetable. A purpose is not an operation: CycloneDX 'cryptoFunctions' already records sign/verify, and one sign/verify covers both a TLS certificate signature and a firmware signature, which migrate a decade apart and call for different work. Only the purpose carries a timetable. Entries qualify under the four-part test in decision 0010: declarable at the boundary, independently migratable, actionable, and not an ingredient of another purpose. That test excludes certificate path validation, which migrates when entity authentication does, and hashing, which is an ingredient of several purposes. 'randomness' is deliberately absent and left open in decision 0010. Note that a purpose is not a partition of algorithms: AES-GCM serves 'encryption' and 'data-integrity' at once, so an asset may appear under several purposes.",
+  "cryptographicPurposeVocabulary": [
+    "key-establishment",
+    "encryption",
+    "entity-authentication",
+    "data-integrity",
+    "non-repudiation",
+    "key-protection",
+    "key-derivation"
+  ],
+  "capabilityStatusVocabulary": [
+    "available",
+    "committed",
+    "planned",
+    "under-evaluation",
+    "not-planned"
+  ],
+  "blockedByVocabulary": [
+    "provider",
+    "product",
+    "hardware",
+    "standard",
+    "certification"
+  ],
+  "enablementMethodVocabulary": [
+    "already-enabled",
+    "configuration",
+    "software-update",
+    "hardware-change",
+    "licence",
+    "not-available"
+  ],
+  "providerLocationVocabulary": [
+    "software",
+    "hsm",
+    "tee",
+    "unspecified"
+  ],
+  "coexistenceVocabulary": [
+    "simultaneous",
+    "exclusive",
+    "unknown"
+  ],
+  "$commentModuleValidation": "The schemes under which the cryptographic module implementing an interface has been validated. Only schemes that validate the cryptographic implementation itself are listed. Common Criteria and EUCC evaluate a product against a protection profile, which is a different object; they are carried at product level in the extended depth and are deliberately absent here, so one attribute never mixes the two. 'iso-19790' covers national schemes built on it. 'national-crypto-approval' covers approval of a module by a national authority outside those schemes. 'none' is a complete answer and keeps the rule cheap for products with no regulated market. See decision 0022. In CycloneDX 2.0 the scheme and reference are carried natively as a certifications[] entry on the implementing library ('standard' and 'url'), inherited by the interfaces it provides (K9). The property form remains for 'none' and for CycloneDX 1.x.",
+  "moduleValidationSchemeVocabulary": [
+    "fips-140-2",
+    "fips-140-3",
+    "iso-19790",
+    "national-crypto-approval",
+    "none"
+  ],
+  "$commentValidatedMode": "Whether a capability that exists can be used while the module runs in its validated mode. The common case this records: a provider ships ML-KEM before the validation covering it is issued, so the capability is available in the product and unavailable to an operator obliged to run in validated mode. The attribute states the fact. Whether validated mode is required is the operator's policy and is not recorded.",
+  "validatedModeAvailabilityVocabulary": [
+    "in-validated-mode",
+    "outside-validated-mode-only",
+    "no-validated-mode"
+  ],
+  "$commentInheritance": "Added in v0.7 (decision 0022, K9). Rules are evaluated on effective values. Six attributes and the capability group describe the implementation rather than the boundary: moduleValidationScheme, moduleValidationRef, providerLocation, enablementMethod, minimumProductVersion, coexistence, and each capabilityByPurpose entry. A document may state them once on the implementation that provides an interface; the interface inherits them and states a value only where it differs. Precedence is per attribute, and per purpose for the group: an interface's entry for one purpose replaces the provider's entry for that purpose as a whole, so a status never travels without its blocker. Attributes that describe the boundary are never inherited: interfaceType, endpointRoles, lifecycleStage, negotiationControl, integrationConstraints, and the algorithm attributes. How the providing implementation is identified is the mapping's business.",
+  "overrides": [
+    {
+      "id": "interface-disclosure#I9",
+      "level": "MUST",
+      "withholdable": false,
+      "note": "Tightened by removing withholdability. The base already requires implementationPurl at MUST and accepts a 'withheld' marker in place of a value. Migration sequencing depends on knowing which library implements an interface, so this profile removes that option and requires the value itself. Level is restated as MUST for readability and is unchanged from the base."
+    }
+  ],
+  "productRules": [
+    {
+      "id": "P1",
+      "description": "Product identifies at least one cryptographic provider",
+      "level": "SHOULD",
+      "constraint": {
+        "minProviders": 1
+      },
+      "note": "This profile's only product-level rule, and therefore P1 in its own space. The baseline's P1 to P4 are inherited and keep their own ids: the two are told apart as 'pqc-migration#P1' and 'interface-disclosure#P1', which is what a report and a conformance claim print. The coverage rule this profile used to carry has moved into the baseline and is now inherited. See decision 0011."
+    }
+  ],
+  "interfaceRules": [
+    {
+      "id": "I1",
+      "attribute": "protocolVersionsSupported",
+      "level": "MUST",
+      "constraint": {
+        "minCount": 1
+      },
+      "list": true,
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "interfaceType",
+        "notEquals": "storage"
+      },
+      "note": "Guarded in v0.7 to match the base's rule for the present-state attribute: not required of a storage interface, which has no protocol, key exchange or peer authentication. Its capability counterpart on storage is I12. See decision 0022."
+    },
+    {
+      "id": "I2",
+      "attribute": "keyExchangeSupported",
+      "level": "MUST",
+      "constraint": {
+        "minCount": 1
+      },
+      "list": true,
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "interfaceType",
+        "notEquals": "storage"
+      },
+      "note": "Guarded in v0.7 to match the base's rule for the present-state attribute: not required of a storage interface, which has no protocol, key exchange or peer authentication. Its capability counterpart on storage is I12. See decision 0022."
+    },
+    {
+      "id": "I3",
+      "attribute": "authenticationSupported",
+      "level": "MUST",
+      "constraint": {
+        "minCount": 1
+      },
+      "list": true,
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "interfaceType",
+        "notEquals": "storage"
+      },
+      "note": "Guarded in v0.7 to match the base's rule for the present-state attribute: not required of a storage interface, which has no protocol, key exchange or peer authentication. Its capability counterpart on storage is I12. See decision 0022."
+    },
+    {
+      "id": "I4",
+      "attribute": "enablementMethod",
+      "level": "MUST",
+      "constraint": {
+        "enumRef": "enablementMethodVocabulary"
+      },
+      "withholdable": false
+    },
+    {
+      "id": "I5",
+      "attribute": "minimumProductVersion",
+      "level": "MUST",
+      "constraint": {
+        "present": true
+      },
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "enablementMethod",
+        "equals": "software-update"
+      },
+      "note": "Conditional. Applies only where the capability is enabled by a software update."
+    },
+    {
+      "id": "I6",
+      "attribute": "providerLocation",
+      "level": "MUST",
+      "constraint": {
+        "enumRef": "providerLocationVocabulary"
+      },
+      "withholdable": false
+    },
+    {
+      "id": "I7",
+      "attribute": "coexistence",
+      "level": "MUST",
+      "constraint": {
+        "enumRef": "coexistenceVocabulary"
+      },
+      "withholdable": false
+    },
+    {
+      "id": "I8",
+      "attribute": "negotiationControl",
+      "level": "SHOULD",
+      "constraint": {
+        "present": true
+      },
+      "withholdable": true,
+      "note": "Whether the far end can be pinned or forced is sometimes contractual; a producer may decline to publish it."
+    },
+    {
+      "id": "I9",
+      "attribute": "integrationConstraints",
+      "level": "SHOULD",
+      "constraint": {
+        "present": true
+      },
+      "withholdable": true
+    },
+    {
+      "id": "I10",
+      "attribute": "moduleValidationScheme",
+      "level": "MUST",
+      "constraint": {
+        "enumRef": "moduleValidationSchemeVocabulary"
+      },
+      "withholdable": false,
+      "note": "Added in v0.7. The scheme under which the module implementing this interface is validated, or 'none'. The blocker vocabulary already offers 'certification', and without the current validation stated that blocker cannot be checked. Validation status is public, so withholding protects nothing. Source: cprofile 'platforms[].fips_compliance'."
+    },
+    {
+      "id": "I11",
+      "attribute": "moduleValidationRef",
+      "level": "MUST",
+      "constraint": {
+        "present": true
+      },
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "moduleValidationScheme",
+        "notEquals": "none"
+      },
+      "note": "Added in v0.7. The certificate or approval reference under the declared scheme. External policy derives from it which algorithms the module is approved for; the profile records the reference and not the derived flag. Conditional: applies wherever a scheme other than 'none' is declared."
+    },
+    {
+      "id": "I12",
+      "attribute": "keyWrappingSupported",
+      "level": "MUST",
+      "constraint": {
+        "minCount": 1
+      },
+      "list": true,
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "interfaceType",
+        "equals": "storage"
+      },
+      "schemeRef": "algorithm",
+      "note": "Added in v0.7. Capability counterpart of the base's keyWrapping (interface-disclosure#I10): the wrapping algorithms the storage path can be configured to use. It sits beside the other Supported attributes. Declaring storage interfaces at all is required only at the extended depth; once one is declared, it is described in full at every depth."
+    },
+    {
+      "id": "I17",
+      "attribute": "certificationImpact",
+      "level": "SHOULD",
+      "constraint": {
+        "enumRef": "certificationImpactVocabulary"
+      },
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "interfaceType",
+        "notEquals": "peer"
+      },
+      "note": "Added in R2-23. What enabling the post-quantum capability this interface states would trigger in testing or certification of this subject: none, a re-test, or re-certification. 'not-applicable' where no capability is planned. The supplier knows its certificates. Shared with the sibling profile under the same id."
+    },
+    {
+      "id": "I18",
+      "attribute": "certificationScheme",
+      "level": "SHOULD",
+      "constraint": {
+        "present": true
+      },
+      "withholdable": false,
+      "requiredWhen": {
+        "attribute": "certificationImpact",
+        "in": [
+          "retest",
+          "recertification"
+        ]
+      },
+      "note": "Added in R2-23. The scheme the re-test or re-certification falls under, such as FIPS 140-3, Common Criteria, PCI PTS, NESAS, FedRAMP or IEC 62443-4-2. In CycloneDX 2.0 it maps to certifications. Shared with the sibling profile under the same id."
+    }
+  ],
+  "groupRules": [
+    {
+      "$comment": "Settles Q27. Readiness was a single value per interface, which cannot express the ordinary position: key agreement done, identity proof not yet. It is now a repeated group keyed by cryptographic purpose, so an interface states a status for each job its cryptography does. The blocker's guard is evaluated inside a group member rather than across the interface, which is what makes it evaluable again: it asks about the status of one purpose rather than about the interface as a whole. See decision 0010.",
+      "id": "G1",
+      "group": "capabilityByPurpose",
+      "keyedBy": "purpose",
+      "keyVocabularyRef": "cryptographicPurposeVocabulary",
+      "keyCoverage": "all-purposes",
+      "level": "MUST",
+      "description": "Every cryptographic purpose has an entry stating its capability status",
+      "note": "Coverage is the whole vocabulary and not only the purposes this profile takes in scope. In-scope purposes owe the full attribute set; the rest owe a status and, where the status is not 'available', a blocker. That is close to the cheapest obligation a profile can impose, and it is what stops a staged profile becoming a permanent floor: a supplier cannot conform while behaving as though authentication does not exist, and a buyer sees the long-lead blockers in the first document rather than the third.",
+      "members": [
+        {
+          "id": "G1.1",
+          "attribute": "capabilityStatus",
+          "level": "MUST",
+          "constraint": {
+            "enumRef": "capabilityStatusVocabulary"
+          },
+          "withholdable": false
+        },
+        {
+          "id": "G1.2",
+          "attribute": "blockedBy",
+          "level": "MUST",
+          "constraint": {
+            "enumRef": "blockedByVocabulary"
+          },
+          "withholdable": false,
+          "requiredWhen": {
+            "attribute": "capabilityStatus",
+            "notEquals": "available"
+          },
+          "note": "Conditional within the entry. Applies wherever this purpose's capability is not already available."
+        },
+        {
+          "id": "G1.3",
+          "attribute": "roadmapRef",
+          "level": "MAY",
+          "constraint": {
+            "present": true
+          },
+          "withholdable": true
+        },
+        {
+          "id": "G1.4",
+          "attribute": "validatedModeAvailability",
+          "level": "SHOULD",
+          "constraint": {
+            "enumRef": "validatedModeAvailabilityVocabulary"
+          },
+          "withholdable": false,
+          "requiredWhen": {
+            "attribute": "capabilityStatus",
+            "equals": "available"
+          },
+          "note": "Added in v0.7. Conditional within the entry: applies where this purpose's capability is available. SHOULD at this depth so the baseline stays reachable; the extended depth tightens it to MUST. A producer declaring moduleValidationScheme 'none' answers 'no-validated-mode'. That agreement is not checkable by the evaluator, which evaluates each rule on its own."
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "item": "A date on which an interface will gain a capability",
+      "reason": "Interfaces do not gain capability independently of one another, and a date offered where the blocker is an unfinished standard is not one the vendor can keep. The profile records capabilityStatus, blockedBy and roadmapRef instead. See decision 0007."
+    },
+    {
+      "item": "Any judgement as to whether an interface is quantum-safe",
+      "reason": "Inherited from the baseline. The profile requires the algorithm sets an interface uses and supports, and leaves the judgement to external versioned policy. See decision 0002."
+    },
+    {
+      "item": "Internal migration plans, engineering schedules, and unreleased design detail",
+      "reason": "Outside the black-box boundary. Anything the profile requires must be declarable at an interface or stated as a property of the shipped product."
+    },
+    {
+      "item": "encryptionSupported, the counterpart of the inherited encryption attribute",
+      "reason": "The profile adds a Supported form for key exchange, authentication and protocol version, and deliberately not for bulk encryption. A quantum computer degrades symmetric encryption rather than defeating it, so the migration is a key-length change within the same algorithm family and does not constrain sequencing in the way a key exchange or signature change does. A consumer needing it reads the inherited encryption attribute and the product's documentation."
+    },
+    {
+      "item": "Per-algorithm capability status within a single interface",
+      "reason": "Still excluded, but for a different reason than before. Status is now stated per cryptographic purpose (G1), which is the granularity at which timetables actually differ; per algorithm is finer than any planner acts on, and breaks where one algorithm serves two purposes. What was deferred here as Q27 is settled by decision 0010."
+    },
+    {
+      "item": "A per-algorithm flag stating whether an algorithm is approved or quantum-safe",
+      "reason": "Both are derived. Approval follows from the module's validation reference (I11) and its security policy; quantum safety follows from external versioned policy. The profile records the reference and the algorithm names. See decision 0002. Where an available capability cannot be used in validated mode, G1.4 states that fact per purpose."
+    }
+  ],
+  "artifacts": {
+    "$comment": "C9.",
+    "mapping": "mapping-cyclonedx-spdx.md",
+    "conformingExample": "examples/cbom-keycloak-product.cdx.json",
+    "nonConformingExample": "examples/cbom-keycloak-product-fail-pqc-I12.cdx.json"
+  },
+  "$commentChangelog": "Entries before v0.6 cite the pre-0.6 rule numbering, in which this profile's own rules ran M1 to M14 and its product rules continued the baseline's P-sequence. The v0.6 entry carries the mapping. Nothing was released under the old numbering, so no id is retired and none is held back from reuse; the no-reuse rule in decision 0011 starts from v0.6.",
+  "contextKinds": {
+    "support-lifecycle": {
+      "carrier": [
+        "support",
+        "release-notes",
+        "documentation"
+      ],
+      "form": "endpoint"
+    },
+    "roadmap": {
+      "carrier": [
+        "documentation",
+        "release-notes",
+        "other"
+      ],
+      "form": "document-or-endpoint"
+    }
+  },
+  "referenceRules": [
+    {
+      "id": "R1",
+      "context": "support-lifecycle",
+      "at": "document",
+      "level": "SHOULD",
+      "hashRequired": false,
+      "withholdable": false,
+      "orDeclaredAbsent": "contextAbsenceVocabulary",
+      "note": "Where the supplier states how long this version is supported. A migration plan depends on whether the version deployed today will receive the release that enables post-quantum cryptography, or has to be replaced first. A supplier that publishes no support lifecycle says so."
+    },
+    {
+      "id": "R2",
+      "context": "roadmap",
+      "at": "document",
+      "level": "SHOULD",
+      "hashRequired": "when-document",
+      "withholdable": false,
+      "orDeclaredAbsent": "contextAbsenceVocabulary",
+      "note": "The supplier's own roadmap for post-quantum capability. The record states each purpose's capability as a status and a blocker, never a date (decision 0007). A roadmap is where a supplier may name target releases and dependencies; the record points to it and does not evaluate it. A per-purpose roadmapRef may point into the same document or to the tracking item."
+    }
+  ],
+  "certificationImpactVocabulary": [
+    "none",
+    "retest",
+    "recertification",
+    "not-applicable"
+  ],
+  "changelog": [
+    {
+      "version": "0.8-qw.1",
+      "date": "2026-12-02",
+      "summary": "Rules of pkic.example.pqc-migration v0.8 (pkic/cbom@6938d23) restated unchanged, scope widened to deployment records at configured/observed."
+    }
+  ]
+}

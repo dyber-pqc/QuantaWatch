@@ -42,6 +42,9 @@ pub struct CbomBuilder {
     declared: Vec<DeclaredAsset>,
     /// Annotations carried over from ingested documents.
     annotations: Vec<Annotation>,
+    /// When set, the build derives interface records (see
+    /// [`crate::interfaces`]).
+    interface_ctx: Option<crate::interfaces::InterfaceContext>,
 }
 
 impl CbomBuilder {
@@ -57,7 +60,17 @@ impl CbomBuilder {
             planned: Vec::new(),
             declared: Vec::new(),
             annotations: Vec::new(),
+            interface_ctx: None,
         }
+    }
+
+    /// Derive one interface record per cryptographic interface on build
+    /// (TLS / SSH endpoints, keys at rest, HSM links, certificate issuance,
+    /// key-management surfaces), each answering the PKIC CBOM WG PQC
+    /// migration questions, plus the document's subject. With a policy set,
+    /// each interface also gets a dated next-step judgement.
+    pub fn set_interface_context(&mut self, ctx: crate::interfaces::InterfaceContext) {
+        self.interface_ctx = Some(ctx);
     }
 
     /// Direct access to the correlating inventory (for connectors that build
@@ -373,8 +386,40 @@ impl CbomBuilder {
             .collect();
         dependencies.sort_by(|a, b| a.reference.cmp(&b.reference));
 
-        // Facts: evident key state, ownership context, what was assessed.
+        // Interface records (facts), derived from the final components.
         let mut services = self.services;
+        let mut plans = Vec::new();
+        let mut subject = None;
+        if let Some(ctx) = &self.interface_ctx {
+            use crate::interfaces::INTERFACE_REF_PREFIX;
+            // Interfaces of an ingested QuantaWatch document are re-derived.
+            services.retain(|s| !s.bom_ref.starts_with(INTERFACE_REF_PREFIX));
+            dependencies.retain(|d| !d.reference.starts_with(INTERFACE_REF_PREFIX));
+            let derived = crate::interfaces::derive(&components, &dependencies, ctx);
+            if !derived.services.is_empty() {
+                subject = derived.subject;
+            }
+            services.extend(derived.services);
+            dependencies.extend(derived.dependencies);
+            for (lib, iface) in derived.provides {
+                match dependencies.iter_mut().find(|d| d.reference == lib) {
+                    Some(d) => {
+                        if !d.provides.contains(&iface) {
+                            d.provides.push(iface);
+                            d.provides.sort();
+                        }
+                    }
+                    None => dependencies.push(Dependency {
+                        reference: lib,
+                        depends_on: Vec::new(),
+                        provides: vec![iface],
+                    }),
+                }
+            }
+            dependencies.sort_by(|a, b| a.reference.cmp(&b.reference));
+            plans = derived.plans;
+        }
+        // Facts: evident key state, ownership context, what was assessed.
         mark_live_keys_active(&mut components);
         annotate_ownership(&mut components, &mut services, &self.declared);
         // Judgements: dated, attributed annotations, apart from the facts.
@@ -383,6 +428,11 @@ impl CbomBuilder {
         if let Some(policy) = &self.policy {
             let judged = evaluate_lifecycle(&components, &dependencies, policy, &self.planned);
             annotations.extend(judgement_annotations(judged, &self.annotator, now));
+            annotations.extend(crate::interfaces::plan_annotations(
+                plans,
+                &self.annotator,
+                now,
+            ));
         }
         let known_refs: std::collections::HashSet<&str> = components
             .iter()
@@ -428,6 +478,7 @@ impl CbomBuilder {
                         )],
                     }],
                 },
+                component: subject,
                 properties: metadata_properties,
             },
             components,

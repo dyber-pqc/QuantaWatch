@@ -105,6 +105,12 @@ pub fn build_unattested_with(state: &AppState, tenant: &str, facts_only: bool) -
     let findings = state.store.all_findings(tenant);
     let declared = crate::admin::migration::declared_assets(state);
     builder.set_declared_assets(declared.clone());
+    // One record per cryptographic interface (TLS / SSH endpoints, keys at
+    // rest, HSM links, certificate issuance, Vault PKI), answering the PKIC
+    // CBOM WG PQC migration questions; with judgements, a dated next step.
+    builder.set_interface_context(crate::admin::interfaces_api::interface_context(
+        state, tenant, &declared,
+    ));
     record_coverage(&mut builder, state, tenant, !providers.is_empty());
     if !facts_only {
         let policy = state.config.crypto_policy.clone();
