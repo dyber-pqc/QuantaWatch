@@ -6,6 +6,8 @@ import { Card, PageHeader, Stat, Spinner, EmptyState, PqcBadge } from "../compon
 
 const KIND_ICON: Record<string, string> = {
   tls_endpoint: "🌐", k8s_ingress: "☸", load_balancer: "⚖", kms_key: "🔑", certificate: "🔏", private_ca: "🏛",
+  // Discovered by the CloudFront / Azure Application Gateway / GCP connectors.
+  cdn_distribution: "🛰", cdn_origin: "🗄", app_gateway_listener: "🚪", ssl_policy: "📜", load_balancer_proxy: "⚖",
 };
 
 function AddAssetCard({ onAdded }: { onAdded: () => void }) {
