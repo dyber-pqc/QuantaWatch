@@ -1,7 +1,8 @@
 # SOC2 Controls Mapping
 
-QuantaWatch is not itself "SOC2 certified" — certification is an audit of *your*
-organization by a licensed CPA firm. What QuantaWatch provides is the **technical
+QuantaWatch does not make anyone "SOC2 certified", and Dyber does not hold a SOC 2
+report for QuantaWatch. SOC 2 is not a certification: it is an attestation report a
+licensed CPA firm issues after examining *your* organization's controls. What QuantaWatch provides is the **technical
 control surface** an auditor looks for, plus the **evidence** (a tamper-evident
 audit log) that those controls actually ran.
 
