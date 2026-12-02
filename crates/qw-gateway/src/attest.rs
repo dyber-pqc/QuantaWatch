@@ -21,7 +21,8 @@
 //!
 //! The synthetic provider builds an AK chain with an in-process platform CA
 //! (a faithful *model* of the flow, honestly labelled `synthetic-tpm-*`).
-//! AWS Nitro / SEV-SNP / TDX reports would be further `Attestor` impls.
+//! AWS Nitro Enclaves and AMD SEV-SNP providers live in `crate::attest_tee`;
+//! Intel TDX is not implemented (falls back to software).
 
 use std::sync::Arc;
 
@@ -51,6 +52,12 @@ pub trait Attestor: Send + Sync {
     /// A hardware quote bound to `nonce` (= SHA-256 of the signed quote
     /// payload). Only the `tpm2` provider produces one.
     fn hardware_quote(&self, _nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
+        None
+    }
+    /// Confidential-computing evidence bound to `nonce` (= SHA-256 of the
+    /// signed quote payload). Only the `nitro` and `sev-snp` providers
+    /// produce it; see `crate::attest_tee`.
+    fn tee_evidence(&self, _nonce: &[u8; 32]) -> Option<qw_tee::TeeEvidence> {
         None
     }
     /// The TPM's AK, endorsement keys and EK certificates, so a verifier can
@@ -307,11 +314,14 @@ pub fn build_attestor(
                 Arc::new(SoftwareAttestor::new(identity))
             }
         },
-        "nitro" | "sev-snp" | "tdx" => {
+        // AWS Nitro Enclaves / AMD SEV-SNP (Linux; software fallback).
+        // `crate::attest_tee::build_attestor_for` also passes the VCEK path.
+        "nitro" | "sev-snp" => crate::attest_tee::build(provider, identity, ""),
+        "tdx" => {
             tracing::warn!(
                 provider,
-                "hardware attestation backend not available in this build; falling back to \
-                 software. Use provider: synthetic-tpm to exercise the certificate-chain flow."
+                "Intel TDX attestation (DCAP quote verification) is not implemented; falling \
+                 back to software attestation"
             );
             Arc::new(SoftwareAttestor::new(identity))
         }

@@ -56,6 +56,12 @@ pub struct Attestation {
     /// offline by `qw_tpm::verify_quote` / `qw verify-attestation`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpm_quote: Option<qw_tpm::TpmQuote>,
+    /// Confidential-computing evidence (providers `nitro`, `sev-snp`): an AWS
+    /// Nitro Enclaves attestation document whose `nonce`, or an AMD SEV-SNP
+    /// report whose `REPORT_DATA`, is SHA-256(quote payload). Verified offline
+    /// by `qw_tee::verify_evidence` / `qw verify-attestation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tee_evidence: Option<qw_tee::TeeEvidence>,
 }
 
 /// One link in an attestation key's certificate chain. Each link binds a

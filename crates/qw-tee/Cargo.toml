@@ -1,0 +1,30 @@
+[package]
+name = "qw-tee"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Offline verification (and Linux collection) of AWS Nitro Enclaves attestation documents and AMD SEV-SNP attestation reports for QuantaWatch"
+
+[dependencies]
+serde = { workspace = true }
+hex = { workspace = true }
+sha2 = "0.10"
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+rsa = { version = "0.9", default-features = false, features = ["std"] }
+x509-parser = "0.16"
+ciborium = "0.2"
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[features]
+# Expose the self-signed test PKI / evidence generators (`qw_tee::testpki`) so
+# dependent crates can test their TEE wiring without hardware. Never enable in
+# production builds: it only adds code, but nothing in it should ship.
+testing = ["dep:rand_core"]
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde_json = { workspace = true }
