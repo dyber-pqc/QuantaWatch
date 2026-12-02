@@ -281,6 +281,25 @@ fn admin_routes() -> Router<AppState> {
             "/api/assets/passive-tls",
             post(crate::connectors::passive_tls_api::upload),
         )
+        // Business context from a CMDB (ServiceNow / CSV / JSON). RBAC: context.
+        .route(
+            "/api/context/cmdb",
+            get(crate::connectors::cmdb_api::list_sources)
+                .post(crate::connectors::cmdb_api::upload),
+        )
+        .route(
+            "/api/context/cmdb/sync",
+            post(crate::connectors::cmdb_api::sync_now),
+        )
+        .route(
+            "/api/context/cmdb/{name}",
+            get(crate::connectors::cmdb_api::get_source)
+                .delete(crate::connectors::cmdb_api::delete_source),
+        )
+        .route(
+            "/api/context/assets",
+            get(crate::connectors::cmdb_api::merged_assets),
+        )
         // Executive board report + signed evidence pack
         .route("/api/report/board", get(crate::admin::report::board_report))
         .route("/api/evidence", get(crate::admin::evidence::evidence_pack))

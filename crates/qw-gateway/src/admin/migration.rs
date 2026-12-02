@@ -44,7 +44,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/migration/export/m-23-02", get(export_m2302))
 }
 
-/// Declared `assets:` in the shape the shared migration engine reads.
+/// Declared `assets:` in the shape the shared migration engine reads (config
+/// only; `connectors::cmdb::effective_assets` adds CMDB context on top).
 pub(crate) fn declared_assets(state: &AppState) -> Vec<DeclaredAsset> {
     state
         .config
@@ -61,6 +62,8 @@ pub(crate) fn declared_assets(state: &AppState) -> Vec<DeclaredAsset> {
             owner: a.owner.clone(),
             data_classification: a.data_classification.clone(),
             federal: a.federal.clone(),
+            business_service: None,
+            source: Some("config".into()),
         })
         .collect()
 }
@@ -86,7 +89,8 @@ fn hndl_by_host(state: &AppState, tenant: &str) -> HashMap<String, f64> {
 
 pub(crate) fn compute_program(state: &AppState, tenant: &str) -> MigrationProgram {
     let findings = state.store.all_findings(tenant);
-    let assets = declared_assets(state);
+    // Config `assets:` plus CMDB context (config wins).
+    let assets = crate::connectors::cmdb::effective_assets(state, tenant);
     let hndl = hndl_by_host(state, tenant);
     let settings = state.store.migration_settings(tenant);
     qw_cbom::build_migration_program(
@@ -225,7 +229,7 @@ pub async fn export_m2302(
 ) -> impl IntoResponse {
     let tenant = tenant_of(&ctx);
     let findings = state.store.all_findings(&tenant);
-    let assets = declared_assets(&state);
+    let assets = crate::connectors::cmdb::effective_assets(&state, &tenant);
     let opts = qw_cbom::M2302Options {
         include_internal: q.internal.unwrap_or(0) == 1,
         in_scope_only: q.in_scope_only.unwrap_or(0) == 1,
