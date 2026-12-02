@@ -25,3 +25,5 @@ hex.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 chrono.workspace = true
 serde.workspace = true
+# Reads the gateway config's `assets:` for `qw migration plan/export-m2302`.
+serde_yaml.workspace = true

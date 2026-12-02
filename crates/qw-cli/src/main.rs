@@ -2,6 +2,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+mod migration;
+
 #[derive(Parser)]
 #[command(
     name = "qw",
@@ -156,6 +158,11 @@ enum Commands {
     Admin {
         #[command(subcommand)]
         action: AdminAction,
+    },
+    /// Post-quantum migration program: interop canary, waves, M-23-02 export.
+    Migration {
+        #[command(subcommand)]
+        action: migration::MigrationAction,
     },
     /// Show version and build info
     Version,
@@ -993,6 +1000,7 @@ async fn async_main() -> Result<()> {
                 println!("Password reset for '{username}'.");
             }
         },
+        Commands::Migration { action } => migration::run(action).await?,
         Commands::Version => {
             println!("QuantaWatch CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("PQC: ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203)");

@@ -46,6 +46,7 @@ pub const RBAC_RESOURCES: &[&str] = &[
     "onboarding",
     "risk",
     "stats",
+    "migration",
 ];
 
 /// A resolved set of permission patterns. Patterns are `resource:action`, where
@@ -157,6 +158,10 @@ pub fn route_permission(method: &Method, path: &str) -> String {
     // Triage (acknowledge / suppress) mutates the finding.
     if path.contains("/findings/") && path.contains("/status") {
         return "findings:write".to_string();
+    }
+    // The migration interop canary makes live handshakes against a target.
+    if path.contains("/api/migration/canary") && write {
+        return "scans:write".to_string();
     }
     // Certificate-transparency monitoring runs a scan.
     if path.contains("/api/ct/") {

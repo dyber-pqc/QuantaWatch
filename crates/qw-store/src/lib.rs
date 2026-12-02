@@ -22,6 +22,8 @@ use qw_scanner::{
     confidence_of, evidence_of, FindingRecord, FindingStatus, ScanRecord, ScanResult, ScanTarget,
 };
 
+mod migration_program;
+
 pub const DEFAULT_TENANT: &str = "default";
 
 // ---- Alert types (live here so persistence owns them) ----
@@ -756,7 +758,7 @@ impl Store {
                                 .unwrap_or_else(|| e.to_string());
                             anyhow::anyhow!("postgres connect failed: {msg}")
                         })?
-                        .batch_execute(PG_SCHEMA)?;
+                        .batch_execute(&format!("{PG_SCHEMA}{}", migration_program::PG_SCHEMA))?;
                     let manager = PostgresConnectionManager::new(config, connector);
                     let pool = r2d2::Pool::builder()
                         .max_size(16)
@@ -991,6 +993,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_remediations_tenant ON remediations(tenant);
             "#,
         )?;
+        conn.execute_batch(migration_program::SQLITE_SCHEMA)?;
         Ok(Self::sqlite(conn))
     }
 
@@ -1027,6 +1030,7 @@ impl Store {
             CREATE TABLE audit_checkpoints (checkpoint_seq INTEGER PRIMARY KEY, content_hash TEXT NOT NULL, data TEXT NOT NULL);
             "#,
         )?;
+        conn.execute_batch(migration_program::SQLITE_SCHEMA)?;
         Ok(Self::sqlite(conn))
     }
 

@@ -330,6 +330,8 @@ pub async fn recompute_and_snapshot(
     crate::admin::slos::check_and_alert(state, tenant).await;
     // Record a crypto-agility governance snapshot (drift trend).
     crate::admin::governance::record_snapshot(state, tenant).await;
+    // Record a migration-program burn-down snapshot.
+    crate::admin::migration::record_snapshot(state, tenant).await;
 
     summary
 }

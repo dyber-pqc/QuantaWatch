@@ -539,6 +539,8 @@ fn admin_routes() -> Router<AppState> {
         .route("/api/webhooks/github", post(crate::admin::webhooks::github))
         .route("/api/webhooks/jira", post(crate::admin::webhooks::jira))
         .route("/api/webhooks/linear", post(crate::admin::webhooks::linear))
+        // Post-quantum migration program (waves, burn-down, canary, M-23-02).
+        .merge(crate::admin::migration::routes())
 }
 
 /// Combined router: proxy routes plus admin routes nested under `/admin`.
