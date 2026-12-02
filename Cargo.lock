@@ -5510,6 +5510,7 @@ dependencies = [
  "chrono",
  "hex",
  "jsonschema",
+ "qw-assurance",
  "qw-crypto",
  "qw-scanner",
  "qw-tee",
