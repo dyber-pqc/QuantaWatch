@@ -183,6 +183,43 @@ enum Commands {
         #[command(subcommand)]
         action: AdminAction,
     },
+    /// Vendor-neutral procurement (RFP) requirements for a device class:
+    /// CNSA 2.0 algorithms, FIPS 203/204 validated modules, crypto-agile
+    /// firmware, hybrid protocols, measured PQC performance
+    HardwareRequirements {
+        /// Device class: server, workstation, laptop, virtual_machine, bmc,
+        /// network_device, vpn_gateway, hsm, storage, embedded, other
+        #[arg(long)]
+        class: String,
+        /// Output format: md or json
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Rules file to use instead of the built-in rules
+        #[arg(long)]
+        rules: Option<PathBuf>,
+        /// Output file (defaults to stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Assess host-agent report(s) offline: can the hardware's crypto be fixed
+    /// in software, or must the device be replaced (and by when)?
+    HardwareAssess {
+        /// Agent report JSON file(s) (written with QW_OUT=<file>)
+        #[arg(required = true)]
+        reports: Vec<PathBuf>,
+        /// Rules file to use instead of the built-in rules
+        #[arg(long)]
+        rules: Option<PathBuf>,
+        /// Optional product catalog (capability id -> products you qualified)
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// Device in-service date (YYYY-MM-DD), for refresh timing
+        #[arg(long)]
+        in_service: Option<String>,
+        /// Output format: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// Show version and build info
     Version,
 }
@@ -1299,6 +1336,19 @@ async fn async_main() -> Result<()> {
                 println!("Password reset for '{username}'.");
             }
         },
+        Commands::HardwareRequirements {
+            class,
+            format,
+            rules,
+            output,
+        } => hardware_requirements(&class, &format, rules, output)?,
+        Commands::HardwareAssess {
+            reports,
+            rules,
+            catalog,
+            in_service,
+            format,
+        } => hardware_assess(&reports, rules, catalog, in_service, &format)?,
         Commands::Version => {
             println!("QuantaWatch CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("PQC: ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203)");
@@ -1459,4 +1509,120 @@ fn print_posture(summary: &qw_cbom::PostureSummary) {
             println!("  {status:<18} {count}");
         }
     }
+}
+
+fn hardware_engine(
+    rules: Option<PathBuf>,
+    catalog: Option<PathBuf>,
+) -> Result<qw_hardware::Engine> {
+    let cfg = qw_hardware::HardwareConfig {
+        rules_path: rules.map(|p| p.to_string_lossy().into_owned()),
+        catalog_path: catalog.map(|p| p.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    qw_hardware::Engine::from_config(&cfg)
+}
+
+fn hardware_requirements(
+    class: &str,
+    format: &str,
+    rules: Option<PathBuf>,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    let engine = hardware_engine(rules, None)?;
+    let doc = engine.requirements(class, chrono::Utc::now().date_naive())?;
+    let text = match format {
+        "md" | "markdown" => doc.to_markdown(),
+        "json" => serde_json::to_string_pretty(&doc)?,
+        other => anyhow::bail!("--format must be md or json, not '{other}'"),
+    };
+    match output {
+        Some(p) => {
+            std::fs::write(&p, text)?;
+            eprintln!("wrote {}", p.display());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
+fn hardware_assess(
+    reports: &[PathBuf],
+    rules: Option<PathBuf>,
+    catalog: Option<PathBuf>,
+    in_service: Option<String>,
+    format: &str,
+) -> Result<()> {
+    let engine = hardware_engine(rules, catalog)?;
+    let today = chrono::Utc::now().date_naive();
+    let over = match in_service {
+        Some(d) => Some(qw_hardware::DeviceOverride {
+            in_service_date: Some(
+                chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d")
+                    .map_err(|e| anyhow::anyhow!("--in-service {d}: {e}"))?,
+            ),
+            ..Default::default()
+        }),
+        None => None,
+    };
+    let mut out = Vec::new();
+    for path in reports {
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        let host = raw["hostname"].as_str().unwrap_or("host").to_string();
+        let dev = qw_hardware::facts::from_agent_inventory(&host, &host, &raw);
+        out.push(engine.assess(&dev, over.as_ref(), today));
+    }
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    for a in &out {
+        println!(
+            "{} [{}] - {} - {}",
+            a.name,
+            a.class_label,
+            a.verdict.as_str().to_uppercase(),
+            a.summary
+        );
+        let lc = &a.lifecycle;
+        println!(
+            "  priority {}  action by {}  replace before {}  (CNSA 2.0: {})",
+            lc.priority,
+            lc.action_by
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "-".into()),
+            lc.replace_before
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "-".into()),
+            lc.cnsa_category_label
+        );
+        println!("  {}", lc.rationale);
+        for f in &a.findings {
+            println!(
+                "  - [{}{}] {}: {}",
+                f.verdict.as_str(),
+                if f.advisory { ", advisory" } else { "" },
+                f.title,
+                f.reason
+            );
+            if let Some(fix) = &f.fix {
+                println!("      fix: {fix}");
+            }
+            for s in &f.sources {
+                println!("      source: {} <{}>", s.title, s.url);
+            }
+        }
+        for r in &a.recommendations {
+            println!(
+                "  requirement ({}): {} - {}",
+                r.kind, r.title, r.requirement
+            );
+            for c in &r.catalog_matches {
+                println!("      catalog: {}", c.name);
+            }
+        }
+        println!();
+    }
+    Ok(())
 }

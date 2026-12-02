@@ -74,9 +74,10 @@ pub async fn sync_assets(state: &AppState, tenant: &str) -> (usize, usize) {
                 "air-gapped: skipping public-cloud connector discovery"
             );
         }
-        // Kubernetes API discovery still runs (internal control plane).
+        // Kubernetes API and Redfish BMC discovery still run (internal
+        // control / management planes).
         for c in &state.config.connectors {
-            if matches!(c.connector_type.as_str(), "kubernetes" | "k8s") {
+            if matches!(c.connector_type.as_str(), "kubernetes" | "k8s" | "redfish") {
                 assets.extend(crate::cloud::discover(&state.http_client, c).await);
             }
         }

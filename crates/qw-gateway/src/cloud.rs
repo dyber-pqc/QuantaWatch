@@ -212,6 +212,7 @@ pub async fn discover(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
         "azure" => discover_azure(client, c).await,
         "gcp" => discover_gcp(client, c).await,
         "kubernetes" | "k8s" => discover_kubernetes(client, c).await,
+        "redfish" => crate::redfish::discover(client, c).await,
         _ => Vec::new(), // generic handled by endpoint-list expansion
     }
 }
@@ -220,7 +221,7 @@ pub async fn discover(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
 pub fn is_api_connector(connector_type: &str) -> bool {
     matches!(
         connector_type,
-        "aws" | "azure" | "gcp" | "kubernetes" | "k8s"
+        "aws" | "azure" | "gcp" | "kubernetes" | "k8s" | "redfish"
     ) || crate::connectors::handles(connector_type)
 }
 

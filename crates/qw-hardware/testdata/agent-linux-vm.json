@@ -1,0 +1,16 @@
+{
+  "hostname": "web-01",
+  "os": "Ubuntu 22.04.5 LTS",
+  "osKind": "linux",
+  "agentVersion": "qw-agent/2.0",
+  "scanMode": "passive",
+  "platform": {"family": "linux", "build": "5.15.0-125-generic", "arch": "x86_64", "virtualMachine": true, "elevated": true},
+  "tpm": {"present": false, "version": "2.0", "algorithms": [], "kind": "tpm"},
+  "secureBoot": {"enabled": false},
+  "osCrypto": {"provider": "OpenSSL 3.0.2", "mlKem": false, "mlDsa": false},
+  "hardware": {
+    "cpu": {"arch": "x86_64", "model": "Virtual CPU", "extensions": {"aes": true, "avx2": true}},
+    "memory": {"totalGiB": 3.8},
+    "firmware": {"type": "UEFI", "vendor": "Virtual Firmware", "version": "1.0", "releaseDate": "2014-02-06"}
+  }
+}

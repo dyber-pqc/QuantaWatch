@@ -19,6 +19,7 @@ fn credential_vars(connector_type: &str) -> &'static [&'static str] {
         "gcp" => &["GCP_ACCESS_TOKEN"],
         "azure" => &["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"],
         "kubernetes" | "k8s" => &[], // in-cluster SA or endpoints[0] + token_env tag
+        "redfish" => &["REDFISH_USERNAME", "REDFISH_PASSWORD"], // or user_env:/password_env: tags
         _ => &[],
     }
 }

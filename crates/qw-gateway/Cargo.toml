@@ -35,6 +35,7 @@ qw-integrations = { path = "../qw-integrations", version = "0.1" }
 qw-store = { path = "../qw-store", version = "0.1" }
 qw-graph = { path = "../qw-graph", version = "0.1" }
 qw-pki = { path = "../qw-pki", version = "0.1" }
+qw-hardware = { path = "../qw-hardware", version = "0.1" }
 
 axum.workspace = true
 tower.workspace = true

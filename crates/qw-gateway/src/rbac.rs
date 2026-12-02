@@ -46,6 +46,7 @@ pub const RBAC_RESOURCES: &[&str] = &[
     "onboarding",
     "risk",
     "stats",
+    "hardware",
 ];
 
 /// A resolved set of permission patterns. Patterns are `resource:action`, where
@@ -247,6 +248,14 @@ mod tests {
             "integrations:write"
         );
         assert_eq!(route_permission(&get, "/metrics"), "metrics:read");
+        assert_eq!(
+            route_permission(&get, "/api/hardware/requirements"),
+            "hardware:read"
+        );
+        assert_eq!(
+            route_permission(&Method::PUT, "/api/hardware/devices/x/override"),
+            "hardware:write"
+        );
         // Unknown -> admin-only.
         assert_eq!(route_permission(&get, "/api/nope"), "config:read");
     }

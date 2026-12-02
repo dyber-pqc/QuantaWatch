@@ -5261,6 +5261,7 @@ dependencies = [
  "qw-audit",
  "qw-cbom",
  "qw-crypto",
+ "qw-hardware",
  "qw-scanner",
  "qw-store",
  "qw-tee",
@@ -5342,6 +5343,7 @@ dependencies = [
  "qw-cbom",
  "qw-crypto",
  "qw-graph",
+ "qw-hardware",
  "qw-integrations",
  "qw-monitor",
  "qw-pki",
@@ -5382,6 +5384,18 @@ dependencies = [
  "qw-store",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "qw-hardware"
+version = "0.1.8"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]

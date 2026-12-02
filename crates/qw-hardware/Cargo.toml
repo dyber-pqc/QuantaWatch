@@ -1,0 +1,15 @@
+[package]
+name = "qw-hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Vendor-neutral hardware upgrade recommendations: capability rules, CNSA 2.0 lifecycle timing and procurement requirements"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+chrono = { workspace = true }
+regex = { workspace = true }
+anyhow = { workspace = true }

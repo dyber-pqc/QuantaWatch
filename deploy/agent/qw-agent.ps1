@@ -1228,6 +1228,124 @@ elseif (Test-Cmd 'go') { $goVer = ((Invoke-Native 'go' @('version') | Select-Obj
 if ($goVer) { Add-Runtime ([ordered]@{ name = 'go'; version = "$goVer"; source = 'path' }) }
 $report.runtimes = $runtimes.ToArray()
 
+# ------------------------------------------ hardware facts (upgrade engine) --
+# Local reads only (CIM / registry / CPU feature queries) - no network traffic.
+# Feeds the gateway's hardware upgrade engine: can this device's crypto be fixed
+# in software, or is it fixed in silicon / firmware? Unknown values are null.
+function Get-QwHardwareFacts {
+  $hw = [ordered]@{}
+  try {
+    $csys = Get-CimInstance Win32_ComputerSystem
+    $encl = @(Get-CimInstance Win32_SystemEnclosure) | Select-Object -First 1
+    $hw.system = [ordered]@{
+      manufacturer = "$($csys.Manufacturer)".Trim()
+      model        = "$($csys.Model)".Trim()
+      family       = "$($csys.SystemFamily)".Trim()
+      sku          = "$($csys.SystemSKUNumber)".Trim()
+      chassisTypes = @($encl.ChassisTypes | ForEach-Object { [int]$_ })
+    }
+    if ($csys.TotalPhysicalMemory) { $hw.memory = [ordered]@{ totalGiB = [math]::Round([double]$csys.TotalPhysicalMemory / 1GB, 2) } }
+  } catch { }
+
+  # CPU model and crypto extensions. Windows exposes SSE4.2/AVX/AVX2/AVX-512F
+  # and the Armv8 crypto extension through IsProcessorFeaturePresent; AES-NI,
+  # PCLMULQDQ and the Arm SHA flags come from .NET hardware intrinsics, which
+  # only PowerShell 7+ has - on Windows PowerShell 5.1 they stay null (unknown).
+  try {
+    $procs = @(Get-CimInstance Win32_Processor)
+    $p = $procs | Select-Object -First 1
+    $arch = switch ([int]$p.Architecture) { 0 { 'x86' } 5 { 'arm' } 9 { 'x86_64' } 12 { 'arm64' } default { "$($p.Architecture)" } }
+    $ext = [ordered]@{ aes = $null; pclmulqdq = $null; sha = $null; vaes = $null; avx2 = $null; avx512f = $null; sse42 = $null; arm_aes = $null; arm_pmull = $null; arm_sha1 = $null; arm_sha2 = $null; arm_sha3 = $null }
+    $src = New-Object System.Collections.Generic.List[string]
+    if ($langMode -eq 'FullLanguage') {
+      try {
+        if (-not ('QwCpuFeature' -as [type])) {
+          Add-Type -ErrorAction Stop -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class QwCpuFeature {
+  [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(uint feature);
+  public static bool Has(uint f) { return IsProcessorFeaturePresent(f); }
+}
+'@
+        }
+        if ($arch -like 'x86*') {
+          $ext.sse42 = [QwCpuFeature]::Has(38); $ext.avx2 = [QwCpuFeature]::Has(40); $ext.avx512f = [QwCpuFeature]::Has(41)
+        } elseif ($arch -like 'arm*') {
+          # PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE covers AES, PMULL, SHA1 and SHA2.
+          $c = [QwCpuFeature]::Has(30); $ext.arm_aes = $c; $ext.arm_pmull = $c; $ext.arm_sha1 = $c; $ext.arm_sha2 = $c
+        }
+        $src.Add('IsProcessorFeaturePresent')
+      } catch { }
+      if ($PSVersionTable.PSVersion.Major -ge 7) {
+        try {
+          if ($arch -like 'x86*') {
+            $ext.aes = [System.Runtime.Intrinsics.X86.Aes]::IsSupported
+            $ext.pclmulqdq = [System.Runtime.Intrinsics.X86.Pclmulqdq]::IsSupported
+            $ext.avx2 = [System.Runtime.Intrinsics.X86.Avx2]::IsSupported
+            try { $ext.avx512f = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch { }
+          } elseif ($arch -like 'arm*') {
+            $ext.arm_aes = [System.Runtime.Intrinsics.Arm.Aes]::IsSupported
+            $ext.arm_sha1 = [System.Runtime.Intrinsics.Arm.Sha1]::IsSupported
+            $ext.arm_sha2 = [System.Runtime.Intrinsics.Arm.Sha256]::IsSupported
+          }
+          $src.Add('.NET intrinsics')
+        } catch { }
+      }
+    }
+    $hw.cpu = [ordered]@{
+      arch              = $arch
+      vendor            = "$($p.Manufacturer)".Trim()
+      model             = "$($p.Name)".Trim()
+      sockets           = $procs.Count
+      cores             = [int](($procs | Measure-Object -Property NumberOfCores -Sum).Sum)
+      logicalProcessors = [int](($procs | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum)
+      extensions        = $ext
+      extensionsSource  = ($src -join ', ')
+    }
+  } catch { }
+
+  # Platform firmware (SMBIOS) and boot mode. firmware_type is set by Windows
+  # 8+ to 'UEFI' or 'Legacy'.
+  try {
+    $bios = @(Get-CimInstance Win32_BIOS) | Select-Object -First 1
+    $rd = $null; if ($bios.ReleaseDate) { try { $rd = ([datetime]$bios.ReleaseDate).ToString('yyyy-MM-dd') } catch { } }
+    $hw.firmware = [ordered]@{
+      type          = $(if ($env:firmware_type) { "$env:firmware_type" } else { $null })
+      vendor        = "$($bios.Manufacturer)".Trim()
+      version       = "$($bios.SMBIOSBIOSVersion)".Trim()
+      releaseDate   = $rd
+      smbiosVersion = $(if ($null -ne $bios.SMBIOSMajorVersion) { "$($bios.SMBIOSMajorVersion).$($bios.SMBIOSMinorVersion)" } else { $null })
+    }
+  } catch { }
+
+  # TPM identity, firmware and spec level (needs elevation, like Get-Tpm).
+  try {
+    $wt = Get-CimInstance -Namespace 'root/cimv2/security/microsofttpm' -ClassName Win32_Tpm -ErrorAction Stop
+    if ($wt) {
+      $sv = @("$($wt.SpecVersion)" -split ',' | ForEach-Object { $_.Trim() })
+      $hw.tpm = [ordered]@{
+        manufacturer    = "$($wt.ManufacturerIdTxt)".Trim()
+        manufacturerId  = $wt.ManufacturerId
+        firmwareVersion = "$($wt.ManufacturerVersion)".Trim()
+        specFamily      = $(if ($sv.Count -gt 0) { $sv[0] } else { $null })
+        specLevel       = $(if ($sv.Count -gt 1) { $sv[1] } else { $null })
+        specRevision    = $(if ($sv.Count -gt 2) { $sv[2] } else { $null })
+      }
+    }
+  } catch { }
+
+  # Smart-card readers / inserted cards (PIV tokens carry RSA/ECC keys on-card).
+  try {
+    $pnp = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='SmartCardReader' OR PNPClass='SmartCard'" -ErrorAction Stop)
+    $hw.securityDevices = [ordered]@{
+      smartcardReaders = @($pnp | Where-Object { $_.PNPClass -eq 'SmartCardReader' }).Count
+      smartcards       = @($pnp | Where-Object { $_.PNPClass -eq 'SmartCard' }).Count
+    }
+  } catch { }
+  return $hw
+}
+$report.hardware = Get-QwHardwareFacts
+
 $report.warnings = $warnings.ToArray()
 
 # ------------------------------------------------------------------ report --

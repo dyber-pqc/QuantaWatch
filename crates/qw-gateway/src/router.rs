@@ -455,6 +455,34 @@ fn admin_routes() -> Router<AppState> {
             "/api/endpoints/{id}",
             axum::routing::delete(crate::admin::endpoints_api::delete_endpoint),
         )
+        // Hardware upgrade engine (replace vs. software-upgradable, CNSA 2.0
+        // timing, vendor-neutral requirements). RBAC resource: hardware.
+        .route(
+            "/api/hardware",
+            get(crate::admin::hardware_api::list_hardware),
+        )
+        .route(
+            "/api/hardware/rules",
+            get(crate::admin::hardware_api::get_rules),
+        )
+        .route(
+            "/api/hardware/requirements",
+            get(crate::admin::hardware_api::requirements),
+        )
+        .route(
+            "/api/hardware/devices",
+            post(crate::admin::hardware_api::create_device),
+        )
+        .route(
+            "/api/hardware/devices/{id}",
+            get(crate::admin::hardware_api::get_device)
+                .delete(crate::admin::hardware_api::delete_device),
+        )
+        .route(
+            "/api/hardware/devices/{id}/override",
+            axum::routing::put(crate::admin::hardware_api::put_override)
+                .delete(crate::admin::hardware_api::delete_override),
+        )
         // UI-managed connections (external sources with stored secrets).
         .route(
             "/api/connections",

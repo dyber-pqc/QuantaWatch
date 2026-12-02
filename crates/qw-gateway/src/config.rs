@@ -78,6 +78,10 @@ pub struct GatewayConfig {
     /// Per-client rate limiting for the public listeners (on by default).
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
+    /// Hardware upgrade engine: rules file, optional product catalog, and
+    /// planned service life per device class (all optional).
+    #[serde(default)]
+    pub hardware: qw_hardware::HardwareConfig,
 }
 
 /// Per-client (per-IP) token-bucket rate limiting. Protects the in-path proxy
@@ -204,7 +208,7 @@ pub struct AssetConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectorConfig {
     pub name: String,
-    /// kubernetes | aws | azure | gcp | generic
+    /// kubernetes | aws | azure | gcp | redfish | generic
     pub connector_type: String,
     #[serde(default = "default_environment")]
     pub environment: String,
@@ -995,6 +999,7 @@ impl Default for GatewayConfig {
             connectors: Vec::new(),
             crypto_enforcement: CryptoEnforcementConfig::default(),
             rate_limit: RateLimitConfig::default(),
+            hardware: qw_hardware::HardwareConfig::default(),
         }
     }
 }

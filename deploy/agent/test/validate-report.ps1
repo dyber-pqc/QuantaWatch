@@ -26,6 +26,13 @@ Check ($r.scanMode -eq $Mode) "scanMode = $Mode"
 Check ($null -ne $r.listeners) 'listeners array present'
 Check (@($r.listeners).Count -gt 0) 'at least one listener observed'
 Check (@($r.runtimes).Count -gt 0) 'at least one runtime observed'
+# Hardware facts for the upgrade engine (no elevation needed for these).
+Check ($null -ne $r.hardware) 'hardware facts section present'
+Check ([bool]$r.hardware.cpu.model) "CPU model reported ($($r.hardware.cpu.model))"
+Check ($null -ne $r.hardware.cpu.extensions) 'CPU extension flags reported'
+if (-not $r.platform.virtualMachine -and $r.osKind -ne 'macos') {
+  Check ([bool]$r.hardware.firmware.version) "firmware version reported ($($r.hardware.firmware.vendor) $($r.hardware.firmware.version))"
+}
 
 if ($r.osKind -like 'windows*') {
   $p = $r.platform

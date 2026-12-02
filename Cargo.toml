@@ -16,6 +16,7 @@ members = [
     "crates/qw-pki",
     "crates/qw-tpm",
     "crates/qw-tee",
+    "crates/qw-hardware",
 ]
 
 [workspace.package]

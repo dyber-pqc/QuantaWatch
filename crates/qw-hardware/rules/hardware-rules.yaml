@@ -1,0 +1,889 @@
+# QuantaWatch hardware capability rules.
+#
+# Maps facts observed on a device (host agent, Redfish BMC inventory, or
+# operator-declared facts) to one of four verdicts:
+#
+#   replace              the crypto is fixed in silicon / ROM / an unsupported
+#                        platform and cannot be fixed in software
+#   software-upgradable  a firmware / OS / library update fixes it (see `fix`)
+#   unknown              the facts cannot settle it; the reason says what to ask
+#   no-action            the observed capability already meets the requirement
+#
+# Ground rules for editing this file (enforced by `cargo test -p qw-hardware`):
+#   * every rule has a non-empty `reason` and at least one `sources` entry that
+#     resolves to a public vendor or standards document in `sources:` below;
+#   * only encode what those documents state. If a capability cannot be
+#     verified, the verdict is `unknown` - never assume a device can or cannot
+#     gain post-quantum algorithms;
+#   * capabilities and procurement clauses describe requirements, never brands,
+#     vendors or products. Product mapping is the optional, operator-supplied
+#     catalog (hardware.catalog_path), which ships empty.
+#
+# Fact keys are documented in crates/qw-hardware/src/facts.rs. Condition
+# operators: equals, not_equals, in, matches (regex, case-insensitive), present,
+# contains, not_contains, version_lt, version_gte, lt, gte, before, on_or_after
+# (ISO date or "today"); combine with all / any / not.
+
+version: "2026-12-01"
+
+sources:
+  cnsa2-csa:
+    title: "NSA Cybersecurity Advisory: Announcing the Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)"
+    url: "https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF"
+  cnsa2-faq:
+    title: "NSA, The Commercial National Security Algorithm Suite 2.0 and Quantum Computing FAQ, v2.1 (December 2024)"
+    url: "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/1/CSI_CNSA_2.0_FAQ_.PDF"
+  nsm-10:
+    title: "National Security Memorandum 10 (NSM-10): Promoting U.S. Leadership in Quantum Computing While Mitigating Risks to Vulnerable Cryptographic Systems (May 2022)"
+    url: "https://bidenwhitehouse.archives.gov/briefing-room/statements-releases/2022/05/04/national-security-memorandum-on-promoting-united-states-leadership-in-quantum-computing-while-mitigating-risks-to-vulnerable-cryptographic-systems/"
+  nist-ir-8547:
+    title: "NIST IR 8547 (Initial Public Draft): Transition to Post-Quantum Cryptography Standards"
+    url: "https://csrc.nist.gov/pubs/ir/8547/ipd"
+  fips-203:
+    title: "FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)"
+    url: "https://csrc.nist.gov/pubs/fips/203/final"
+  fips-204:
+    title: "FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA)"
+    url: "https://csrc.nist.gov/pubs/fips/204/final"
+  sp-800-208:
+    title: "NIST SP 800-208: Recommendation for Stateful Hash-Based Signature Schemes (LMS, XMSS)"
+    url: "https://csrc.nist.gov/pubs/sp/800/208/final"
+  fips-140-3:
+    title: "FIPS 140-3: Security Requirements for Cryptographic Modules"
+    url: "https://csrc.nist.gov/pubs/fips/140-3/final"
+  cmvp:
+    title: "NIST Cryptographic Module Validation Program (CMVP)"
+    url: "https://csrc.nist.gov/projects/cryptographic-module-validation-program"
+  cavp:
+    title: "NIST Cryptographic Algorithm Validation Program (CAVP)"
+    url: "https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program"
+  sp-800-193:
+    title: "NIST SP 800-193: Platform Firmware Resiliency Guidelines"
+    url: "https://csrc.nist.gov/pubs/sp/800/193/final"
+  sp-800-78-5:
+    title: "NIST SP 800-78-5: Cryptographic Algorithms and Key Sizes for Personal Identity Verification"
+    url: "https://csrc.nist.gov/pubs/sp/800/78/5/final"
+  tcg-tpm12:
+    title: "TCG TPM Main Specification Level 2 Version 1.2 (Part 2: Structures)"
+    url: "https://trustedcomputinggroup.org/resource/tpm-main-specification/"
+  tcg-tpm20-lib:
+    title: "TCG Trusted Platform Module 2.0 Library Specification"
+    url: "https://trustedcomputinggroup.org/resource/tpm-library-specification/"
+  tcg-tpm20-pqc:
+    title: "TCG (2026-03-22): TPM 2.0 Library Specification v1.85 adds ML-KEM (incl. endorsement keys) and ML-DSA (incl. attestation keys)"
+    url: "https://trustedcomputinggroup.org/new-computing-specification-implements-pqc-measures-to-protect-users-from-quantum-attacks/"
+  uefi-spec:
+    title: "UEFI Specification (Secure Boot and Driver Signing; EFI_SIGNATURE_LIST signature types)"
+    url: "https://uefi.org/specifications"
+  ms-kb5025885:
+    title: "Microsoft KB5025885: Secure Boot certificate updates (Windows UEFI CA 2023)"
+    url: "https://support.microsoft.com/help/5025885"
+  ms-win11-specs:
+    title: "Microsoft: Windows 11 specifications and system requirements (TPM 2.0, UEFI Secure Boot capable, 4 GB RAM)"
+    url: "https://www.microsoft.com/en-us/windows/windows-11-specifications"
+  ms-win10-lifecycle:
+    title: "Microsoft Lifecycle: Windows 10 Home and Pro (end of support 2025-10-14)"
+    url: "https://learn.microsoft.com/en-us/lifecycle/products/windows-10-home-and-pro"
+  ms-pqc-ga:
+    title: "Microsoft (2025-11-18): Post-quantum cryptography APIs now generally available on Windows Server 2025, Windows 11 24H2/25H2 and .NET 10"
+    url: "https://techcommunity.microsoft.com/blog/microsoft-security-blog/post-quantum-cryptography-apis-now-generally-available-on-microsoft-platforms/4469093"
+  ms-mbr2gpt:
+    title: "Microsoft: MBR2GPT.EXE - convert a disk from MBR to GPT for UEFI boot"
+    url: "https://learn.microsoft.com/en-us/windows/deployment/mbr-to-gpt"
+  openssl-35:
+    title: "OpenSSL 3.5 series release notes (ML-KEM, ML-DSA, SLH-DSA; hybrid X25519MLKEM768 default key share)"
+    url: "https://openssl-library.org/news/openssl-3.5-notes"
+  intel-sdm:
+    title: "Intel 64 and IA-32 Architectures Software Developer's Manual (AES-NI, PCLMULQDQ, SHA, AVX2, AVX-512 CPUID feature flags)"
+    url: "https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html"
+  arm-arm:
+    title: "Arm Architecture Reference Manual for A-profile (FEAT_AES, FEAT_PMULL, FEAT_SHA256, FEAT_SHA3, FEAT_SHA512)"
+    url: "https://developer.arm.com/documentation/ddi0487/latest"
+  pq-crystals-kyber:
+    title: "CRYSTALS-Kyber / ML-KEM reference implementation (portable 'ref' and AVX2-optimized 'avx2' builds)"
+    url: "https://github.com/pq-crystals/kyber"
+  pq-crystals-dilithium:
+    title: "CRYSTALS-Dilithium / ML-DSA reference implementation (portable 'ref' and AVX2-optimized 'avx2' builds)"
+    url: "https://github.com/pq-crystals/dilithium"
+  dmtf-redfish-swinv:
+    title: "DMTF Redfish SoftwareInventory schema (Updateable: whether the Update Service can update this software)"
+    url: "https://redfish.dmtf.org/schemas/v1/SoftwareInventory.json"
+  dmtf-dsp0266:
+    title: "DMTF DSP0266: Redfish Specification"
+    url: "https://www.dmtf.org/dsp/DSP0266"
+  dmtf-spdm:
+    title: "DMTF DSP0274: Security Protocol and Data Model (SPDM) Specification"
+    url: "https://www.dmtf.org/dsp/DSP0274"
+  rfc-9370:
+    title: "RFC 9370: Multiple Key Exchanges in the Internet Key Exchange Protocol Version 2 (IKEv2)"
+    url: "https://www.rfc-editor.org/rfc/rfc9370"
+  rfc-9242:
+    title: "RFC 9242: Intermediate Exchange in the IKEv2 Protocol"
+    url: "https://www.rfc-editor.org/rfc/rfc9242"
+  ietf-ikev2-mlkem:
+    title: "IETF draft-ietf-ipsecme-ikev2-mlkem: Post-quantum Hybrid Key Exchange with ML-KEM in IKEv2"
+    url: "https://datatracker.ietf.org/doc/draft-ietf-ipsecme-ikev2-mlkem/"
+  ietf-tls-ecdhe-mlkem:
+    title: "IETF draft-ietf-tls-ecdhe-mlkem: Post-quantum hybrid ECDHE-MLKEM key agreement for TLS 1.3"
+    url: "https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/"
+  ietf-tls-mlkem:
+    title: "IETF draft-ietf-tls-mlkem: ML-KEM post-quantum key agreement for TLS 1.3"
+    url: "https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/"
+  ietf-ssh-mlkem:
+    title: "IETF draft-ietf-sshm-mlkem-hybrid-kex: PQ/T hybrid key exchange with ML-KEM in SSH"
+    url: "https://datatracker.ietf.org/doc/draft-ietf-sshm-mlkem-hybrid-kex/"
+  rfc-9881:
+    title: "RFC 9881: Algorithm Identifiers for ML-DSA in the Internet X.509 PKI"
+    url: "https://www.rfc-editor.org/rfc/rfc9881"
+  cyclonedx-cbom:
+    title: "CycloneDX Cryptography Bill of Materials (CBOM)"
+    url: "https://cyclonedx.org/capabilities/cbom/"
+
+# CNSA 2.0 transition timetable (NSA CSA + FAQ v2.1). The documents give years
+# ("support and prefer by 2025", "exclusively use by 2030"); a year is
+# interpreted as its last day so the date is the latest compliant point. Set
+# earlier dates here if your program plans to the start of the year.
+cnsa2:
+  sources: [cnsa2-csa, cnsa2-faq]
+  categories:
+    - id: software_firmware_signing
+      label: "Software and firmware signing"
+      support_prefer_by: 2025-12-31
+      exclusive_by: 2030-12-31
+    - id: web_cloud
+      label: "Web browsers / servers and cloud services"
+      support_prefer_by: 2025-12-31
+      exclusive_by: 2033-12-31
+    - id: traditional_networking
+      label: "Traditional networking equipment (VPNs, routers)"
+      support_prefer_by: 2026-12-31
+      exclusive_by: 2030-12-31
+    - id: operating_systems
+      label: "Operating systems"
+      support_prefer_by: 2027-12-31
+      exclusive_by: 2033-12-31
+    - id: niche_equipment
+      label: "Niche equipment (constrained devices, large PKI systems)"
+      support_prefer_by: 2030-12-31
+      exclusive_by: 2033-12-31
+    - id: custom_legacy
+      label: "Custom applications and legacy equipment (update or replace)"
+      exclusive_by: 2033-12-31
+  milestones:
+    - id: new_acquisitions
+      date: 2027-01-01
+      text: "New National Security System acquisitions must support CNSA 2.0 algorithms unless an exception is explicitly noted."
+      sources: [cnsa2-faq]
+    - id: phase_out
+      date: 2030-12-31
+      text: "Equipment and services that cannot support CNSA 2.0 must be phased out."
+      sources: [cnsa2-faq]
+    - id: mandatory
+      date: 2031-12-31
+      text: "CNSA 2.0 algorithm use becomes mandatory unless explicitly exempted."
+      sources: [cnsa2-faq]
+    - id: nss_quantum_resistant
+      date: 2035-12-31
+      text: "Goal: mitigate as much quantum risk as feasible across National Security Systems by 2035."
+      sources: [nsm-10]
+
+device_classes:
+  - { id: server, label: "Server", cnsa_category: operating_systems }
+  - { id: workstation, label: "Desktop / workstation", cnsa_category: operating_systems }
+  - { id: laptop, label: "Laptop / portable", cnsa_category: operating_systems }
+  - { id: virtual_machine, label: "Virtual machine", cnsa_category: operating_systems }
+  - { id: bmc, label: "Baseboard management controller", cnsa_category: software_firmware_signing }
+  - { id: network_device, label: "Router / switch / firewall", cnsa_category: traditional_networking }
+  - { id: vpn_gateway, label: "VPN gateway", cnsa_category: traditional_networking }
+  - { id: hsm, label: "Hardware security module", cnsa_category: niche_equipment }
+  - { id: storage, label: "Storage array / self-encrypting storage", cnsa_category: custom_legacy }
+  - { id: embedded, label: "Embedded / IoT / constrained device", cnsa_category: niche_equipment }
+  - { id: other, label: "Other", cnsa_category: custom_legacy }
+
+# Vendor-neutral capability requirements a replacement (or upgrade) must meet.
+capabilities:
+  - id: platform-root-of-trust-pqc
+    title: "Post-quantum platform root of trust"
+    requirement: "A TPM 2.0 (or equivalent root of trust) implementing the TCG TPM 2.0 Library Specification v1.85 or later with ML-KEM and ML-DSA enabled (including ML-KEM endorsement keys and ML-DSA attestation keys), a SHA-384 PCR bank, and field-updatable firmware whose updates are verified with a quantum-resistant signature (LMS/XMSS or ML-DSA)."
+    standards: ["TCG TPM 2.0 Library v1.85+", "FIPS 203", "FIPS 204", "NIST SP 800-208"]
+    sources: [tcg-tpm20-pqc, fips-203, fips-204, sp-800-208, cnsa2-csa]
+  - id: firmware-pqc-signing
+    title: "Quantum-resistant firmware and boot signing"
+    requirement: "Platform firmware that verifies boot components and firmware updates with LMS or XMSS (NIST SP 800-208) or ML-DSA-87 (FIPS 204), with rotatable (not fused) signing roots, anti-rollback protection, and a written vendor commitment to security firmware updates for the full planned service life."
+    standards: ["NIST SP 800-208", "FIPS 204", "NIST SP 800-193"]
+    sources: [sp-800-208, fips-204, sp-800-193, cnsa2-csa]
+  - id: os-pqc-support
+    title: "Operating system with validated PQC"
+    requirement: "Hardware that meets the published minimum requirements of an operating system release whose crypto provider offers ML-KEM-1024 and ML-DSA-87, with the module FIPS 140-3 validated (or in process) for FIPS 203/204."
+    standards: ["FIPS 203", "FIPS 204", "FIPS 140-3"]
+    sources: [fips-203, fips-204, fips-140-3, cnsa2-csa]
+  - id: cpu-crypto-acceleration
+    title: "CPU cryptographic acceleration"
+    requirement: "CPU with hardware AES and carry-less multiply (x86 AES-NI + PCLMULQDQ, or the Armv8 Cryptographic Extension), SHA-2 acceleration, and 256-bit or wider SIMD (or the Arm SHA-3 extension) so AES-256-GCM and ML-KEM/ML-DSA run at line rate; vendor-measured PQC handshake throughput at the planned load."
+    standards: ["FIPS 197 (AES-256)", "FIPS 203", "FIPS 204"]
+    sources: [intel-sdm, arm-arm, cnsa2-csa]
+  - id: hsm-pqc
+    title: "PQC-capable HSM"
+    requirement: "FIPS 140-3 Level 3 hardware security module with ML-KEM-1024, ML-DSA-87 and LMS/XMSS mechanisms in its validated (or in-process) boundary, exposed through a standard API, with field-updatable firmware so further algorithms can be added without hardware replacement."
+    standards: ["FIPS 140-3 Level 3", "FIPS 203", "FIPS 204", "NIST SP 800-208"]
+    sources: [fips-140-3, cmvp, fips-203, fips-204, sp-800-208, cnsa2-csa]
+  - id: vpn-hybrid
+    title: "Quantum-resistant VPN gateway"
+    requirement: "VPN gateway supporting hybrid IKEv2 key exchange (RFC 9370 multiple key exchanges over the RFC 9242 IKE_INTERMEDIATE exchange) with ML-KEM-1024, ML-DSA authentication, AES-256 for IPsec, field-updatable firmware, and vendor-measured tunnel set-up rate and throughput with PQC enabled."
+    standards: ["RFC 9370", "RFC 9242", "draft-ietf-ipsecme-ikev2-mlkem", "FIPS 203", "FIPS 204"]
+    sources: [rfc-9370, rfc-9242, ietf-ikev2-mlkem, fips-203, cnsa2-csa]
+  - id: network-pqc
+    title: "Quantum-resistant network equipment"
+    requirement: "Network equipment whose management and data-plane protocols (TLS 1.3, SSH, IKEv2/IPsec) support ML-KEM key establishment (hybrid during transition) and ML-DSA authentication, with firmware images signed with LMS/XMSS or ML-DSA and field-updatable crypto."
+    standards: ["draft-ietf-tls-ecdhe-mlkem", "draft-ietf-sshm-mlkem-hybrid-kex", "RFC 9370", "NIST SP 800-208"]
+    sources: [ietf-tls-ecdhe-mlkem, ietf-ssh-mlkem, rfc-9370, sp-800-208, cnsa2-csa]
+  - id: bmc-pqc
+    title: "Quantum-resistant out-of-band management"
+    requirement: "Management controller with signed, field-updatable firmware (LMS/XMSS or ML-DSA verification on the roadmap with a committed date), Redfish over TLS 1.3 with ML-KEM key establishment, and DMTF SPDM component attestation."
+    standards: ["DMTF DSP0266", "DMTF DSP0274", "NIST SP 800-208"]
+    sources: [dmtf-dsp0266, dmtf-spdm, sp-800-208, cnsa2-csa]
+  - id: crypto-accelerator-pqc
+    title: "PQC-capable cryptographic accelerator"
+    requirement: "Cryptographic accelerator or secure element implementing ML-KEM and ML-DSA (FIPS 203/204) with CAVP algorithm validation, and field-updatable firmware so algorithm sets can change without replacing silicon."
+    standards: ["FIPS 203", "FIPS 204", "CAVP"]
+    sources: [fips-203, fips-204, cavp, cnsa2-csa]
+  - id: smartcard-pqc
+    title: "PQC-capable authentication tokens"
+    requirement: "Smart cards / security keys whose applets can be updated to, or that ship with, the post-quantum algorithms NIST specifies for PIV once SP 800-78 adds them; until then, track token refresh against the CNSA 2.0 timeline."
+    standards: ["NIST SP 800-78"]
+    sources: [sp-800-78-5, cnsa2-faq]
+
+rules:
+  # ------------------------------------------------------------------ TPM --
+  - id: tpm-1.2-fixed-algorithms
+    component: tpm
+    title: "TPM 1.2: algorithm set fixed to RSA and SHA-1"
+    when: { fact: tpm.spec_family, equals: "1.2" }
+    verdict: replace
+    confidence: high
+    reason: "The TPM implements the TPM 1.2 specification, whose algorithms are fixed to RSA and SHA-1 with no algorithm agility. It cannot host ML-KEM, ML-DSA or a SHA-384 PCR bank; post-quantum support was added to the separate TPM 2.0 library specification (v1.85)."
+    capability: platform-root-of-trust-pqc
+    cnsa_category: custom_legacy
+    sources: [tcg-tpm12, tcg-tpm20-pqc, cnsa2-csa]
+
+  - id: tpm-2.0-pre-pqc-revision
+    component: tpm
+    title: "TPM 2.0 below library v1.85 (no PQC algorithms reported)"
+    when:
+      all:
+        - { fact: tpm.spec_family, equals: "2.0" }
+        - { not: { fact: tpm.pqc, equals: true } }
+        - any:
+            - { fact: tpm.spec_revision, version_lt: "1.85" }
+            - { fact: tpm.spec_revision, present: false }
+    verdict: unknown
+    confidence: medium
+    reason: "The TPM reports library revision {tpm.spec_revision} and no ML-KEM/ML-DSA algorithms. TCG added ML-KEM and ML-DSA in TPM 2.0 Library v1.85 (March 2026); TCG does not state that existing TPMs can be field-upgraded to it, so whether this part can gain PQC is vendor- and part-specific."
+    fix: "Ask the platform or TPM vendor whether a firmware update implementing TPM 2.0 Library v1.85 PQC (ML-KEM/ML-DSA) is available for this TPM. If none is committed, plan replacement at refresh with a v1.85+ root of trust."
+    capability: platform-root-of-trust-pqc
+    cnsa_category: custom_legacy
+    sources: [tcg-tpm20-pqc, tcg-tpm20-lib]
+
+  - id: tpm-2.0-pqc-revision-unverified
+    component: tpm
+    title: "TPM 2.0 at library v1.85+; PQC algorithms not confirmed"
+    when:
+      all:
+        - { fact: tpm.spec_family, equals: "2.0" }
+        - { fact: tpm.spec_revision, version_gte: "1.85" }
+        - { not: { fact: tpm.pqc, equals: true } }
+    verdict: unknown
+    confidence: medium
+    reason: "The TPM reports library revision {tpm.spec_revision}, the first revision that defines ML-KEM and ML-DSA, but the agent did not observe those algorithms in its capability list."
+    fix: "Query TPM2_GetCapability(TPM_CAP_ALGS) and confirm ML-KEM and ML-DSA are implemented and enabled."
+    capability: platform-root-of-trust-pqc
+    sources: [tcg-tpm20-pqc]
+
+  - id: tpm-pqc-present
+    component: tpm
+    title: "TPM reports ML-KEM / ML-DSA"
+    when: { fact: tpm.pqc, equals: true }
+    verdict: no-action
+    confidence: high
+    reason: "The TPM reports ML-KEM and/or ML-DSA algorithms (TPM 2.0 Library v1.85 PQC)."
+    sources: [tcg-tpm20-pqc]
+
+  - id: tpm-absent
+    component: tpm
+    title: "No TPM visible on a physical device"
+    when:
+      all:
+        - { fact: tpm.present, equals: false }
+        - { not: { fact: device.virtual, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "The operating system reports no TPM. The platform may have a firmware TPM that is disabled in setup, or no TPM at all; without one there is no hardware root of trust to carry post-quantum keys."
+    fix: "Check firmware setup for a disabled firmware/discrete TPM and enable it. If the platform has none, replace at refresh."
+    capability: platform-root-of-trust-pqc
+    cnsa_category: custom_legacy
+    sources: [tcg-tpm20-lib, tcg-tpm20-pqc]
+
+  - id: tpm-unobserved
+    component: tpm
+    title: "TPM state not reported"
+    when:
+      all:
+        - { fact: tpm.present, present: false }
+        - { fact: device.source, equals: "host-agent" }
+        - { not: { fact: device.virtual, equals: true } }
+    verdict: unknown
+    confidence: low
+    reason: "The host agent could not read the TPM (it usually needs to run elevated / as root), so the root of trust cannot be assessed."
+    fix: "Re-run the host agent elevated (Windows) or as root (Linux)."
+    sources: [tcg-tpm20-lib]
+
+  - id: pcr-sha1-only
+    component: tpm
+    title: "Measured boot uses only the SHA-1 PCR bank"
+    when:
+      all:
+        - { fact: tpm.spec_family, equals: "2.0" }
+        - { fact: measured_boot.pcr_bank, matches: "^\\s*SHA-?1\\s*$" }
+    verdict: software-upgradable
+    confidence: high
+    reason: "A TPM 2.0 is present but only the SHA-1 PCR bank is active. TPM 2.0 allocates PCR banks per hash algorithm (TPM2_PCR_Allocate); CNSA 2.0 requires SHA-384 or SHA-512."
+    fix: "Enable the SHA-256 (or SHA-384 where the TPM supports it) PCR bank in firmware setup / via PCR allocation, then reboot."
+    capability: platform-root-of-trust-pqc
+    cnsa_category: software_firmware_signing
+    sources: [tcg-tpm20-lib, cnsa2-csa]
+
+  # ---------------------------------------------- Secure Boot / firmware --
+  - id: secure-boot-ca-2023-missing
+    component: firmware
+    virtual_machines: true
+    title: "UEFI db lacks the 2023 Secure Boot CA"
+    when: { fact: secure_boot.ca2023, equals: false }
+    verdict: software-upgradable
+    confidence: high
+    reason: "The UEFI db does not trust the 'Windows UEFI CA 2023'. The 2011 Secure Boot CAs expire during 2026; boot managers and revocations signed under the 2023 CA will not be accepted until the db is updated."
+    fix: "Apply the Secure Boot certificate update described in KB5025885 (adds the 2023 CAs to db/KEK). If the firmware rejects the update, install the platform vendor's firmware update first."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [ms-kb5025885, uefi-spec]
+
+  - id: secure-boot-classical-chain
+    component: firmware
+    title: "Secure Boot chain verifies classical RSA signatures"
+    when: { fact: secure_boot.enabled, equals: true }
+    verdict: unknown
+    confidence: medium
+    reason: "UEFI Secure Boot verifies the boot chain with X.509/Authenticode signatures; the keys enrolled today are classical (RSA-2048). Verifying LMS/XMSS or ML-DSA signatures requires new platform firmware, so this is fixable only if the platform vendor ships it - CNSA 2.0 requires quantum-resistant firmware signing exclusively by 2030."
+    fix: "Ask the platform vendor for a firmware roadmap that verifies LMS/XMSS or ML-DSA signatures. If the platform is past end of support, record vendor_support_end so it is scheduled for replacement."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [uefi-spec, cnsa2-csa, sp-800-208]
+
+  - id: secure-boot-disabled
+    component: firmware
+    title: "UEFI firmware with Secure Boot disabled"
+    when:
+      all:
+        - { fact: secure_boot.enabled, equals: false }
+        - { fact: firmware.type, matches: "^uefi$" }
+    verdict: software-upgradable
+    confidence: high
+    reason: "The platform boots in UEFI mode but Secure Boot is off, so the boot chain is not signature-verified at all."
+    fix: "Enable Secure Boot in firmware setup (keys in standard mode)."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [uefi-spec]
+
+  - id: firmware-legacy-boot
+    component: firmware
+    title: "Legacy BIOS / CSM boot"
+    when: { fact: firmware.type, matches: "^(legacy|bios)$" }
+    verdict: unknown
+    confidence: medium
+    reason: "The OS booted through legacy BIOS (or a UEFI compatibility module), which has no Secure Boot. If the hardware is UEFI-capable this is a configuration change; if it is BIOS-only firmware the boot chain can never be signature-verified."
+    fix: "Convert the boot disk to GPT and switch the firmware to UEFI mode (Windows: MBR2GPT), then enable Secure Boot. If the firmware offers no UEFI mode, replace."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [uefi-spec, ms-mbr2gpt]
+
+  - id: firmware-stale
+    component: firmware
+    title: "Platform firmware not updated in five years or more"
+    advisory: true
+    when: { fact: firmware.age_years, gte: 5 }
+    verdict: unknown
+    confidence: low
+    reason: "The installed platform firmware is dated {firmware.release_date} ({firmware.age_years} years old). A platform that no longer receives firmware cannot gain quantum-resistant boot or update signing. (Five years is a review threshold, not a standard.)"
+    fix: "Check the vendor's support status. If firmware updates have ended, record vendor_support_end / firmware_updates_available=false for this device."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [sp-800-193, cnsa2-faq]
+
+  - id: vendor-support-ended
+    component: platform
+    title: "Vendor support has ended"
+    when: { fact: lifecycle.vendor_support_end, before: today }
+    verdict: replace
+    confidence: high
+    reason: "The operator recorded that vendor support ended on {lifecycle.vendor_support_end}. With no further firmware, the boot-chain, TPM and management-controller crypto stays classical; CNSA 2.0 requires equipment that cannot support it to be phased out."
+    capability: firmware-pqc-signing
+    cnsa_category: custom_legacy
+    sources: [cnsa2-faq, sp-800-193]
+
+  - id: firmware-updates-unavailable
+    component: platform
+    title: "No firmware updates available"
+    when: { fact: lifecycle.firmware_updates_available, equals: false }
+    verdict: replace
+    confidence: high
+    reason: "The operator recorded that no firmware updates are available for this device, so the crypto embedded in its firmware cannot move to quantum-resistant algorithms."
+    capability: firmware-pqc-signing
+    cnsa_category: custom_legacy
+    sources: [cnsa2-faq, sp-800-193]
+
+  - id: boot-root-fused-classical
+    component: firmware
+    title: "Fused classical boot-root key"
+    when:
+      all:
+        - { fact: crypto.boot_root_fused, equals: true }
+        - { fact: crypto.boot_root_key, matches: "rsa|ecdsa|ecc|ec-|p-?256|p-?384|p-?521" }
+    verdict: replace
+    confidence: high
+    reason: "The boot ROM verifies firmware against a classical {crypto.boot_root_key} key whose hash is fused into silicon. That root cannot be rotated to LMS/XMSS or ML-DSA in the field, so every firmware image stays forgeable by a cryptographically relevant quantum computer."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [cnsa2-csa, sp-800-208, sp-800-193]
+
+  # ------------------------------------------------ OS / platform fit ----
+  - id: windows10-no-tpm2
+    component: platform
+    title: "Windows 10 client without TPM 2.0"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.product_type, equals: workstation }
+        - { fact: os.build_number, lt: 22000 }
+        - any:
+            - { fact: tpm.present, equals: false }
+            - { fact: tpm.spec_family, equals: "1.2" }
+    verdict: replace
+    confidence: high
+    reason: "Windows 10 reached end of support on 2025-10-14, and the generally available ML-KEM/ML-DSA APIs ship on Windows 11 24H2/25H2 and Windows Server 2025. Windows 11 requires TPM 2.0, which this hardware does not have, so it cannot move to a supported client OS with PQC."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-win10-lifecycle, ms-win11-specs, ms-pqc-ga]
+
+  - id: windows10-low-memory
+    component: platform
+    title: "Windows 10 client below the Windows 11 memory minimum"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.product_type, equals: workstation }
+        - { fact: os.build_number, lt: 22000 }
+        - { fact: memory.gib, lt: 3.5 }
+    verdict: replace
+    confidence: high
+    reason: "The device has {memory.gib} GiB of memory; Windows 11 requires 4 GB, so it cannot move to the supported client OS that carries the ML-KEM/ML-DSA APIs."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-win11-specs, ms-pqc-ga]
+
+  - id: windows10-upgradable
+    component: os
+    virtual_machines: true
+    title: "Windows 10 client with TPM 2.0"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.product_type, equals: workstation }
+        - { fact: os.build_number, lt: 22000 }
+        - { fact: tpm.spec_family, equals: "2.0" }
+        - { not: { fact: memory.gib, lt: 3.5 } }
+    verdict: software-upgradable
+    confidence: medium
+    reason: "Windows 10 reached end of support on 2025-10-14. The device has TPM 2.0, so it may meet the Windows 11 requirements; the processor must also be on the supported list."
+    fix: "Upgrade to Windows 11 24H2 or later with the November 2025 or newer cumulative update (ML-KEM/ML-DSA in CNG). Confirm processor eligibility first; if the CPU is not supported, replace."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-win10-lifecycle, ms-win11-specs, ms-pqc-ga]
+
+  - id: windows11-pre-24h2
+    component: os
+    virtual_machines: true
+    title: "Windows 11 before 24H2"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.product_type, equals: workstation }
+        - { fact: os.build_number, gte: 22000 }
+        - { fact: os.build_number, lt: 26100 }
+    verdict: software-upgradable
+    confidence: high
+    reason: "This Windows 11 release (build {os.build_number}) predates 24H2; the generally available ML-KEM/ML-DSA CNG APIs ship on Windows 11 24H2 and 25H2."
+    fix: "Feature-update to Windows 11 24H2 or later and apply the November 2025 or newer cumulative update."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-pqc-ga]
+
+  - id: windows-server-pre-2025
+    component: os
+    virtual_machines: true
+    title: "Windows Server before 2025"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.product_type, in: [server, domain_controller] }
+        - { fact: os.build_number, lt: 26100 }
+    verdict: software-upgradable
+    confidence: medium
+    reason: "Windows Server build {os.build_number} predates Windows Server 2025, the first server release with the generally available ML-KEM/ML-DSA CNG APIs."
+    fix: "Upgrade to Windows Server 2025 with the November 2025 or newer cumulative update, after checking the hardware against the Windows Server 2025 requirements."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-pqc-ga]
+
+  - id: windows-pqc-update-missing
+    component: os
+    virtual_machines: true
+    title: "Windows release supports PQC but the CNG providers are absent"
+    when:
+      all:
+        - { fact: os.family, equals: windows }
+        - { fact: os.build_number, gte: 26100 }
+        - { fact: os.pqc_kem, equals: false }
+    verdict: software-upgradable
+    confidence: high
+    reason: "This Windows build can carry the ML-KEM/ML-DSA CNG providers, but the agent could not open them."
+    fix: "Install the November 2025 or newer cumulative update."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [ms-pqc-ga]
+
+  - id: linux-openssl-no-pqc
+    component: os
+    virtual_machines: true
+    title: "System OpenSSL without ML-KEM / ML-DSA"
+    when:
+      all:
+        - { fact: os.family, equals: linux }
+        - { fact: os.pqc_kem, equals: false }
+    verdict: software-upgradable
+    confidence: high
+    reason: "The system OpenSSL does not list ML-KEM. OpenSSL 3.5 added ML-KEM, ML-DSA and SLH-DSA and prefers the hybrid X25519MLKEM768 key share by default."
+    fix: "Move to a distribution release that ships OpenSSL 3.5 or later (or an equivalent PQC-capable provider)."
+    capability: os-pqc-support
+    cnsa_category: operating_systems
+    sources: [openssl-35]
+
+  # ----------------------------------------------------------------- CPU --
+  - id: cpu-no-aes
+    component: cpu
+    title: "No hardware AES instructions"
+    advisory: true
+    when:
+      any:
+        - { fact: cpu.ext.aes, equals: false }
+        - { fact: cpu.ext.arm_aes, equals: false }
+    verdict: unknown
+    confidence: medium
+    reason: "The CPU does not report hardware AES instructions (x86 AES-NI / Armv8 FEAT_AES). CNSA 2.0 requires AES-256; software AES works but is slower and must be constant-time. Whether that is acceptable depends on the device's traffic."
+    fix: "Measure AES-256-GCM throughput at peak load; replace at refresh if it is the bottleneck."
+    capability: cpu-crypto-acceleration
+    sources: [intel-sdm, arm-arm, cnsa2-csa]
+
+  - id: cpu-no-avx2
+    component: cpu
+    title: "x86 CPU without AVX2"
+    advisory: true
+    when:
+      all:
+        - { fact: cpu.arch, equals: x86_64 }
+        - { fact: cpu.ext.avx2, equals: false }
+    verdict: unknown
+    confidence: low
+    reason: "The CPU lacks AVX2. The reference ML-KEM and ML-DSA projects ship AVX2-optimized builds alongside portable C; without AVX2 the portable code path is used. PQC still works - the question is performance at the device's load."
+    fix: "Benchmark PQC handshakes / signatures on this hardware at peak load before relying on it for PQC termination."
+    capability: cpu-crypto-acceleration
+    sources: [intel-sdm, pq-crystals-kyber, pq-crystals-dilithium]
+
+  - id: cpu-arm-no-sha3
+    component: cpu
+    title: "Arm CPU without the SHA-3 extension"
+    advisory: true
+    when:
+      all:
+        - { fact: cpu.arch, in: [arm64, aarch64] }
+        - { fact: cpu.ext.arm_sha3, equals: false }
+    verdict: unknown
+    confidence: low
+    reason: "The CPU does not report FEAT_SHA3. ML-KEM and ML-DSA use SHAKE/SHA-3 (Keccak) internally, which FEAT_SHA3 accelerates; without it Keccak runs in general-purpose code."
+    fix: "Benchmark PQC operations at peak load on this hardware."
+    capability: cpu-crypto-acceleration
+    sources: [arm-arm, fips-203, fips-204]
+
+  # ------------------------------------- accelerators / HSMs / appliances --
+  - id: accelerator-fixed-classical
+    component: crypto_hardware
+    title: "Fixed-function crypto hardware without ML-KEM / ML-DSA"
+    when:
+      all:
+        - { fact: crypto.hw_algorithms, present: true }
+        - { fact: crypto.hw_algorithms, not_contains: "ML-KEM" }
+        - { fact: crypto.firmware_updatable, equals: false }
+    verdict: replace
+    confidence: high
+    reason: "The device's crypto hardware implements {crypto.hw_algorithms} - no ML-KEM - and its firmware cannot be updated, so the algorithm set is fixed."
+    capability:
+      hsm: hsm-pqc
+      vpn_gateway: vpn-hybrid
+      network_device: network-pqc
+      default: crypto-accelerator-pqc
+    cnsa_category: niche_equipment
+    sources: [fips-203, fips-204, cnsa2-faq]
+
+  - id: accelerator-updatable-no-pqc
+    component: crypto_hardware
+    title: "Updatable crypto hardware without ML-KEM / ML-DSA today"
+    when:
+      all:
+        - { fact: crypto.hw_algorithms, present: true }
+        - { fact: crypto.hw_algorithms, not_contains: "ML-KEM" }
+        - { not: { fact: crypto.firmware_updatable, equals: false } }
+    verdict: unknown
+    confidence: medium
+    reason: "The device's crypto hardware implements {crypto.hw_algorithms} and no ML-KEM. Its firmware can be updated, but only the vendor can say whether an update will add ML-KEM/ML-DSA (and whether the hardware has the memory for them)."
+    fix: "Ask the vendor for a firmware release adding ML-KEM-1024 and ML-DSA-87 within its validated boundary, with a date. If none, plan replacement before the CNSA 2.0 deadline."
+    capability:
+      hsm: hsm-pqc
+      vpn_gateway: vpn-hybrid
+      network_device: network-pqc
+      default: crypto-accelerator-pqc
+    cnsa_category: niche_equipment
+    sources: [fips-203, fips-204, cnsa2-faq]
+
+  - id: accelerator-pqc-present
+    component: crypto_hardware
+    title: "Crypto hardware implements ML-KEM and ML-DSA"
+    when:
+      all:
+        - { fact: crypto.hw_algorithms, contains: "ML-KEM" }
+        - { fact: crypto.hw_algorithms, contains: "ML-DSA" }
+    verdict: no-action
+    confidence: medium
+    reason: "The declared algorithm set includes ML-KEM and ML-DSA. Confirm the parameter sets (ML-KEM-1024 / ML-DSA-87 for CNSA 2.0) and their validation status."
+    sources: [fips-203, fips-204, cmvp]
+
+  # ------------------------------------------------- BMC (Redfish) -------
+  - id: bmc-firmware-classical
+    component: bmc
+    title: "Baseboard management controller"
+    when: { fact: bmc.present, equals: true }
+    verdict: unknown
+    confidence: medium
+    reason: "A management controller (firmware {bmc.firmware_version}) runs its own TLS stack and verifies its own firmware updates, independent of the host OS. Whether it can gain ML-KEM TLS and quantum-resistant update signing depends on the vendor's firmware roadmap."
+    fix: "Keep BMC firmware current and ask the vendor for its PQC roadmap (TLS key exchange, firmware signing, SPDM). Restrict the management network meanwhile."
+    capability: bmc-pqc
+    cnsa_category: software_firmware_signing
+    sources: [dmtf-dsp0266, dmtf-spdm, cnsa2-csa]
+
+  - id: firmware-component-not-updatable
+    component: firmware
+    title: "Firmware components the Update Service cannot update"
+    when: { fact: fw.not_updateable, present: true }
+    verdict: unknown
+    confidence: low
+    reason: "Redfish reports these components as not updatable by its Update Service: {fw.not_updateable}. If no other update path exists, any crypto in them (signature verification, device keys) is fixed."
+    fix: "Confirm with the vendor whether these components have another update path."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [dmtf-redfish-swinv]
+
+  # -------------------------------------------------------- tokens --------
+  - id: smartcard-readers-present
+    component: security_devices
+    title: "Smart-card readers attached"
+    advisory: true
+    when: { fact: security_devices.smartcard_readers, gte: 1 }
+    verdict: unknown
+    confidence: low
+    reason: "{security_devices.smartcard_readers} smart-card reader(s) are attached. PIV algorithms (SP 800-78-5) are RSA and ECC; the cards in use will need a PQC-capable successor once NIST specifies PQC for PIV."
+    fix: "Inventory the card/token population separately and track its refresh against the CNSA 2.0 timeline."
+    capability: smartcard-pqc
+    sources: [sp-800-78-5, cnsa2-faq]
+
+  # ----------------------------------------------------------- VMs --------
+  - id: virtual-machine
+    component: platform
+    virtual_machines: true
+    title: "Virtual machine"
+    advisory: true
+    when: { fact: device.virtual, equals: true }
+    verdict: no-action
+    confidence: high
+    reason: "This is a virtual machine: its TPM and firmware are virtual, provided by the hypervisor host. Assess the host hardware; the VM itself is upgraded in software."
+    sources: [tcg-tpm20-lib]
+
+# Vendor-neutral procurement (RFP) language. `{class_label}` is replaced with
+# the device class label.
+procurement:
+  common:
+    - id: ALG-1
+      level: SHALL
+      text: "The {class_label} SHALL support the CNSA 2.0 algorithms for every cryptographic function it performs: ML-KEM-1024 (FIPS 203) for key establishment, ML-DSA-87 (FIPS 204) for signatures, LMS or XMSS (NIST SP 800-208) for software/firmware signing, AES-256 for symmetric encryption, and SHA-384 or SHA-512 for hashing."
+      rationale: "CNSA 2.0 algorithm suite and parameter sets."
+      sources: [cnsa2-csa, fips-203, fips-204, sp-800-208]
+    - id: ALG-2
+      level: SHALL
+      text: "During the transition the {class_label} SHALL support hybrid key establishment that combines ML-KEM with a classical key exchange for each network protocol it terminates, and SHALL allow classical-only modes to be disabled by configuration."
+      rationale: "Hybrid modes protect against harvest-now-decrypt-later while interoperability matures; classical-only must be removable before CNSA 2.0 exclusive-use dates."
+      sources: [cnsa2-faq, ietf-tls-ecdhe-mlkem, rfc-9370]
+    - id: VAL-1
+      level: SHALL
+      text: "Cryptography SHALL be performed in a module holding a FIPS 140-3 validation certificate (CMVP), or listed as in process, whose approved algorithms include ML-KEM and ML-DSA with CAVP algorithm certificates for FIPS 203 and FIPS 204. The vendor SHALL provide the certificate numbers."
+      rationale: "Validated implementations, not self-asserted support."
+      sources: [fips-140-3, cmvp, cavp, fips-203, fips-204]
+    - id: AGL-1
+      level: SHALL
+      text: "Cryptographic algorithms, parameter sets and protocol groups SHALL be configurable, and new algorithms SHALL be deliverable by field firmware/software update without hardware replacement. The vendor SHALL disclose every cryptographic root that is immutable (ROM, fuses, OTP) and the algorithm it uses."
+      rationale: "Crypto agility; immutable classical roots force hardware replacement."
+      sources: [nist-ir-8547, sp-800-193]
+    - id: FW-1
+      level: SHALL
+      text: "Firmware and software updates SHALL be signed and verified before installation with anti-rollback protection. Verification SHALL support LMS or XMSS (NIST SP 800-208) or ML-DSA, or the vendor SHALL commit in writing to a field update adding it before 2030-12-31."
+      rationale: "CNSA 2.0 requires quantum-resistant software/firmware signing exclusively by 2030."
+      sources: [cnsa2-csa, sp-800-208, sp-800-193]
+    - id: PERF-1
+      level: SHALL
+      text: "The vendor SHALL provide measured performance with the post-quantum configuration enabled - handshakes or tunnel set-ups per second, latency (p50 and p99) and throughput at the offered load - for the exact model and firmware proposed, with the test method, so results can be reproduced at acceptance."
+      rationale: "PQC keys, ciphertexts and signatures are larger than classical ones (FIPS 203/204); capacity must be demonstrated, not assumed."
+      sources: [fips-203, fips-204]
+    - id: LIFE-1
+      level: SHALL
+      text: "The vendor SHALL commit to security firmware/software updates for at least the planned service life and SHALL give at least 24 months' notice of end of support."
+      rationale: "A device that stops receiving firmware cannot follow the CNSA 2.0 transition."
+      sources: [cnsa2-faq, sp-800-193]
+    - id: CBOM-1
+      level: SHOULD
+      text: "The vendor SHOULD deliver a machine-readable cryptographic bill of materials (CycloneDX CBOM) listing the algorithms, key sizes, protocols and crypto libraries in the delivered firmware/software, updated with each release."
+      rationale: "Inventory is the precondition for crypto migration."
+      sources: [cyclonedx-cbom, nist-ir-8547]
+    - id: ACQ-1
+      level: SHALL
+      text: "For National Security Systems, equipment acquired on or after 2027-01-01 SHALL support CNSA 2.0 algorithms unless an exception is explicitly granted."
+      rationale: "CNSA 2.0 acquisition milestone."
+      sources: [cnsa2-faq]
+  classes:
+    server:
+      - id: RoT-1
+        level: SHALL
+        text: "The platform SHALL include a TPM 2.0 (or equivalent root of trust) conforming to the TCG TPM 2.0 Library Specification v1.85 or later with ML-KEM and ML-DSA enabled, or the vendor SHALL commit in writing to a field firmware update delivering them, with a date."
+        rationale: "TPM-held keys and attestation must move to PQC."
+        sources: [tcg-tpm20-pqc]
+      - id: RoT-2
+        level: SHALL
+        text: "Measured boot SHALL support a SHA-384 PCR bank."
+        rationale: "CNSA 2.0 hash requirement."
+        sources: [tcg-tpm20-lib, cnsa2-csa]
+      - id: BOOT-1
+        level: SHALL
+        text: "UEFI Secure Boot (or equivalent verified boot) SHALL be supported, with a vendor roadmap to verify LMS/XMSS or ML-DSA signatures and no fused classical-only boot root."
+        rationale: "Boot-chain signatures are firmware-signing (2030) scope."
+        sources: [uefi-spec, cnsa2-csa]
+      - id: BMC-1
+        level: SHALL
+        text: "Out-of-band management SHALL offer Redfish over TLS 1.3 with ML-KEM key establishment (or a dated roadmap to it), signed field-updatable controller firmware, and DMTF SPDM component attestation."
+        rationale: "The management controller is an independent crypto surface."
+        sources: [dmtf-dsp0266, dmtf-spdm, ietf-tls-ecdhe-mlkem]
+      - id: CPU-1
+        level: SHALL
+        text: "CPUs SHALL provide hardware AES and carry-less multiply, SHA-2 acceleration, and 256-bit or wider SIMD (or the Arm SHA-3 extension)."
+        rationale: "AES-256 and PQC throughput at line rate."
+        sources: [intel-sdm, arm-arm]
+    workstation:
+      - id: RoT-1
+        level: SHALL
+        text: "The device SHALL include a TPM 2.0 conforming to the TCG TPM 2.0 Library Specification v1.85 or later with ML-KEM and ML-DSA enabled, or a written vendor commitment to a dated field firmware update delivering them."
+        rationale: "Device keys, disk-encryption protectors and attestation are TPM-rooted."
+        sources: [tcg-tpm20-pqc]
+      - id: BOOT-1
+        level: SHALL
+        text: "The device SHALL ship in UEFI mode with Secure Boot enabled, trust the current (2023) Secure Boot certificate authorities, and have a vendor roadmap to verify LMS/XMSS or ML-DSA signatures."
+        rationale: "Boot-chain signing is in CNSA 2.0 firmware-signing scope."
+        sources: [uefi-spec, ms-kb5025885, cnsa2-csa]
+      - id: OS-1
+        level: SHALL
+        text: "The hardware SHALL meet the minimum requirements of the operating system release the organization will run through the device's planned service life, where that release provides FIPS 140-3 validated ML-KEM and ML-DSA."
+        rationale: "Hardware that cannot take the PQC-capable OS must be replaced early."
+        sources: [fips-140-3, cnsa2-csa]
+    laptop:
+      - id: RoT-1
+        level: SHALL
+        text: "The device SHALL include a TPM 2.0 conforming to the TCG TPM 2.0 Library Specification v1.85 or later with ML-KEM and ML-DSA enabled, or a written vendor commitment to a dated field firmware update delivering them."
+        rationale: "Device keys, disk-encryption protectors and attestation are TPM-rooted."
+        sources: [tcg-tpm20-pqc]
+      - id: BOOT-1
+        level: SHALL
+        text: "The device SHALL ship in UEFI mode with Secure Boot enabled, trust the current (2023) Secure Boot certificate authorities, and have a vendor roadmap to verify LMS/XMSS or ML-DSA signatures."
+        rationale: "Boot-chain signing is in CNSA 2.0 firmware-signing scope."
+        sources: [uefi-spec, ms-kb5025885, cnsa2-csa]
+    vpn_gateway:
+      - id: VPN-1
+        level: SHALL
+        text: "The gateway SHALL support IKEv2 multiple key exchanges (RFC 9370) using the IKE_INTERMEDIATE exchange (RFC 9242) with ML-KEM-1024, and IPsec with AES-256-GCM."
+        rationale: "Standards-track hybrid post-quantum IKEv2."
+        sources: [rfc-9370, rfc-9242, ietf-ikev2-mlkem, cnsa2-csa]
+      - id: VPN-2
+        level: SHALL
+        text: "Peer and gateway authentication SHALL support ML-DSA certificates (RFC 9881)."
+        rationale: "Authentication must also leave RSA/ECDSA before the exclusive-use date."
+        sources: [rfc-9881, fips-204]
+      - id: VPN-3
+        level: SHALL
+        text: "The vendor SHALL state the maximum tunnel set-up rate and aggregate throughput with ML-KEM-1024 enabled, measured on the proposed model."
+        rationale: "Larger PQC payloads change capacity."
+        sources: [fips-203]
+    network_device:
+      - id: NET-1
+        level: SHALL
+        text: "Management-plane protocols (TLS 1.3, SSH) SHALL support ML-KEM key establishment (hybrid during transition) and ML-DSA authentication."
+        rationale: "Management sessions carry credentials and configuration."
+        sources: [ietf-tls-ecdhe-mlkem, ietf-tls-mlkem, ietf-ssh-mlkem, rfc-9881]
+      - id: NET-2
+        level: SHALL
+        text: "Any IPsec / MACsec / TLS data-plane function SHALL support ML-KEM-1024 key establishment (for IKEv2: RFC 9370 with RFC 9242)."
+        rationale: "Traditional networking equipment: CNSA 2.0 exclusive by 2030."
+        sources: [rfc-9370, rfc-9242, cnsa2-csa]
+    hsm:
+      - id: HSM-1
+        level: SHALL
+        text: "The HSM SHALL hold a FIPS 140-3 Level 3 (or higher) validation, or be listed as in process, with ML-KEM-1024, ML-DSA-87 and LMS/XMSS inside the validated boundary."
+        rationale: "Keys protected for decades must be PQC-capable inside the boundary."
+        sources: [fips-140-3, cmvp, fips-203, fips-204, sp-800-208]
+      - id: HSM-2
+        level: SHALL
+        text: "PQC mechanisms SHALL be exposed through a standard cryptographic API, and key wrapping for export/backup SHALL use AES-256."
+        rationale: "Avoid proprietary lock-in; keep wrapped keys quantum-resistant."
+        sources: [cnsa2-csa]
+      - id: HSM-3
+        level: SHALL
+        text: "The vendor SHALL publish ML-DSA-87 signing and ML-KEM-1024 decapsulation rates for the proposed model."
+        rationale: "Capacity planning for PKI and key-management workloads."
+        sources: [fips-203, fips-204]
+    storage:
+      - id: STO-1
+        level: SHALL
+        text: "Data-at-rest encryption SHALL use AES-256, and any key-management or replication link SHALL use ML-KEM-1024 key establishment (hybrid during transition)."
+        rationale: "Symmetric AES-256 remains CNSA 2.0; key transport must move to PQC."
+        sources: [cnsa2-csa, fips-203]
+    embedded:
+      - id: EMB-1
+        level: SHALL
+        text: "The vendor SHALL demonstrate that the device has the memory, flash and compute to run ML-KEM-1024 and ML-DSA-87 (or LMS/XMSS verification for firmware) at the required rate, and SHALL state the measured figures."
+        rationale: "Constrained devices are where PQC sizes most often do not fit."
+        sources: [fips-203, fips-204, sp-800-208]
+      - id: EMB-2
+        level: SHALL
+        text: "Secure boot SHALL verify firmware with LMS/XMSS or ML-DSA, and the root of trust SHALL be updatable or already quantum-resistant at delivery."
+        rationale: "Niche equipment: CNSA 2.0 exclusive by 2033; fused classical roots cannot be fixed later."
+        sources: [sp-800-208, cnsa2-csa]

@@ -557,6 +557,96 @@ for d in /usr/share/dotnet/shared/Microsoft.NETCore.App/* /usr/lib/dotnet/shared
   [ -d "$d" ] && add_rt dotnet "$(basename "$d")" "" "$d" path
 done
 
+# ------------------------------------------- hardware facts (upgrade engine) --
+# Local reads only (sysfs / procfs / sysctl / system_profiler / read-only TPM
+# GetCapability) - no network traffic. Feeds the gateway's hardware upgrade
+# engine: can this device's crypto be fixed in software, or is it fixed in
+# silicon / firmware? Unknown values are reported as null.
+jfloat() { case "$1" in ''|*[!0-9.]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }
+hw_has() { for _f in "$@"; do case " $HW_FLAGS " in *" $_f "*) echo true; return ;; esac; done; echo false; }
+HW_MANU=""; HW_MODEL=""; HW_FAMILY=""; HW_CHASSIS=""; HW_CPU_MODEL=""; HW_CPU_VENDOR=""
+HW_FLAGS=""; HW_FLAGS_SRC=""; HW_MEM=""; FW_TYPE=""; FW_VENDOR=""; FW_VER=""; FW_DATE=""
+HT_FAM=""; HT_REV=""; HT_MANU=""; HT_FW=""; HT_ALGS=""; HW_SC=""
+if [ "$OSKIND" = linux ]; then
+  dmi() { [ -r "/sys/class/dmi/id/$1" ] && tr -d '\n' < "/sys/class/dmi/id/$1" 2>/dev/null; }
+  HW_MANU=$(dmi sys_vendor); HW_MODEL=$(dmi product_name); HW_FAMILY=$(dmi product_family)
+  HW_CHASSIS=$(dmi chassis_type)
+  FW_VENDOR=$(dmi bios_vendor); FW_VER=$(dmi bios_version); _d=$(dmi bios_date)
+  # SMBIOS dates are MM/DD/YYYY.
+  case "$_d" in
+    [0-9][0-9]/[0-9][0-9]/[0-9][0-9][0-9][0-9]) FW_DATE="$(echo "$_d" | cut -d/ -f3)-$(echo "$_d" | cut -d/ -f1)-$(echo "$_d" | cut -d/ -f2)" ;;
+  esac
+  if [ -d /sys/firmware/efi ]; then FW_TYPE=UEFI; elif [ -n "$FW_VENDOR" ]; then FW_TYPE=Legacy; fi
+  HW_CPU_MODEL=$(awk -F': *' '/^model name/{print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  HW_CPU_VENDOR=$(awk -F': *' '/^vendor_id/{print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  if [ -z "$HW_CPU_MODEL" ] && have lscpu; then HW_CPU_MODEL=$(lscpu 2>/dev/null | awk -F': *' '/^Model name/{print $2; exit}'); fi
+  HW_FLAGS=$(awk -F': *' '/^(flags|Features)[[:space:]]*:/{print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  [ -n "$HW_FLAGS" ] && HW_FLAGS_SRC=/proc/cpuinfo
+  _m=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+  [ -n "$_m" ] && HW_MEM=$(awk -v k="$_m" 'BEGIN{printf "%.2f", k/1048576}')
+  if [ "${TPM_PRESENT:-false}" = true ]; then
+    HT_FAM="${TPM_VER:-}"; [ "$HT_FAM" = "1.0" ] && HT_FAM=1.2
+    if have tpm2_getcap; then
+      # TPM2_PT_* fixed properties: spec revision, vendor id, firmware version.
+      _pf=$(run_to 5 tpm2_getcap properties-fixed 2>/dev/null | awk '
+        /^TPM2_PT_/ { k=$1; sub(/:$/, "", k) }
+        /^[[:space:]]+raw:/ { raw[k]=$2 }
+        /^[[:space:]]+value:/ { v=$0; sub(/.*value:[[:space:]]*/, "", v); gsub(/"/, "", v); val[k]=v }
+        END { printf "%s|%s|%s|%s|%s", val["TPM2_PT_REVISION"], raw["TPM2_PT_REVISION"], val["TPM2_PT_MANUFACTURER"], raw["TPM2_PT_FIRMWARE_VERSION_1"], raw["TPM2_PT_FIRMWARE_VERSION_2"] }')
+      HT_REV=$(echo "$_pf" | cut -d'|' -f1); _rr=$(echo "$_pf" | cut -d'|' -f2)
+      HT_MANU=$(echo "$_pf" | cut -d'|' -f3)
+      _f1=$(echo "$_pf" | cut -d'|' -f4); _f2=$(echo "$_pf" | cut -d'|' -f5)
+      if [ -z "$HT_REV" ] && [ -n "$_rr" ]; then
+        HT_REV=$(awk -v r="$(printf '%d' "$_rr" 2>/dev/null)" 'BEGIN{ if (r > 0) printf "%.2f", r/100 }')
+      fi
+      if [ -n "$_f1" ] && [ -n "$_f2" ]; then
+        _a=$(printf '%d' "$_f1" 2>/dev/null); _b=$(printf '%d' "$_f2" 2>/dev/null)
+        [ -n "$_a" ] && [ -n "$_b" ] && HT_FW="$((_a >> 16)).$((_a & 65535)).$((_b >> 16)).$((_b & 65535))"
+      fi
+      for _al in $(run_to 5 tpm2_getcap algorithms 2>/dev/null | awk '/^[a-z0-9_]+:/{sub(/:$/, "", $1); print $1}'); do
+        jadd HT_ALGS "$(jstr "$_al")"
+      done
+    fi
+  fi
+  _n=0
+  for _c in /sys/bus/usb/devices/*/bInterfaceClass; do
+    [ -r "$_c" ] && [ "$(cat "$_c" 2>/dev/null)" = 0b ] && _n=$((_n + 1))
+  done
+  HW_SC=$_n
+elif [ "$OSKIND" = macos ]; then
+  HW_MANU=Apple; HW_MODEL=$(sysctl -n hw.model 2>/dev/null)
+  HW_CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+  _b=$(sysctl -n hw.memsize 2>/dev/null)
+  [ -n "$_b" ] && HW_MEM=$(awk -v b="$_b" 'BEGIN{printf "%.2f", b/1073741824}')
+  if [ "$ARCH" = arm64 ]; then
+    for _ft in AES PMULL SHA1 SHA256 SHA3 SHA512; do
+      [ "$(sysctl -n "hw.optional.arm.FEAT_$_ft" 2>/dev/null)" = 1 ] && HW_FLAGS="$HW_FLAGS $(echo "$_ft" | tr 'A-Z' 'a-z')"
+    done
+    HW_FLAGS_SRC="sysctl hw.optional.arm"
+  else
+    HW_FLAGS=$(printf '%s %s' "$(sysctl -n machdep.cpu.features 2>/dev/null)" "$(sysctl -n machdep.cpu.leaf7_features 2>/dev/null)" | tr 'A-Z' 'a-z')
+    HW_FLAGS_SRC="sysctl machdep.cpu"
+  fi
+  FW_VER=$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': *' '/System Firmware Version/{print $2; exit}')
+fi
+HW_JSON=""
+if [ "$OSKIND" = linux ] || [ "$OSKIND" = macos ]; then
+  case "$ARCH" in
+    x86_64|amd64|i?86)
+      if [ -n "$HW_FLAGS" ]; then
+        EXT="\"aes\":$(hw_has aes),\"pclmulqdq\":$(hw_has pclmulqdq),\"sha\":$(hw_has sha_ni sha),\"vaes\":$(hw_has vaes),\"vpclmulqdq\":$(hw_has vpclmulqdq),\"avx2\":$(hw_has avx2),\"avx512f\":$(hw_has avx512f),\"sse42\":$(hw_has sse4_2 sse4.2),\"popcnt\":$(hw_has popcnt)"
+      else EXT="\"aes\":null,\"avx2\":null"; fi ;;
+    aarch64|arm64)
+      if [ -n "$HW_FLAGS" ]; then
+        EXT="\"arm_aes\":$(hw_has aes),\"arm_pmull\":$(hw_has pmull),\"arm_sha1\":$(hw_has sha1),\"arm_sha2\":$(hw_has sha2 sha256),\"arm_sha3\":$(hw_has sha3),\"arm_sha512\":$(hw_has sha512)"
+      else EXT="\"arm_aes\":null,\"arm_sha3\":null"; fi ;;
+    *) EXT="" ;;
+  esac
+  HT_PART=""
+  [ -n "$HT_FAM" ] && HT_PART="\"tpm\":{\"specFamily\":$(jstr "$HT_FAM"),\"specRevision\":$(jstr "$HT_REV"),\"manufacturer\":$(jstr "$HT_MANU"),\"firmwareVersion\":$(jstr "$HT_FW"),\"algorithms\":[$HT_ALGS]},"
+  HW_JSON="\"hardware\":{\"system\":{\"manufacturer\":$(jstr "$HW_MANU"),\"model\":$(jstr "$HW_MODEL"),\"family\":$(jstr "$HW_FAMILY"),\"chassisType\":$(jnum "$HW_CHASSIS")},\"cpu\":{\"arch\":$(jstr "$ARCH"),\"vendor\":$(jstr "$HW_CPU_VENDOR"),\"model\":$(jstr "$HW_CPU_MODEL"),\"extensions\":{$EXT},\"extensionsSource\":$(jstr "$HW_FLAGS_SRC")},\"memory\":{\"totalGiB\":$(jfloat "$HW_MEM")},\"firmware\":{\"type\":$(jstr "$FW_TYPE"),\"vendor\":$(jstr "$FW_VENDOR"),\"version\":$(jstr "$FW_VER"),\"releaseDate\":$(jstr "$FW_DATE")},$HT_PART\"securityDevices\":{\"smartcardReaders\":$(jnum "$HW_SC")}},"
+fi
+
 # ------------------------------------------------------------------ report --
 # (Optional sections are assembled up front: `${v:+"..."}` with escaped quotes
 # is not portable across sh implementations.)
@@ -575,6 +665,7 @@ $OSC_PART
 $TLS_PART
 $SVC_JSON
 $CONTAINERS_JSON
+$HW_JSON
 \"listeners\":[$LISTEN_JSON],
 \"connections\":[$PEERS_JSON],
 \"runtimes\":[$RT_JSON],
