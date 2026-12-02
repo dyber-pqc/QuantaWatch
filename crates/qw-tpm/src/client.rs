@@ -8,7 +8,10 @@
 //! * `"swtpm:HOST:PORT"` — a `swtpm socket --tpm2 --server type=tcp,port=PORT`
 //!   simulator (MS-simulator wire protocol), for tests and CI.
 
-use crate::ek::{ActivationChallenge, EkEntry, EkInfo, EkKind, EkPublic};
+use crate::ek::{
+    certificate_matches, policy_or_branches, public_name, ActivationChallenge, EkEntry, EkInfo,
+    EkKind, EkPublic, HashAlg,
+};
 use crate::{
     ak_template, parse_ak_public, pcr_selection, read_pcr_selection, sha256, Buf, PcrValue, Reader,
     TpmError, TpmQuote, DEFAULT_PCRS, TPM_ALG_NULL, TPM_ALG_SHA256,
@@ -30,6 +33,7 @@ const CC_CREATE_PRIMARY: u32 = 0x0000_0131;
 const CC_ACTIVATE_CREDENTIAL: u32 = 0x0000_0147;
 const CC_NV_READ: u32 = 0x0000_014E;
 const CC_POLICY_SECRET: u32 = 0x0000_0151;
+const CC_POLICY_OR: u32 = 0x0000_0171;
 const CC_QUOTE: u32 = 0x0000_0158;
 const CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
 const CC_GET_CAPABILITY: u32 = 0x0000_017A;
@@ -357,22 +361,66 @@ impl Tpm {
         Ok(r.tpm2b()?.to_vec())
     }
 
-    /// Get an endorsement key: the persistent one when it carries the default
-    /// template, otherwise derived with TPM2_CreatePrimary (same key - the EK
-    /// is a function of the endorsement seed and the template). Returns
-    /// (handle, TPMT_PUBLIC, transient: must be flushed).
+    /// Get an endorsement key of template `kind` (see [`Tpm::load_ek_where`]),
+    /// the first one found.
     pub fn load_ek(&mut self, kind: EkKind) -> Result<(u32, Vec<u8>, bool), TpmError> {
-        let handle = kind.persistent_handle();
-        if let Ok(public) = self.read_public(handle) {
-            if EkPublic::parse(&public)
+        self.load_ek_where(kind, |_| true)
+    }
+
+    /// Get an endorsement key of template `kind` whose TPMT_PUBLIC satisfies
+    /// `accept`, trying in turn (TCG EK Credential Profile 2.2.2.8):
+    ///
+    /// 1. the provisioned persistent EK, if it carries the template;
+    /// 2. TPM2_CreatePrimary with a manufacturer template from NV, if one is
+    ///    populated;
+    /// 3. TPM2_CreatePrimary with the profile's default template;
+    /// 4. for the high range, the template with a zero-filled `unique` (the
+    ///    low-range convention, used by some provisioning tools).
+    ///
+    /// An EK is a function of the endorsement seed and the template, so the
+    /// same template always yields the same key. Returns (handle, TPMT_PUBLIC,
+    /// transient: must be flushed).
+    pub fn load_ek_where(
+        &mut self,
+        kind: EkKind,
+        accept: impl Fn(&[u8]) -> bool,
+    ) -> Result<(u32, Vec<u8>, bool), TpmError> {
+        let usable = |public: &[u8]| {
+            EkPublic::parse(public)
                 .map(|p| p.kind == kind && p.is_default_template())
                 .unwrap_or(false)
-            {
+                && accept(public)
+        };
+        let handle = kind.persistent_handle();
+        if let Ok(public) = self.read_public(handle) {
+            if usable(&public) {
                 return Ok((handle, public, false));
             }
         }
-        let (handle, public) = self.create_primary(TPM_RH_ENDORSEMENT, &kind.template())?;
-        Ok((handle, public, true))
+        let mut templates = Vec::new();
+        if self.nv_read_public(kind.nv_template_index()).is_ok() {
+            if let Ok(t) = self.nv_read(kind.nv_template_index()) {
+                templates.push(t);
+            }
+        }
+        templates.push(kind.template());
+        if kind.is_high_range() {
+            templates.push(kind.template_zero_unique());
+        }
+        let mut last = None;
+        for template in templates {
+            match self.create_primary(TPM_RH_ENDORSEMENT, &template) {
+                Ok((handle, public)) => {
+                    if usable(&public) {
+                        return Ok((handle, public, true));
+                    }
+                    self.flush(handle);
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last
+            .unwrap_or_else(|| TpmError::Unavailable(format!("no {kind} endorsement key matches"))))
     }
 
     /// TPM2_NV_ReadPublic: (attributes, data size).
@@ -455,8 +503,9 @@ impl Tpm {
         Ok(Some(crate::ek::der_prefix(&raw).to_vec()))
     }
 
-    /// Start an unsalted, unbound policy session (SHA-256).
-    fn start_policy_session(&mut self) -> Result<u32, TpmError> {
+    /// Start an unsalted, unbound policy session whose digest uses `alg`
+    /// (it must be the nameAlg of the object the session will authorise).
+    fn start_policy_session(&mut self, alg: HashAlg) -> Result<u32, TpmError> {
         let mut body = Buf::default();
         body.u32(TPM_RH_NULL) // tpmKey
             .u32(TPM_RH_NULL) // bind
@@ -464,7 +513,7 @@ impl Tpm {
             .tpm2b(&[]) // encryptedSalt
             .u8(TPM_SE_POLICY)
             .u16(TPM_ALG_NULL) // symmetric
-            .u16(TPM_ALG_SHA256); // authHash
+            .u16(alg.id()); // authHash
         let rsp = self.run(
             "TPM2_StartAuthSession",
             Self::header(TPM_ST_NO_SESSIONS, &body.0, CC_START_AUTH_SESSION),
@@ -472,7 +521,8 @@ impl Tpm {
         Reader::new(&rsp).u32()
     }
 
-    /// Satisfy the default EK policy: PolicySecret(TPM_RH_ENDORSEMENT).
+    /// PolicySecret(TPM_RH_ENDORSEMENT): leaves the session digest at PolicyA,
+    /// which is the low-range EK policy.
     fn policy_secret_endorsement(&mut self, session: u32) -> Result<(), TpmError> {
         let mut body = Buf::default();
         body.u32(TPM_RH_ENDORSEMENT)
@@ -486,6 +536,32 @@ impl Tpm {
             "TPM2_PolicySecret",
             Self::header(TPM_ST_SESSIONS, &body.0, CC_POLICY_SECRET),
         )?;
+        Ok(())
+    }
+
+    /// TPM2_PolicyOR over `branches` (the session's digest must equal one of
+    /// them; afterwards it is the OR of all of them).
+    fn policy_or(&mut self, session: u32, branches: &[Vec<u8>]) -> Result<(), TpmError> {
+        let mut body = Buf::default();
+        body.u32(session).u32(branches.len() as u32);
+        for b in branches {
+            body.tpm2b(b);
+        }
+        self.run(
+            "TPM2_PolicyOR",
+            Self::header(TPM_ST_NO_SESSIONS, &body.0, CC_POLICY_OR),
+        )?;
+        Ok(())
+    }
+
+    /// Satisfy the EK's authPolicy in `session`: PolicyA for the low-range
+    /// templates; for the high range, PolicyB = PolicyOR(PolicyA, PolicyC),
+    /// reached via its PolicyA branch.
+    fn satisfy_ek_policy(&mut self, session: u32, kind: EkKind) -> Result<(), TpmError> {
+        self.policy_secret_endorsement(session)?;
+        if kind.is_high_range() {
+            self.policy_or(session, &policy_or_branches(kind.name_alg()))?;
+        }
         Ok(())
     }
 
@@ -525,19 +601,25 @@ impl Tpm {
         &mut self,
         ak: u32,
         kind: EkKind,
+        ek_name: Option<&[u8]>,
         blob: &[u8],
         secret: &[u8],
     ) -> Result<Vec<u8>, TpmError> {
-        let (ek, _, transient) = self.load_ek(kind)?;
-        let result = self.start_policy_session().and_then(|session| {
-            let r = self
-                .policy_secret_endorsement(session)
-                .and_then(|_| self.activate(ak, ek, session, blob, secret));
-            if r.is_err() {
-                self.flush(session);
-            }
-            r
-        });
+        let (ek, _, transient) = self.load_ek_where(kind, |public| match ek_name {
+            Some(want) => public_name(public).is_ok_and(|n| n == want),
+            None => true,
+        })?;
+        let result = self
+            .start_policy_session(kind.name_alg())
+            .and_then(|session| {
+                let r = self
+                    .satisfy_ek_policy(session, kind)
+                    .and_then(|_| self.activate(ak, ek, session, blob, secret));
+                if r.is_err() {
+                    self.flush(session);
+                }
+                r
+            });
         if transient {
             self.flush(ek);
         }
@@ -683,20 +765,32 @@ pub fn produce_quote(device: &str, nonce: &[u8]) -> Result<TpmQuote, TpmError> {
 }
 
 /// Everything a verifier needs to certify this machine's AK: the AK public
-/// area plus each endorsement key and its NV certificate, if any.
+/// area plus endorsement keys and their NV certificates - the low-range RSA
+/// and ECC EKs always (a firmware TPM's certificate may come out of band),
+/// and every high-range EK whose certificate is in NV. Where a certificate
+/// is present, the EK reported is the one it certifies.
 pub fn read_endorsement(device: &str) -> Result<EkInfo, TpmError> {
     let mut tpm = Tpm::open(device)?;
     let (ak, ak_public, hierarchy) = tpm.create_ak()?;
     tpm.flush(ak);
     let mut endorsement_keys = Vec::new();
     let mut last = None;
-    for kind in [EkKind::Rsa, EkKind::Ecc] {
-        let certificate = tpm
-            .read_ek_certificate(kind)
-            .ok()
-            .flatten()
-            .map(hex::encode);
-        match tpm.load_ek(kind) {
+    for kind in EkKind::ALL {
+        let certificate = tpm.read_ek_certificate(kind).ok().flatten();
+        if kind.is_high_range() && certificate.is_none() {
+            continue;
+        }
+        let loaded = match &certificate {
+            Some(cert) => tpm
+                .load_ek_where(kind, |public| {
+                    EkPublic::parse(public).is_ok_and(|ek| certificate_matches(cert, &ek))
+                })
+                // None certified: report the default one; the verifier will
+                // say the certificate is for a different key.
+                .or_else(|_| tpm.load_ek(kind)),
+            None => tpm.load_ek(kind),
+        };
+        match loaded {
             Ok((handle, public, transient)) => {
                 if transient {
                     tpm.flush(handle);
@@ -704,7 +798,7 @@ pub fn read_endorsement(device: &str) -> Result<EkInfo, TpmError> {
                 endorsement_keys.push(EkEntry {
                     kind,
                     public: hex::encode(public),
-                    certificate,
+                    certificate: certificate.map(hex::encode),
                 });
             }
             Err(e) => last = Some(e),
@@ -738,7 +832,13 @@ pub fn activate_credential(
     }
     let mut tpm = Tpm::open(device)?;
     let (ak, _, _) = tpm.create_ak()?;
-    let result = tpm.activate_with_ek(ak, challenge.ek_kind, &blob, &secret);
+    let ek_name = match &challenge.ek_name {
+        Some(n) => {
+            Some(hex::decode(n).map_err(|_| TpmError::Malformed("ekName is not hex".into()))?)
+        }
+        None => None,
+    };
+    let result = tpm.activate_with_ek(ak, challenge.ek_kind, ek_name.as_deref(), &blob, &secret);
     tpm.flush(ak);
     result
 }
@@ -772,10 +872,15 @@ mod tests {
         }
     }
 
-    /// Credential activation against a real TPM, for every EK it has: the
+    /// Credential activation against a real TPM, for every EK it reports
+    /// (low range always, high range where NV holds a certificate): the
     /// software MakeCredential must be recoverable by TPM2_ActivateCredential
-    /// for this AK, and not for a different object name. With QW_TEST_EK_ROOTS
-    /// (a vendor CA file or directory) it also runs the full enrollment.
+    /// for this AK, and not for a different object name.
+    ///
+    /// QW_TEST_EK_KINDS (e.g. "rsa,ecc-p384-h3") lists EKs that must be
+    /// reported *with an NV certificate* and must activate. With
+    /// QW_TEST_EK_ROOTS (a vendor CA file or directory) it also runs the full
+    /// enrollment once per certified EK, and records a PCR baseline.
     #[test]
     fn real_tpm_activates_credentials() {
         let Ok(dev) = std::env::var("QW_TEST_TPM") else {
@@ -784,10 +889,12 @@ mod tests {
         let info = read_endorsement(&dev).unwrap_or_else(|e| panic!("EK info on {dev}: {e}"));
         let ak = hex::decode(&info.ak_public).unwrap();
         let mut blocked = false;
+        let mut activated = Vec::new();
         for entry in &info.endorsement_keys {
             eprintln!(
-                "{} EK: {}",
+                "{} EK (NV 0x{:08x}): {}",
                 entry.kind,
+                entry.kind.nv_cert_index(),
                 entry
                     .certificate
                     .as_ref()
@@ -795,15 +902,20 @@ mod tests {
                         crate::ek::describe_certificate(&hex::decode(c).unwrap())
                     })
             );
-            let ek = EkPublic::parse(&hex::decode(&entry.public).unwrap()).unwrap();
+            let public = hex::decode(&entry.public).unwrap();
+            let ek = EkPublic::parse(&public).unwrap();
+            assert_eq!(ek.kind, entry.kind);
+            assert!(ek.is_default_template(), "{} EK template", entry.kind);
+            if let Some(c) = &entry.certificate {
+                assert!(
+                    crate::ek::certificate_matches(&hex::decode(c).unwrap(), &ek),
+                    "{} EK is not the key its NV certificate certifies",
+                    entry.kind
+                );
+            }
             let secret = sha256(b"activation test secret");
-            let (blob, enc) =
-                crate::ek::make_credential(&ek, &crate::object_name(&ak), &secret).unwrap();
-            let challenge = ActivationChallenge {
-                ek_kind: entry.kind,
-                credential_blob: hex::encode(&blob),
-                encrypted_secret: hex::encode(&enc),
-            };
+            let challenge =
+                ActivationChallenge::new(&public, &crate::object_name(&ak), &secret).unwrap();
             let got = match activate_credential(&dev, &challenge) {
                 Ok(got) => got,
                 Err(e) if e.is_blocked() => {
@@ -819,17 +931,25 @@ mod tests {
                 "{} EK recovered the wrong secret",
                 entry.kind
             );
-            eprintln!("{} EK: credential activation OK", entry.kind);
+            eprintln!(
+                "{} EK: credential activation OK ({} nameAlg, AES-{}-CFB, {})",
+                entry.kind,
+                entry.kind.name_alg(),
+                entry.kind.sym_key_bits(),
+                if entry.kind.is_high_range() {
+                    "PolicySecret + PolicyOR -> PolicyB"
+                } else {
+                    "PolicySecret -> PolicyA"
+                }
+            );
+            if entry.certificate.is_some() {
+                activated.push(entry.kind);
+            }
 
             // Bound to some other object's name: the TPM must refuse.
-            let (blob, enc) =
-                crate::ek::make_credential(&ek, &crate::object_name(b"not the AK"), &secret)
+            let wrong =
+                ActivationChallenge::new(&public, &crate::object_name(b"not the AK"), &secret)
                     .unwrap();
-            let wrong = ActivationChallenge {
-                ek_kind: entry.kind,
-                credential_blob: hex::encode(&blob),
-                encrypted_secret: hex::encode(&enc),
-            };
             assert!(
                 activate_credential(&dev, &wrong).is_err(),
                 "{} EK activated a credential bound to another name",
@@ -839,23 +959,101 @@ mod tests {
         if blocked {
             return;
         }
+        if let Ok(kinds) = std::env::var("QW_TEST_EK_KINDS") {
+            for k in kinds.split(',').filter(|k| !k.trim().is_empty()) {
+                let kind = EkKind::parse(k).unwrap_or_else(|| panic!("unknown EK kind '{k}'"));
+                assert!(
+                    activated.contains(&kind),
+                    "expected a certified {kind} EK to activate; activated: {activated:?}"
+                );
+            }
+        }
 
         if let Ok(roots) = std::env::var("QW_TEST_EK_ROOTS") {
             let store = crate::EkTrustStore::load(std::path::Path::new(&roots)).unwrap();
-            let (challenge, pending) = crate::begin_enrollment(&info, &store, None, &dev)
-                .unwrap_or_else(|e| panic!("{e}"));
-            let secret = activate_credential(&dev, &challenge).unwrap();
-            let record = crate::finish_enrollment(
-                pending,
-                &crate::ActivationResponse {
-                    secret: hex::encode(secret),
-                },
-            )
-            .unwrap();
-            eprintln!(
-                "enrolled AK {} via {} EK, chain {:?}",
-                record.ak_fingerprint, record.ek_kind, record.ek_certificate.chain
-            );
+            for kind in &activated {
+                let (challenge, pending) =
+                    crate::begin_enrollment_with(&info, &store, None, &dev, Some(*kind))
+                        .unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(challenge.ek_kind, *kind);
+                let secret = activate_credential(&dev, &challenge).unwrap();
+                let mut record = crate::finish_enrollment(
+                    pending,
+                    &crate::ActivationResponse {
+                        secret: hex::encode(secret),
+                    },
+                )
+                .unwrap();
+                // PCR baseline from a fresh quote by the enrolled AK.
+                let nonce = sha256(format!("baseline {kind}").as_bytes());
+                let q = produce_quote(&dev, &nonce).unwrap();
+                record.set_pcr_baseline(&q, &nonce, "now").unwrap();
+                let baseline = record.pcr_baseline.clone().unwrap();
+                assert_eq!(baseline.pcrs.len(), 8);
+                // A quote from another nonce is refused as a baseline.
+                assert!(record.set_pcr_baseline(&q, &sha256(b"x"), "now").is_err());
+                let later = produce_quote(&dev, &sha256(b"later")).unwrap();
+                let report =
+                    crate::PcrReport::new("sha256", &later.pcrs, Some(&baseline), None).unwrap();
+                assert!(report.drifted().is_empty(), "PCRs drifted: {report:?}");
+                eprintln!(
+                    "enrolled AK {} via {} EK, chain {:?}; PCR baseline {} PCRs, no drift",
+                    record.ak_fingerprint,
+                    record.ek_kind,
+                    record.ek_certificate.chain,
+                    baseline.pcrs.len()
+                );
+            }
+        }
+    }
+
+    /// Every supported EK template, derived on the TPM with CreatePrimary
+    /// (no certificate needed): MakeCredential with the template's nameAlg and
+    /// AES key size, activation through its policy (PolicyA, or PolicyB via
+    /// PolicyOR). Templates the TPM cannot create (e.g. RSA 4096 on many
+    /// TPMs) are skipped.
+    #[test]
+    fn real_tpm_activates_every_template() {
+        let Ok(dev) = std::env::var("QW_TEST_TPM") else {
+            return;
+        };
+        let ak_public = {
+            let mut tpm = Tpm::open(&dev).unwrap();
+            let (ak, public, _) = tpm.create_ak().unwrap();
+            tpm.flush(ak);
+            public
+        };
+        for kind in EkKind::ALL {
+            let public = {
+                let mut tpm = Tpm::open(&dev).unwrap();
+                match tpm.load_ek(kind) {
+                    Ok((h, public, transient)) => {
+                        if transient {
+                            tpm.flush(h);
+                        }
+                        public
+                    }
+                    Err(e) => {
+                        eprintln!("{kind} EK: not available on this TPM ({e}); skipped");
+                        continue;
+                    }
+                }
+            };
+            let secret = sha256(format!("every template {kind}").as_bytes());
+            let challenge =
+                ActivationChallenge::new(&public, &crate::object_name(&ak_public), &secret)
+                    .unwrap();
+            match activate_credential(&dev, &challenge) {
+                Ok(got) => {
+                    assert_eq!(got, secret.to_vec(), "{kind} EK");
+                    eprintln!("{kind} EK: template activation OK");
+                }
+                Err(e) if e.is_blocked() => {
+                    eprintln!("{kind} EK: ActivateCredential skipped: {e}");
+                    return;
+                }
+                Err(e) => panic!("{kind} ActivateCredential: {e}"),
+            }
         }
     }
 }

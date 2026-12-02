@@ -135,6 +135,47 @@ pub async fn activate_tpm_credential(
     }
 }
 
+/// Request body of `POST /api/cbom/tpm/quote`.
+#[derive(serde::Deserialize)]
+pub struct TpmQuoteRequest {
+    /// Hex nonce chosen by the verifier (1-64 bytes), the quote's
+    /// qualifyingData.
+    pub nonce: String,
+}
+
+/// A fresh TPM quote of PCRs 0-7 over the verifier's nonce: `qw tpm-enroll`
+/// records it as the enrollment's PCR baseline.
+pub async fn tpm_quote(
+    State(state): State<AppState>,
+    Json(req): Json<TpmQuoteRequest>,
+) -> axum::response::Response {
+    let nonce = match hex::decode(req.nonce.trim()) {
+        Ok(n) if !n.is_empty() && n.len() <= 64 => n,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "nonce must be 1-64 bytes of hex" })),
+            )
+                .into_response()
+        }
+    };
+    let attestor = state.attestor.clone();
+    match tokio::task::spawn_blocking(move || attestor.tpm_quote(&nonce)).await {
+        Ok(Some(Ok(q))) => Json(json!(q)).into_response(),
+        Ok(Some(Err(e))) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": NOT_TPM2 }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn get_cbom(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!(build_cbom(&state)))
 }

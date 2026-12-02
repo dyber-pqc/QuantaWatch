@@ -65,6 +65,11 @@ pub trait Attestor: Send + Sync {
     ) -> Option<Result<Vec<u8>, String>> {
         None
     }
+    /// A TPM quote of PCRs 0-7 over a verifier-chosen nonce (the PCR baseline
+    /// `qw tpm-enroll` records). Only the `tpm2` provider has one.
+    fn tpm_quote(&self, _nonce: &[u8]) -> Option<Result<qw_tpm::TpmQuote, String>> {
+        None
+    }
 }
 
 /// Real TPM 2.0 provider. The CBOM quote is still signed post-quantum with the
@@ -152,6 +157,10 @@ impl Attestor for Tpm2Attestor {
     ) -> Option<Result<Vec<u8>, String>> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         Some(qw_tpm::activate_credential(&self.device, challenge).map_err(|e| e.to_string()))
+    }
+    fn tpm_quote(&self, nonce: &[u8]) -> Option<Result<qw_tpm::TpmQuote, String>> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        Some(qw_tpm::produce_quote(&self.device, nonce).map_err(|e| e.to_string()))
     }
     fn hardware_quote(&self, nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());

@@ -393,6 +393,14 @@ async fn tpm_enrollment_endpoints_need_the_tpm2_provider() {
     let (status, body) = admin_json(&app, "GET", "/api/cbom/tpm/endorsement", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body["error"].as_str().unwrap().contains("tpm2"));
+    let (status, _) = admin_json(
+        &app,
+        "POST",
+        "/api/cbom/tpm/quote",
+        Some(serde_json::json!({ "nonce": "00ff" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// Against a real or simulated TPM (QW_TEST_TPM, e.g. swtpm:127.0.0.1:2321):
@@ -416,18 +424,14 @@ async fn tpm_enrollment_endpoints_activate_credentials() {
     let ak = hex::decode(&info.ak_public).unwrap();
 
     for entry in &info.endorsement_keys {
-        let ek = qw_tpm::ek::EkPublic::parse(&hex::decode(&entry.public).unwrap()).unwrap();
+        let public = hex::decode(&entry.public).unwrap();
         for (name, should_open) in [
             (qw_tpm::object_name(&ak), true),
             (qw_tpm::object_name(b"some other key"), false),
         ] {
             let secret = qw_tpm::sha256(b"gateway activation test");
-            let (blob, enc) = qw_tpm::ek::make_credential(&ek, &name, &secret).unwrap();
-            let challenge = qw_tpm::ActivationChallenge {
-                ek_kind: entry.kind,
-                credential_blob: hex::encode(blob),
-                encrypted_secret: hex::encode(enc),
-            };
+            let challenge = qw_tpm::ActivationChallenge::new(&public, &name, &secret).unwrap();
+            assert_eq!(challenge.ek_kind, entry.kind);
             let (status, body) = admin_json(
                 &app,
                 "POST",
@@ -447,5 +451,49 @@ async fn tpm_enrollment_endpoints_activate_credentials() {
                 );
             }
         }
+    }
+    // EK templates that must be reported with an NV certificate (CI: the
+    // RSA 2048 low-range and ECC P-384 high-range EKs swtpm provisions).
+    if let Ok(kinds) = std::env::var("QW_TEST_EK_KINDS") {
+        for k in kinds.split(',').filter(|k| !k.trim().is_empty()) {
+            let kind = qw_tpm::EkKind::parse(k).unwrap();
+            assert!(
+                info.endorsement_keys
+                    .iter()
+                    .any(|e| e.kind == kind && e.certificate.is_some()),
+                "gateway did not report a certified {kind} EK"
+            );
+        }
+    }
+
+    // A fresh quote over the verifier's nonce, by the reported AK: the PCR
+    // baseline `qw tpm-enroll` records.
+    let nonce = qw_tpm::sha256(b"gateway baseline nonce");
+    let (status, q) = admin_json(
+        &app,
+        "POST",
+        "/api/cbom/tpm/quote",
+        Some(serde_json::json!({ "nonce": hex::encode(nonce) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{q}");
+    let q: qw_tpm::TpmQuote = serde_json::from_value(q).unwrap();
+    let v = qw_tpm::verify_quote(&q, &nonce).unwrap();
+    assert_eq!(v.ak_fingerprint, hex::encode(qw_tpm::sha256(&ak)));
+    let (status, _) = admin_json(
+        &app,
+        "POST",
+        "/api/cbom/tpm/quote",
+        Some(serde_json::json!({ "nonce": "not hex" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // CI hands a TPM-attested CBOM to `qw verify-attestation`.
+    if let Ok(out) = std::env::var("QW_TEST_CBOM_OUT") {
+        let (status, cbom) = admin_json(&app, "GET", "/api/cbom", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!cbom["x-quantawatch-attestation"]["tpmQuote"].is_null());
+        std::fs::write(&out, serde_json::to_string_pretty(&cbom).unwrap()).unwrap();
     }
 }
