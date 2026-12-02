@@ -18,6 +18,7 @@ pub mod providers;
 pub mod proxy_stream;
 pub mod ratelimit;
 pub mod rbac;
+pub mod redfish;
 pub mod resilience;
 pub mod router;
 pub mod server;

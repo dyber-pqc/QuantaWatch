@@ -1,0 +1,22 @@
+{
+  "hostname": "FIN-WS-0142",
+  "os": "Microsoft Windows 10 Pro",
+  "osKind": "windows",
+  "agentVersion": "qw-agent/2.0",
+  "scanMode": "passive",
+  "platform": {"family": "windows", "edition": "Professional", "build": "19045.5131", "productType": "workstation", "virtualMachine": false, "elevated": true},
+  "tpm": {"present": true, "version": "1.2", "manufacturer": "XYZ", "algorithms": ["rsa2048", "sha1"], "kind": "tpm"},
+  "secureBoot": {"enabled": true, "signatureAlgorithm": "RSA-2048/SHA-256", "ca2023": false},
+  "measuredBoot": {"present": true, "pcrBank": "SHA-1", "source": "tpm-version"},
+  "osCrypto": {"provider": "CNG", "mlKem": false, "mlDsa": false},
+  "hardware": {
+    "system": {"manufacturer": "Example Corp", "model": "Desk 400", "chassisTypes": [3]},
+    "cpu": {"arch": "x86_64", "model": "Example x86 CPU @ 3.1GHz", "sockets": 1, "cores": 4, "logicalProcessors": 4,
+            "extensions": {"aes": null, "sha": null, "vaes": null, "avx2": false, "avx512f": false, "sse42": true},
+            "extensionsSource": "IsProcessorFeaturePresent"},
+    "memory": {"totalGiB": 7.9},
+    "firmware": {"type": "UEFI", "vendor": "Example Firmware", "version": "A21", "releaseDate": "2018-09-14", "smbiosVersion": "2.8"},
+    "tpm": {"manufacturer": "XYZ", "firmwareVersion": "5.81.0.0", "specFamily": "1.2", "specLevel": "2", "specRevision": "3"},
+    "securityDevices": {"smartcardReaders": 1, "smartcards": 0}
+  }
+}

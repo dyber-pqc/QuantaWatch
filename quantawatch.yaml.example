@@ -391,6 +391,26 @@ connectors:
       - "ca_cert:/etc/quantawatch/cluster-ca.crt"
       # Dev only — skip API-server certificate verification entirely:
       # - "insecure"
+  # Redfish: BMC hardware + firmware inventory (make/model, BIOS, BMC, TPM,
+  # Secure Boot, firmware versions) for the hardware upgrade engine. Read-only.
+  # - name: datacenter-bmcs
+  #   connector_type: redfish
+  #   endpoints: ["https://10.0.0.21", "https://10.0.0.22"]
+  #   tags:
+  #     - "user_env:REDFISH_USERNAME"      # env vars holding the BMC account
+  #     - "password_env:REDFISH_PASSWORD"
+  #     - "ca_cert:/etc/quantawatch/bmc-ca.pem"   # BMC certificates are usually self-signed
+
+# Hardware upgrade engine (/api/hardware, dashboard "Hardware"): decides per
+# device whether PQC is reachable by software/firmware update or needs
+# replacement, timed against refresh and CNSA 2.0. All keys optional.
+# hardware:
+#   rules_path: ./hardware-rules.yaml      # default: built-in, cited rules
+#   catalog_path: ./hardware-catalog.yaml  # optional: YOUR capability -> product map (none ships)
+#   service_life_years:                    # planning defaults per device class
+#     server: 5
+#     laptop: 4
+#     vpn_gateway: 7
 
 # Persistence: all stores are SQLite, written to <scanner.store_path>/quantawatch.db
 # (no separate config needed; the store_path above controls the location).

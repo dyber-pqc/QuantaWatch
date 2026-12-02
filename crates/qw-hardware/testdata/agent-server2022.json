@@ -1,0 +1,19 @@
+{
+  "hostname": "APP-SRV-07",
+  "os": "Microsoft Windows Server 2022 Datacenter",
+  "osKind": "windows-server",
+  "agentVersion": "qw-agent/2.0",
+  "scanMode": "passive",
+  "platform": {"family": "windows", "edition": "ServerDatacenter", "build": "20348.2849", "productType": "server", "virtualMachine": false, "elevated": true},
+  "tpm": {"present": true, "version": "2.0", "manufacturer": "XYZ", "algorithms": ["rsa2048", "ecc-p256", "sha256"], "kind": "tpm"},
+  "secureBoot": {"enabled": true, "signatureAlgorithm": "RSA-2048/SHA-256", "ca2023": true},
+  "measuredBoot": {"present": true, "pcrBank": "SHA-256", "source": "tcg-log"},
+  "osCrypto": {"provider": "CNG", "mlKem": false, "mlDsa": false},
+  "hardware": {
+    "system": {"manufacturer": "Example Corp", "model": "Rack 750", "chassisTypes": [23]},
+    "cpu": {"arch": "x86_64", "model": "Example Server CPU", "extensions": {"aes": true, "pclmulqdq": true, "avx2": true, "avx512f": true, "sse42": true}},
+    "memory": {"totalGiB": 256},
+    "firmware": {"type": "UEFI", "vendor": "Example Firmware", "version": "2.19.1", "releaseDate": "2025-03-02"},
+    "tpm": {"manufacturer": "XYZ", "firmwareVersion": "7.2.3.1", "specFamily": "2.0", "specLevel": "0", "specRevision": "1.59"}
+  }
+}
