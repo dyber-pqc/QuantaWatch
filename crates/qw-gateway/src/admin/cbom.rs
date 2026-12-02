@@ -70,6 +70,8 @@ fn attest(state: &AppState, bom: &CryptoBom) -> Attestation {
     let signature = hex::encode(attestor.sign(quote_payload.as_bytes()));
     // Hardware providers bind a TPM quote to this exact payload.
     let tpm_quote = attestor.hardware_quote(&qw_tpm::sha256(quote_payload.as_bytes()));
+    // TEE providers (nitro, sev-snp) bind their evidence the same way.
+    let tee_evidence = attestor.tee_evidence(&qw_tpm::sha256(quote_payload.as_bytes()));
 
     Attestation {
         attestation_type: attestor.kind().into(),
@@ -84,6 +86,7 @@ fn attest(state: &AppState, bom: &CryptoBom) -> Attestation {
         note: attestor.note(),
         cert_chain: attestor.cert_chain(),
         tpm_quote,
+        tee_evidence,
     }
 }
 

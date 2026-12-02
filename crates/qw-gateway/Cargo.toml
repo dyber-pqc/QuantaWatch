@@ -24,6 +24,7 @@ ml = ["qw-monitor/ml"]
 
 [dependencies]
 qw-tpm = { path = "../qw-tpm", version = "0.1" }
+qw-tee = { path = "../qw-tee", version = "0.1" }
 qw-crypto = { path = "../qw-crypto", version = "0.1" }
 qw-policy = { path = "../qw-policy", version = "0.1" }
 qw-monitor = { path = "../qw-monitor", version = "0.1" }
@@ -83,6 +84,7 @@ jsonwebtoken = "9"
 windows-service = "0.8"
 
 [dev-dependencies]
+qw-tee = { path = "../qw-tee", version = "0.1", features = ["testing"] }
 reqwest = { workspace = true, features = ["json"] }
 tokio = { workspace = true, features = ["test-util", "macros"] }
 tower = { workspace = true, features = ["util"] }

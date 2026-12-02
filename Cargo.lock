@@ -5241,6 +5241,7 @@ dependencies = [
  "hex",
  "qw-crypto",
  "qw-scanner",
+ "qw-tee",
  "qw-tpm",
  "serde",
  "serde_json",
@@ -5262,6 +5263,7 @@ dependencies = [
  "qw-crypto",
  "qw-scanner",
  "qw-store",
+ "qw-tee",
  "qw-tpm",
  "reqwest",
  "serde",
@@ -5346,6 +5348,7 @@ dependencies = [
  "qw-policy",
  "qw-scanner",
  "qw-store",
+ "qw-tee",
  "qw-tpm",
  "rcgen",
  "reqwest",
@@ -5490,6 +5493,22 @@ dependencies = [
  "tokio-postgres-rustls",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "qw-tee"
+version = "0.1.8"
+dependencies = [
+ "ciborium",
+ "hex",
+ "libc",
+ "p384",
+ "rand_core 0.6.4",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "x509-parser",
 ]
 
 [[package]]

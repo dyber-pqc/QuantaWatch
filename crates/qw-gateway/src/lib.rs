@@ -2,6 +2,7 @@ pub mod admin;
 pub mod alerts;
 pub mod assets;
 pub mod attest;
+pub mod attest_tee;
 pub mod auth;
 pub mod background;
 pub mod cloud;

@@ -2,6 +2,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+mod tee;
+
 #[derive(Parser)]
 #[command(
     name = "qw",
@@ -104,6 +106,14 @@ enum Commands {
         /// (a --pcr-policy mismatch still fails)
         #[arg(long)]
         allow_pcr_drift: bool,
+        /// AMD SEV-SNP: this chip's VCEK (or VLEK) certificate, DER or PEM,
+        /// when the CBOM does not carry one (fetch it from AMD KDS)
+        #[arg(long)]
+        sev_vcek: Option<PathBuf>,
+        /// AMD SEV-SNP: extra ASK/ASVK certificates (a KDS cert_chain file).
+        /// The ARK must still be one of the pinned AMD roots.
+        #[arg(long)]
+        sev_chain: Option<PathBuf>,
     },
     /// Certify a gateway's TPM attestation key: verify the TPM's endorsement-key
     /// (EK) certificate against TPM vendor CAs, then prove with credential
@@ -868,6 +878,8 @@ async fn async_main() -> Result<()> {
             enrollment,
             pcr_policy,
             allow_pcr_drift,
+            sev_vcek,
+            sev_chain,
         } => {
             let pcr_policy = match &pcr_policy {
                 Some(p) => Some((
@@ -876,6 +888,7 @@ async fn async_main() -> Result<()> {
                 )),
                 None => None,
             };
+            let tee_opts = tee::options(sev_vcek.as_deref(), sev_chain.as_deref())?;
             let enrollment: Option<qw_tpm::TpmEnrollment> = match &enrollment {
                 Some(p) => {
                     let text = std::fs::read_to_string(p)?;
@@ -999,6 +1012,11 @@ async fn async_main() -> Result<()> {
                     None => Err("the CBOM carries no TPM quote".into()),
                 });
             let enroll_ok = !matches!(enroll_result, Some(Err(_)));
+            // Confidential-computing evidence (providers nitro, sev-snp): bound
+            // to SHA-256 of the same payload, and declared in the signed
+            // measurements so it cannot be stripped or swapped.
+            let tee_result = tee::verify(&att, quote.as_bytes(), &tee_opts);
+            let tee_ok = !matches!(tee_result, Some(Err(_)));
 
             // PCR reference values: the enrollment baseline (only meaningful
             // for the enrolled AK) and/or the operator's policy, compared with
@@ -1062,6 +1080,9 @@ async fn async_main() -> Result<()> {
                 }
             );
             match &chain_result {
+                None if tee_result.is_some() => {
+                    println!("  Trust chain:   TEE hardware evidence (below)")
+                }
                 None if tpm_result.is_some() => {
                     println!("  Trust chain:   TPM 2.0 hardware quote (below)")
                 }
@@ -1087,6 +1108,7 @@ async fn async_main() -> Result<()> {
                 }
                 Some(Err(e)) => println!("  TPM quote:     INVALID — {e}"),
             }
+            tee::print(&tee_result);
             match (&enroll_result, &enrollment) {
                 (Some(Ok(())), Some(e)) => {
                     let c = &e.ek_certificate;
@@ -1114,7 +1136,11 @@ async fn async_main() -> Result<()> {
                 verified_quote.is_some(),
             );
             println!();
-            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok && pcr_ok {
+            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok && pcr_ok && tee_ok {
+                if let Some(Ok(v)) = &tee_result {
+                    println!("{}", tee::verified_message(v));
+                    return Ok(());
+                }
                 if matches!(tpm_result, Some(Ok(_))) {
                     if enrollment.is_some() {
                         println!(
