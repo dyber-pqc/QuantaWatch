@@ -76,6 +76,9 @@ impl Scanner for CertificateScanner {
 
         let subject = parsed.subject().to_string();
         let issuer = parsed.issuer().to_string();
+        // Fingerprints etc. on every finding, so the CBOM correlates them (and
+        // this certificate wherever else it is deployed) into one asset.
+        let identity = crate::certinfo::cert_metadata(&der);
         // Resolve the bare OID to a human-readable name at discovery time.
         let sig_alg = crate::algorithms::resolve(&parsed.signature_algorithm.algorithm.to_string());
         let sig_alg_lower = sig_alg.to_lowercase();
@@ -124,7 +127,7 @@ impl Scanner for CertificateScanner {
                 },
                 remediation: Some("Reissue and replace the expired certificate".to_string()),
                 pqc_status,
-                metadata: HashMap::new(),
+                metadata: identity.clone(),
             });
         } else if not_after_chrono < now_utc + chrono::Duration::days(30) {
             findings.push(Finding {
@@ -152,7 +155,7 @@ impl Scanner for CertificateScanner {
                 },
                 remediation: Some("Renew the certificate before it expires".to_string()),
                 pqc_status,
-                metadata: HashMap::new(),
+                metadata: identity.clone(),
             });
         }
 
@@ -183,7 +186,7 @@ impl Scanner for CertificateScanner {
                     },
                     remediation: Some("Reissue the certificate with at least a 2048-bit RSA key".to_string()),
                     pqc_status: PqcStatus::ClassicalWeak,
-                    metadata: HashMap::new(),
+                    metadata: identity.clone(),
                 });
             }
         }
@@ -223,9 +226,11 @@ impl Scanner for CertificateScanner {
                 None
             },
             pqc_status,
-            metadata: HashMap::from([
-                ("public_key_algorithm".to_string(), pubkey_alg),
-            ]),
+            metadata: {
+                let mut m = HashMap::from([("public_key_algorithm".to_string(), pubkey_alg)]);
+                m.extend(identity);
+                m
+            },
         });
 
         Ok(ScanResult {

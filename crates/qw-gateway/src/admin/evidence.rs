@@ -62,7 +62,7 @@ pub async fn build_pack(state: &AppState, tenant: &str) -> serde_json::Value {
     };
 
     // 2. CBOM with signed attestation.
-    let cbom = crate::admin::cbom::build_cbom(state);
+    let cbom = crate::admin::cbom::build_cbom_for(state, tenant);
 
     // 3. Compliance.
     let findings = state.store.all_findings(tenant);

@@ -215,6 +215,19 @@ const CRYPTO_LIBS: &[CryptoLib] = &[
     },
 ];
 
+/// Classify a package by name against the known crypto libraries — the same
+/// table the manifest parsers use — returning its PQC status and description,
+/// or `None` for a package that is not a crypto library. Accepts ecosystem
+/// spellings with a namespace (`github.com/cloudflare/circl`, `@scope/pkg`) by
+/// matching the last path segment. Used to derive crypto-library components
+/// from imported SBOMs.
+pub fn classify_crypto_package(name: &str) -> Option<(PqcStatus, &'static str)> {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    DependencyScanner::match_lib(name)
+        .or_else(|| DependencyScanner::match_lib(last))
+        .map(|l| (l.pqc_status, l.description))
+}
+
 pub struct DependencyScanner;
 
 impl Default for DependencyScanner {

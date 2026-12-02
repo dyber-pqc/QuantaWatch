@@ -2530,3 +2530,76 @@ mod tests {
         assert_eq!(s.tenants().len(), 0); // alerts not counted in tenants()
     }
 }
+
+// ---- Imported CBOMs / SBOMs ----------------------------------------------
+
+/// An external CycloneDX CBOM/SBOM or SPDX SBOM imported into a tenant's
+/// crypto inventory (`POST /api/cbom/import`). `bom` is the normalized
+/// QuantaWatch CBOM the gateway merges into the tenant's CBOM; `report` the
+/// import summary (kind, producer, counts, input digest).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CbomImportRow {
+    pub id: String,
+    pub label: String,
+    pub imported_at: DateTime<Utc>,
+    #[serde(default)]
+    pub imported_by: Option<String>,
+    pub report: serde_json::Value,
+    pub bom: serde_json::Value,
+}
+
+/// Same DDL for SQLite and Postgres. Created on first use, so this table
+/// needs no change to the shared schema strings.
+const CBOM_IMPORTS_DDL: &str = "CREATE TABLE IF NOT EXISTS cbom_imports (id TEXT NOT NULL, tenant TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (tenant, id))";
+
+impl Store {
+    pub fn put_cbom_import(&self, tenant: &str, row: &CbomImportRow) {
+        self.exec(CBOM_IMPORTS_DDL, &[]);
+        let json = serde_json::to_string(row).unwrap_or_default();
+        self.exec_pg(
+            "INSERT OR REPLACE INTO cbom_imports (id, tenant, data) VALUES (?1, ?2, ?3)",
+            "INSERT INTO cbom_imports (id, tenant, data) VALUES ($1, $2, $3) ON CONFLICT (tenant, id) DO UPDATE SET data = EXCLUDED.data",
+            &[row.id.as_str(), tenant, json.as_str()],
+        );
+    }
+
+    pub fn list_cbom_imports(&self, tenant: &str) -> Vec<CbomImportRow> {
+        self.exec(CBOM_IMPORTS_DDL, &[]);
+        self.list_de(
+            "SELECT data FROM cbom_imports WHERE tenant = ?1 ORDER BY id LIMIT 1000",
+            &[tenant],
+        )
+    }
+
+    pub fn delete_cbom_import(&self, tenant: &str, id: &str) {
+        self.exec(CBOM_IMPORTS_DDL, &[]);
+        self.exec(
+            "DELETE FROM cbom_imports WHERE tenant = ?1 AND id = ?2",
+            &[tenant, id],
+        );
+    }
+}
+
+#[cfg(test)]
+mod cbom_import_tests {
+    use super::*;
+
+    #[test]
+    fn cbom_imports_are_tenant_scoped() {
+        let s = Store::open_in_memory().unwrap();
+        let row = CbomImportRow {
+            id: "i1".into(),
+            label: "cbomkit".into(),
+            imported_at: Utc::now(),
+            imported_by: Some("alice".into()),
+            report: serde_json::json!({"kind": "cyclonedx-cbom"}),
+            bom: serde_json::json!({"bomFormat": "CycloneDX"}),
+        };
+        s.put_cbom_import("a", &row);
+        assert_eq!(s.list_cbom_imports("a").len(), 1);
+        assert!(s.list_cbom_imports("b").is_empty());
+        s.delete_cbom_import("a", "i1");
+        assert!(s.list_cbom_imports("a").is_empty());
+    }
+}

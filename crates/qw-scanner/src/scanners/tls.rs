@@ -284,10 +284,18 @@ fn findings_from_conn(
             None
         },
         pqc_status: overall_pqc,
-        metadata: std::collections::HashMap::from([
-            ("tls_version".to_string(), tls_version_display.to_string()),
-            ("cipher_suite".to_string(), cipher_suite),
-        ]),
+        metadata: {
+            let mut m = std::collections::HashMap::from([
+                ("tls_version".to_string(), tls_version_display.to_string()),
+                ("cipher_suite".to_string(), cipher_suite),
+            ]);
+            // The negotiated key-exchange group (e.g. X25519MLKEM768): in TLS
+            // 1.3 it is not part of the cipher suite, and it is the PQC part.
+            if let Some(g) = conn.negotiated_key_exchange_group() {
+                m.insert("key_exchange_group".to_string(), format!("{:?}", g.name()));
+            }
+            m
+        },
     });
 
     // Check peer certificates
@@ -373,7 +381,9 @@ fn findings_from_conn(
                         None
                     },
                     pqc_status: cert_pqc,
-                    metadata: std::collections::HashMap::new(),
+                    // Fingerprints so the CBOM correlates this certificate with
+                    // the same one found in secrets, keystores, cloud managers.
+                    metadata: crate::certinfo::cert_metadata(cert.as_ref()),
                 });
             }
         }
