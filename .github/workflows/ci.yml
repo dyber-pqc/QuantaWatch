@@ -236,10 +236,79 @@ jobs:
           path: ${{ runner.temp }}/reports/*.json
           if-no-files-found: warn
 
+  # SQL Server TLS fingerprinting (TDS) against real SQL Server containers:
+  # 2022 default (ENCRYPT_OFF) on 1433, 2022 Force Encryption (ENCRYPT_REQ)
+  # on 14330 and 2025 Force Strict (TDS 8.0, TLS-first) on 14331. The
+  # PowerShell probe runs under pwsh via the AST harness (same functions the
+  # Windows agent ships, incl. the C# TDS stream wrapper), and the POSIX agent
+  # runs end to end in active mode.
+  agent-sqlserver:
+    name: Agent - SQL Server TDS fingerprint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Start SQL Server 2022 / 2025 containers
+        run: |
+          d="$RUNNER_TEMP/mssql"; mkdir -p "$d" "$RUNNER_TEMP/reports"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout "$d/k.pem" -out "$d/c.pem" \
+            -days 2 -subj /CN=qw-ci-mssql -addext subjectAltName=DNS:localhost >/dev/null 2>&1
+          chmod 644 "$d/k.pem" "$d/c.pem"   # sqlservr runs as uid 10001
+          pw="Qw$(openssl rand -hex 16)!a9"
+          tls="-e MSSQL_TLS_CERTIFICATE_FILE=/certs/c.pem -e MSSQL_TLS_KEY_FILE=/certs/k.pem -v $d:/certs:ro"
+          docker run -d --name mssql-off -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$pw" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name mssql-req -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$pw" -e MSSQL_FORCE_ENCRYPTION=1 $tls -p 14330:1433 mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name mssql-strict -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=$pw" -e MSSQL_FORCE_STRICT=1 $tls -p 14331:1433 mcr.microsoft.com/mssql/server:2025-latest
+          for c in mssql-off mssql-req mssql-strict; do
+            for i in $(seq 1 90); do
+              docker logs "$c" 2>&1 | grep -q 'Server is listening on .*1433' && break
+              sleep 2
+            done
+            docker logs "$c" 2>&1 | grep -E 'listening on|certificate|TLS configuration' | head -4
+          done
+          sleep 3
+          echo '{"sqlserver":[{"port":1433,"encryption":"off"},{"port":14330,"encryption":"required"}]}' > "$RUNNER_TEMP/qw-expect.json"
+
+      - name: PowerShell probe (pwsh) - ENCRYPT_OFF, ENCRYPT_REQ, TDS 8.0 strict
+        shell: pwsh
+        run: |
+          $h = 'deploy/agent/test/probe-listener.ps1'; $fail = 0
+          pwsh -NoProfile -File $h -Port 1433 -ExpectTdsEncryption off; if ($LASTEXITCODE) { $fail++ }
+          # 14330: not 1433 and not sqlservr - found by the PRELOGIN fallback.
+          pwsh -NoProfile -File $h -Port 14330 -Process docker-proxy -ExpectTdsEncryption required; if ($LASTEXITCODE) { $fail++ }
+          pwsh -NoProfile -File $h -Port 14331 -Process sqlservr -ExpectTdsEncryption strict -ExpectStrict; if ($LASTEXITCODE) { $fail++ }
+          if ($fail) { throw "$fail SQL Server probe(s) failed" }
+
+      - name: POSIX agent active (root)
+        run: |
+          out="$RUNNER_TEMP/reports/sqlserver-sh-active.json"
+          sudo env PATH="$PATH" QW_DRYRUN=1 QW_MODE=active QW_SKIP_BUNDLED=1 QW_OUT="$out" sh deploy/agent/qw-agent.sh >/dev/null
+          sudo chown "$(id -u)" "$out"
+
+      - name: Validate report
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File deploy/agent/test/validate-report.ps1 -Report "$env:RUNNER_TEMP/reports/sqlserver-sh-active.json" -Mode active -Expect "$env:RUNNER_TEMP/qw-expect.json"
+          if ($LASTEXITCODE -ne 0) { throw 'report failed validation' }
+
+      - name: Remove containers
+        if: always()
+        run: docker rm -f mssql-off mssql-req mssql-strict >/dev/null 2>&1 || true
+
+      - name: Upload agent reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-reports-sqlserver
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: warn
+
   # Feed every real report above through the gateway's classifier.
   agent-classify:
     name: Agent - gateway classifies real reports
-    needs: [agent-windows-server, agent-unix]
+    needs: [agent-windows-server, agent-unix, agent-sqlserver]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

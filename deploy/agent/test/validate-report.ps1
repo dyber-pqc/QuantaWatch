@@ -100,6 +100,17 @@ if ($r.osKind -like 'windows*') {
   }
 }
 
+# SQL Server listeners: {"sqlserver":[{"port":1433,"encryption":"off"}, ...]}
+if ($Mode -eq 'active' -and $exp -and $exp.sqlserver) {
+  foreach ($s in @($exp.sqlserver)) {
+    $pr = (@($r.listeners) | Where-Object { $_.port -eq [int]$s.port } | Select-Object -First 1).probe
+    Check ($pr.ok -eq $true -and $pr.startTls -eq 'tds') "SQL Server on $($s.port) fingerprinted via TDS ($($pr.kind)/$($pr.startTls) $($pr.error))"
+    Check ($pr.tdsEncryption -eq $s.encryption) "SQL Server $($s.port) ENCRYPTION $($s.encryption) ($($pr.tdsEncryption))"
+    Check ("$($pr.tlsVersion)" -match '^TLS 1\.[0-3]$' -and [bool]$pr.keyExchange) "SQL Server $($s.port) TLS $($pr.tlsVersion) / $($pr.keyExchange)"
+    Check ($pr.certKeyBits -gt 0) "SQL Server $($s.port) certificate $($pr.certKeyAlgorithm)-$($pr.certKeyBits)"
+  }
+}
+
 if ($failures.Count -gt 0) {
   Write-Host "::error::$($failures.Count) check(s) failed for $Report"
   exit 1

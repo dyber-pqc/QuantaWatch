@@ -344,6 +344,20 @@ pub struct Probe {
     /// SSH identification string.
     #[serde(default)]
     pub banner: Option<String>,
+    /// In-band upgrade the probe ran first: smtp | imap | ... | postgres |
+    /// tds (SQL Server: TLS inside TDS PRELOGIN packets, or TDS 8.0 strict).
+    #[serde(default)]
+    pub start_tls: Option<String>,
+    /// SQL Server's PRELOGIN ENCRYPTION answer to a client that does not ask
+    /// for encryption: off | on | required | not_supported | strict.
+    #[serde(default)]
+    pub tds_encryption: Option<String>,
+    /// SQL Server accepted a TDS 8.0 (strict, TLS-first) connection.
+    #[serde(default)]
+    pub tds_strict: Option<bool>,
+    /// SQL Server version from the PRELOGIN response.
+    #[serde(default)]
+    pub server_version: Option<String>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -1326,11 +1340,19 @@ fn classify_listeners(h: &HostSections, out: &mut Vec<EndpointComponent>) {
                 let rdp_std = lc(p.rdp_security.as_deref().unwrap_or("")) == "standard";
                 let rsa_short = lc(p.cert_key_algorithm.as_deref().unwrap_or("")).contains("rsa")
                     && p.cert_key_bits.map(|b| b > 0 && b < 2048).unwrap_or(false);
+                let tds = lc(p.start_tls.as_deref().unwrap_or("")) == "tds";
+                let tds_enc = lc(p.tds_encryption.as_deref().unwrap_or(""));
                 let (pqc, sev, why) = if rdp_std {
                     (
                         "classical_weak",
                         "high",
                         "Standard RDP Security (RC4) was negotiated.".to_string(),
+                    )
+                } else if tds && tds_enc == "not_supported" {
+                    (
+                        "classical_weak",
+                        "high",
+                        "SQL Server does not support encryption (ENCRYPT_NOT_SUP): logins and queries travel in plaintext.".to_string(),
                     )
                 } else if lv.contains("ssl")
                     || lv.contains("tls1.0")
@@ -1347,6 +1369,12 @@ fn classify_listeners(h: &HostSections, out: &mut Vec<EndpointComponent>) {
                         "classical_weak",
                         "medium",
                         format!("Certificate is weak ({sig} {key})."),
+                    )
+                } else if tds && tds_enc == "off" {
+                    (
+                        "classical_weak",
+                        "medium",
+                        "SQL Server does not force encryption (ENCRYPT_OFF): a client that doesn't ask for it gets only the login encrypted, then queries and results in plaintext.".to_string(),
                     )
                 } else if has_pqc_group(&kx) {
                     (
@@ -1393,28 +1421,65 @@ fn classify_listeners(h: &HostSections, out: &mut Vec<EndpointComponent>) {
                         }
                     )
                 };
+                // SQL Server: version, encryption setting, TDS 8.0 strict support.
+                let sql = if tds {
+                    format!(
+                        " SQL Server{}{}{}.",
+                        p.server_version
+                            .as_deref()
+                            .map(|v| format!(" {v}"))
+                            .unwrap_or_default(),
+                        if tds_enc.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", encryption {tds_enc}")
+                        },
+                        if p.tds_strict == Some(true) {
+                            ", TDS 8.0 strict accepted"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    String::new()
+                };
                 out.push(comp(
                     "listener",
                     &format!(
                         "{}:{}{who}",
-                        if lc(&p.kind) == "rdp" { "RDP" } else { "TLS" },
+                        if lc(&p.kind) == "rdp" {
+                            "RDP"
+                        } else if tds {
+                            "SQL Server"
+                        } else {
+                            "TLS"
+                        },
                         l.port
                     ),
                     format!(
-                        "{} {exposure} service — {}{}{}",
-                        if ver.is_empty() {
-                            "TLS".to_string()
-                        } else {
+                        "{} {exposure} service — {}{}{}{}",
+                        if !ver.is_empty() {
                             ver.clone()
+                        } else if tds && tds_enc == "not_supported" {
+                            "Plaintext".to_string()
+                        } else {
+                            "TLS".to_string()
                         },
                         p.cipher
                             .clone()
                             .map(|c| format!("{c}. "))
                             .unwrap_or_default(),
                         why,
-                        cert
+                        cert,
+                        sql
                     ),
-                    Some(if kx.is_empty() { ver } else { kx }),
+                    Some(if !kx.is_empty() {
+                        kx
+                    } else if ver.is_empty() && tds {
+                        "plaintext".to_string()
+                    } else {
+                        ver
+                    }),
                     pqc,
                     sev,
                 ));
@@ -1763,6 +1828,48 @@ mod tests {
         assert_eq!(find(&c, "remote API").severity, "critical");
         assert_eq!(find(&c, "container web").pqc_status, "classical_secure");
         assert_eq!(find(&c, "container legacy").pqc_status, "classical_weak");
+    }
+
+    #[test]
+    fn sql_server_tds_listeners() {
+        // Shapes produced by qw-agent's TDS probe against real SQL Server
+        // 2022 / 2025 containers (deploy/agent/test/probe-listener.ps1).
+        let c = classify_json(
+            r#"{"scanMode":"active","listeners":[
+                {"port":1433,"exposed":true,"process":"sqlservr","probe":{"kind":"tls","ok":true,"startTls":"tds","service":"sqlserver",
+                  "tdsEncryption":"off","serverVersion":"16.0.4325","tdsStrict":false,"tlsVersion":"TLS 1.2","keyExchange":"X25519",
+                  "cipher":"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256","certSignatureAlgorithm":"sha256RSA","certKeyAlgorithm":"RSA","certKeyBits":3072}},
+                {"port":14330,"exposed":false,"process":"sqlservr","probe":{"kind":"tls","ok":true,"startTls":"tds",
+                  "tdsEncryption":"required","serverVersion":"16.0.4325","tlsVersion":"TLS 1.2","keyExchange":"X25519",
+                  "certSignatureAlgorithm":"sha256ECDSA","certKeyAlgorithm":"ECC","certKeyBits":384}},
+                {"port":14331,"exposed":false,"process":"sqlservr","probe":{"kind":"tls","ok":true,"startTls":"tds",
+                  "tdsEncryption":"strict","tdsStrict":true,"tlsVersion":"TLS 1.3","keyExchange":"X25519MLKEM768"}},
+                {"port":14332,"exposed":true,"process":"sqlservr","probe":{"kind":"tls","ok":true,"startTls":"tds",
+                  "tdsEncryption":"not_supported","serverVersion":"15.0.2000"}},
+                {"port":14333,"exposed":true,"process":"sqlservr","probe":{"kind":"tls","ok":true,"startTls":"tds",
+                  "tdsEncryption":"required","tlsVersion":"TLS 1.0","keyExchange":"ECDHE"}}
+            ]}"#,
+        );
+        let off = find(&c, "SQL Server:1433");
+        assert_eq!(off.pqc_status, "classical_weak");
+        assert_eq!(off.severity, "medium");
+        assert!(off.detail.contains("encryption off"), "{}", off.detail);
+        let req = find(&c, "SQL Server:14330");
+        assert_eq!(req.pqc_status, "classical_secure");
+        assert_eq!(req.severity, "low");
+        assert!(req
+            .detail
+            .contains("SQL Server 16.0.4325, encryption required"));
+        let strict = find(&c, "SQL Server:14331");
+        assert_eq!(strict.pqc_status, "hybrid");
+        assert!(strict.detail.contains("TDS 8.0 strict accepted"));
+        let plain = find(&c, "SQL Server:14332");
+        assert_eq!(plain.pqc_status, "classical_weak");
+        assert_eq!(plain.severity, "high");
+        assert_eq!(plain.algorithm.as_deref(), Some("plaintext"));
+        assert!(plain.detail.starts_with("Plaintext"), "{}", plain.detail);
+        assert_eq!(find(&c, "SQL Server:14333").severity, "high");
+        assert!(c.iter().all(|x| !x.name.starts_with("TLS:")));
     }
 
     #[test]
