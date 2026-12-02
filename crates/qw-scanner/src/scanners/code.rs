@@ -1,3 +1,4 @@
+use super::code_ast::{self, CryptoCall, Family};
 use crate::registry::{Scanner, ScannerError};
 use crate::types::*;
 use async_trait::async_trait;
@@ -11,7 +12,8 @@ const MAX_FILE_SIZE: u64 = 1_048_576; // 1 MB
 const MAX_FINDINGS: usize = 500;
 
 const SOURCE_EXTENSIONS: &[&str] = &[
-    "rs", "py", "js", "ts", "jsx", "tsx", "go", "java", "rb", "c", "cpp", "h", "cs",
+    "rs", "py", "js", "ts", "jsx", "tsx", "go", "java", "rb", "c", "cpp", "h", "cs", "mjs", "cjs",
+    "mts", "cts",
 ];
 
 const DEFAULT_SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "dist", "build"];
@@ -40,7 +42,9 @@ fn lang_pqc_lib(ext: &str) -> Option<&'static str> {
         "go" => "Cloudflare CIRCL (circl/sign/mldsa, circl/kem/mlkem)",
         "java" => "BouncyCastle's PQC provider (ML-DSA / ML-KEM)",
         "cs" => "BouncyCastle.NET PQC (ML-DSA / ML-KEM)",
-        "js" | "ts" | "jsx" | "tsx" => "@noble/post-quantum (ml-dsa / ml-kem)",
+        "js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => {
+            "@noble/post-quantum (ml-dsa / ml-kem)"
+        }
         "c" | "cpp" | "h" => "liboqs (OQS_SIG_ml_dsa_65, OQS_KEM_ml_kem_768)",
         "rb" => "liboqs-backed bindings (ML-DSA / ML-KEM)",
         _ => return None,
@@ -78,6 +82,148 @@ fn remediation_for(category: &FindingCategory, matched: &str, ext: &str) -> Opti
             ))
         }
         _ => None,
+    }
+}
+
+/// Turn a syntax-aware call-site result into a finding.
+fn call_site_finding(c: &CryptoCall, rel_path: &str, ext: &str) -> Finding {
+    use CryptoAssetType as A;
+    use FindingCategory as C;
+    use FindingSeverity as S;
+
+    let alg = c.algorithm.clone();
+    let alg_s = alg
+        .clone()
+        .unwrap_or_else(|| "runtime-selected".to_string());
+    let key_exchange = {
+        let u = alg_s.to_uppercase();
+        u.starts_with("ECDH") || u.starts_with("X25519") || u.starts_with("X448")
+    };
+    let short = match c.family {
+        Family::Rsa | Family::Dsa | Family::Dh => c.key_size.is_some_and(|k| k < 2048),
+        Family::Ec => c.key_size.is_some_and(|k| k < 224),
+        _ => false,
+    };
+    let asym_asset = match c.family {
+        Family::Dh | Family::PqcKem => A::EncryptionKey,
+        _ if key_exchange => A::EncryptionKey,
+        _ => A::SigningKey,
+    };
+    let (category, severity, pqc_status, asset_type) = match c.family {
+        Family::WeakHash => (
+            C::WeakAlgorithm,
+            S::Medium,
+            PqcStatus::ClassicalWeak,
+            A::HashFunction,
+        ),
+        Family::WeakCipher => (
+            C::WeakAlgorithm,
+            S::Medium,
+            PqcStatus::ClassicalWeak,
+            A::EncryptionKey,
+        ),
+        _ if short => (
+            C::ShortKeyLength,
+            S::High,
+            PqcStatus::ClassicalWeak,
+            asym_asset,
+        ),
+        Family::Rsa | Family::Dsa | Family::Ec | Family::Dh | Family::Modern => (
+            C::MissingPqc,
+            S::Medium,
+            PqcStatus::ClassicalSecure,
+            asym_asset,
+        ),
+        Family::PqcKem | Family::PqcSig => (C::PqcReady, S::Info, PqcStatus::PqcReady, asym_asset),
+        Family::Unknown => (
+            C::ClassicalCrypto,
+            S::Low,
+            PqcStatus::Unknown,
+            A::CryptoLibrary,
+        ),
+    };
+    let title = match category {
+        C::WeakAlgorithm => format!("Weak algorithm: {alg_s}"),
+        C::ShortKeyLength => format!("Short key: {alg_s}"),
+        C::MissingPqc => format!("Quantum-vulnerable crypto: {alg_s}"),
+        C::PqcReady => format!("Post-quantum crypto in use: {alg_s}"),
+        _ => format!("Runtime-selected crypto algorithm ({})", c.api),
+    };
+    let agility = if c.hardcoded() {
+        format!(
+            "algorithm hard-coded at the call site ({}) - changing it needs a code change",
+            c.resolution.as_str()
+        )
+    } else {
+        "algorithm supplied at runtime (crypto-agile call site)".to_string()
+    };
+    let description = format!(
+        "{title} ({rel_path}:{}:{}) via {} [{}]; {agility}: {}",
+        c.line, c.column, c.api, c.language, c.snippet
+    );
+    let agility_fix = if c.hardcoded() {
+        " Move the algorithm choice into configuration so it can be rotated without a code change."
+    } else {
+        ""
+    };
+    let remediation = match category {
+        C::WeakAlgorithm | C::MissingPqc => remediation_for(&category, &alg_s, ext)
+            .map(|r| format!("{r}{agility_fix}")),
+        C::ShortKeyLength => {
+            let lib = lang_pqc_lib(ext).unwrap_or("a liboqs-backed PQC library (ML-DSA / ML-KEM)");
+            Some(format!(
+                "{alg_s} is below the 2048-bit / 224-bit-curve minimum (NIST SP 800-131A): raise it now, then migrate to {}. In this file's language, use {lib}.{agility_fix}",
+                pqc_target(&alg_s)
+            ))
+        }
+        C::ClassicalCrypto => Some(
+            "The algorithm is chosen at runtime: inventory the configured values and make sure the allowed set includes ML-KEM / ML-DSA."
+                .to_string(),
+        ),
+        _ => None,
+    };
+    let mut metadata = HashMap::from([
+        ("analysis".to_string(), "syntax".to_string()),
+        ("language".to_string(), c.language.to_string()),
+        ("api".to_string(), c.api.clone()),
+        ("hardcoded".to_string(), c.hardcoded().to_string()),
+        ("resolution".to_string(), c.resolution.as_str().to_string()),
+        ("column".to_string(), c.column.to_string()),
+        ("call".to_string(), c.snippet.clone()),
+    ]);
+    if let Some(k) = c.key_size {
+        metadata.insert("key_size".to_string(), k.to_string());
+    }
+    if let Some(r) = c.key_size_resolution {
+        metadata.insert("key_size_resolution".to_string(), r.as_str().to_string());
+    }
+    for (k, v) in &c.extra {
+        metadata.insert((*k).to_string(), v.clone());
+    }
+    Finding {
+        id: uuid::Uuid::new_v4().to_string(),
+        category,
+        severity,
+        title: title.clone(),
+        description,
+        asset: CryptoAsset {
+            id: uuid::Uuid::new_v4().to_string(),
+            asset_type,
+            name: title,
+            algorithm: alg,
+            key_length: c.key_size,
+            protocol_version: None,
+            location: AssetLocation {
+                source_type: "code".to_string(),
+                path: rel_path.to_string(),
+                line: Some(c.line),
+            },
+            discovered_by: "code".to_string(),
+            discovered_at: Utc::now(),
+        },
+        remediation,
+        pqc_status,
+        metadata,
     }
 }
 
@@ -297,8 +443,28 @@ impl Scanner for CodeScanner {
                 .unwrap_or("")
                 .to_lowercase();
 
+            // Syntax-aware call-site analysis for supported languages; `None`
+            // (unsupported, or too broken to parse) keeps the regex path.
+            let calls = if self.config.regex_only {
+                None
+            } else {
+                code_ast::analyze(&ext, &content)
+            };
+            let secrets_only = calls.is_some();
+            for c in calls.iter().flatten() {
+                findings.push(call_site_finding(c, &rel_str, &ext));
+                if findings.len() >= MAX_FINDINGS {
+                    break 'files;
+                }
+            }
+
             for (line_no, line) in content.lines().enumerate() {
                 for pat in &patterns {
+                    // The syntax tree already classified the algorithms in this
+                    // file; only the secret patterns still need the line scan.
+                    if secrets_only && !matches!(pat.category, FindingCategory::HardcodedKey) {
+                        continue;
+                    }
                     if let Some(m) = pat.re.find(line) {
                         let matched = m.as_str();
                         let description = Self::build_description(line, matched, pat.redact);
@@ -339,7 +505,10 @@ impl Scanner for CodeScanner {
                             },
                             remediation: remediation_for(&pat.category, matched, &ext),
                             pqc_status: pat.pqc_status,
-                            metadata: HashMap::new(),
+                            metadata: HashMap::from([(
+                                "analysis".to_string(),
+                                "regex".to_string(),
+                            )]),
                         });
                         if findings.len() >= MAX_FINDINGS {
                             break 'files;
@@ -487,6 +656,138 @@ mod tests {
         assert!(CodeScanner::has_source_extension(Path::new("foo.py")));
         assert!(!CodeScanner::has_source_extension(Path::new("foo.txt")));
         assert!(!CodeScanner::has_source_extension(Path::new("foo")));
+    }
+
+    fn write(dir: &Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    async fn scan_dir(dir: &Path, regex_only: bool) -> Vec<Finding> {
+        let scanner = CodeScanner::new(CodeScannerConfig {
+            enabled: true,
+            regex_only,
+            ..Default::default()
+        });
+        let target = ScanTarget::code_directory(&dir.to_string_lossy());
+        scanner.scan(&target).await.unwrap().findings
+    }
+
+    fn fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "Keys.java",
+            "class Keys {
+    // RSA is used below
+    void f() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(\"RSA\");
+        g.initialize(1024);
+        String api_key = \"abcd1234efgh5678ijkl\";
+    }
+}
+",
+        );
+        write(
+            dir.path(),
+            "legacy.rb",
+            "require 'digest'
+h = Digest::MD5.hexdigest(x)
+",
+        );
+        dir
+    }
+
+    #[tokio::test]
+    async fn syntax_scan_resolves_call_sites_and_keeps_secret_patterns() {
+        let dir = fixture();
+        let findings = scan_dir(dir.path(), false).await;
+
+        let java: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.asset.location.path.ends_with("Keys.java"))
+            .collect();
+        let rsa = java
+            .iter()
+            .find(|f| f.asset.algorithm.as_deref() == Some("RSA-1024"))
+            .expect("RSA-1024 call site");
+        assert!(matches!(rsa.category, FindingCategory::ShortKeyLength));
+        assert_eq!(rsa.severity, FindingSeverity::High);
+        assert_eq!(rsa.asset.key_length, Some(1024));
+        assert_eq!(rsa.asset.location.line, Some(4));
+        assert_eq!(rsa.metadata["analysis"], "syntax");
+        assert_eq!(rsa.metadata["language"], "java");
+        assert_eq!(rsa.metadata["hardcoded"], "true");
+        assert_eq!(rsa.metadata["resolution"], "literal");
+        assert_eq!(rsa.metadata["key_size_resolution"], "literal");
+        assert_eq!(rsa.metadata["initialize_line"], "5");
+        assert_eq!(
+            rsa.metadata["api"],
+            "java.security.KeyPairGenerator.getInstance"
+        );
+        assert!(rsa.remediation.as_deref().unwrap().contains("ML-DSA-65"));
+        // The comment mentioning RSA (line 2) is not a finding any more.
+        assert!(!java.iter().any(|f| f.asset.location.line == Some(2)));
+        // Secrets are still found by the line patterns.
+        assert!(java
+            .iter()
+            .any(|f| matches!(f.category, FindingCategory::HardcodedKey)));
+
+        // Ruby has no grammar: the regex path still reports MD5.
+        let rb = findings
+            .iter()
+            .find(|f| f.asset.location.path.ends_with("legacy.rb"))
+            .expect("regex fallback");
+        assert_eq!(rb.asset.algorithm.as_deref(), Some("MD5"));
+        assert_eq!(rb.metadata["analysis"], "regex");
+    }
+
+    #[tokio::test]
+    async fn regex_only_keeps_the_line_pattern_behaviour() {
+        let dir = fixture();
+        let findings = scan_dir(dir.path(), true).await;
+        assert!(findings.iter().all(|f| f.metadata["analysis"] == "regex"));
+        // The comment line matches the RSA regex again.
+        assert!(findings.iter().any(|f| {
+            f.asset.location.path.ends_with("Keys.java") && f.asset.location.line == Some(2)
+        }));
+    }
+
+    #[test]
+    fn call_site_findings_carry_agility_signal() {
+        let calls = code_ast::analyze(
+            "py",
+            "import hashlib
+h = hashlib.new(name)
+k = KeyPairGenerator
+",
+        )
+        .unwrap();
+        assert!(calls.is_empty(), "unresolved hashes are not reported");
+
+        let calls = code_ast::analyze(
+            "js",
+            "const k = crypto.generateKeyPairSync(cfg.kind, cfg.opts);
+",
+        )
+        .unwrap();
+        let f = call_site_finding(&calls[0], "a.js", "js");
+        assert!(matches!(f.category, FindingCategory::ClassicalCrypto));
+        assert_eq!(f.pqc_status, PqcStatus::Unknown);
+        assert_eq!(f.metadata["hardcoded"], "false");
+        assert_eq!(f.metadata["resolution"], "unresolved");
+        assert!(f.asset.algorithm.is_none());
+
+        let calls = code_ast::analyze(
+            "go",
+            "package m
+func f() { k, _ := mlkem.GenerateKey1024() }
+",
+        )
+        .unwrap();
+        let f = call_site_finding(&calls[0], "a.go", "go");
+        assert!(matches!(f.category, FindingCategory::PqcReady));
+        assert_eq!(f.asset.algorithm.as_deref(), Some("ML-KEM-1024"));
+        assert!(f.remediation.is_none());
     }
 
     #[test]

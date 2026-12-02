@@ -209,6 +209,23 @@ pub async fn run_full_scan(state: &AppState, tenant: &str, trigger: &str) {
         }
     }
 
+    // Container images, binaries and keystores (opt-in: unpacking is slow).
+    if state.config.scanner.image.enabled {
+        for r in &state.config.scanner.image.targets {
+            targets.push(ScanTarget::container_image(r));
+        }
+    }
+    if state.config.scanner.binary.enabled {
+        for p in &state.config.scanner.binary.paths {
+            targets.push(ScanTarget::binary(p));
+        }
+    }
+    if state.config.scanner.keystore.enabled {
+        for p in &state.config.scanner.keystore.paths {
+            targets.push(ScanTarget::keystore(p));
+        }
+    }
+
     // Declared data stores (at-rest posture).
     if state.config.scanner.data_at_rest.enabled {
         for s in &state.config.scanner.data_at_rest.stores {

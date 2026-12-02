@@ -53,9 +53,13 @@ enum Commands {
     },
     /// Scan a target for cryptographic assets and PQC readiness
     Scan {
-        /// What to scan: tls, deps, code, or cert
+        /// What to scan: tls, deps, code, cert, image, binary, or keystore
         kind: String,
-        /// Target: host[:port] for tls, file path for deps/cert, directory for code
+        /// Target: host[:port] for tls, file path for deps/cert, directory for
+        /// code; for image a `docker save` tarball, OCI layout dir, or registry
+        /// ref (registry auth from QW_REGISTRY_AUTH="user:pass"); for binary
+        /// and keystore a file or directory (keystore passwords are tried from
+        /// QW_KEYSTORE_PASSWORD).
         target: String,
     },
     /// Compute cryptographic posture score for a directory
@@ -1523,6 +1527,10 @@ async fn async_main() -> Result<()> {
 fn all_scanners() -> qw_scanner::ScannerRegistry {
     let mut config = qw_scanner::ScannerConfig::default();
     config.code.enabled = true;
+    // An operator running `qw scan image <ref>` is asking for the pull.
+    config.image.allow_registry_pull = true;
+    config.image.registry_auth_env = Some("QW_REGISTRY_AUTH".to_string());
+    config.keystore.password_env = vec!["QW_KEYSTORE_PASSWORD".to_string()];
     qw_scanner::build_scanner_registry(&config)
 }
 
@@ -1534,7 +1542,12 @@ async fn run_scan(kind: &str, target: &str) -> Result<Vec<qw_scanner::ScanResult
         "deps" | "dependency" => qw_scanner::ScanTarget::dependency_file(target),
         "code" => qw_scanner::ScanTarget::code_directory(target),
         "cert" | "certificate" => qw_scanner::ScanTarget::certificate(target),
-        other => anyhow::bail!("Unknown scan kind '{other}' (expected: tls, deps, code, cert)"),
+        "image" | "container" => qw_scanner::ScanTarget::container_image(target),
+        "binary" | "bin" => qw_scanner::ScanTarget::binary(target),
+        "keystore" | "keys" => qw_scanner::ScanTarget::keystore(target),
+        other => anyhow::bail!(
+            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore)"
+        ),
     };
     Ok(registry.scan_all(&scan_target).await)
 }

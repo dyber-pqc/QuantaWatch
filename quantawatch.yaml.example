@@ -227,6 +227,31 @@ scanner:
       - "./src"
     exclude:
       - "vendor"
+    # Syntax-aware (tree-sitter) call-site analysis runs for Python, Java, Go,
+    # JS/TS and C#; set true to use only the line regexes everywhere.
+    regex_only: false
+  # Artifact discovery. These scanners always answer explicit requests
+  # (POST /api/scans, `qw scan image|binary|keystore`); `enabled` adds the
+  # listed targets to the scheduled full scan (off by default: unpacking
+  # images and walking trees is slow).
+  image:
+    enabled: false
+    targets:
+      - "/var/lib/qw/images/app.tar"     # docker save tarball or OCI layout dir
+      # - "ghcr.io/acme/api:1.4.2"       # registry ref (needs allow_registry_pull)
+    allow_registry_pull: false
+    registry_auth_env: QW_REGISTRY_AUTH  # env var holding "user:password" or a token
+  binary:
+    enabled: false
+    paths:
+      - "/opt/app"                       # ELF/PE/Mach-O, jars, wheels, nupkgs
+  keystore:
+    enabled: false
+    paths:
+      - "/etc/ssl/private"
+      - "/opt/app/conf"
+    password_env:                        # candidate PKCS#12 passwords (names only)
+      - QW_KEYSTORE_PASSWORD
   # Data-at-rest posture. Declares the data stores to evaluate (no data is ever
   # read). The KEY insight vs. a plain "is it encrypted?" check: a store can use
   # AES-256 at rest and STILL be harvest-now-decrypt-later exposed if the data

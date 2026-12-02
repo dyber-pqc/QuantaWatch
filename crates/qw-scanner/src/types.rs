@@ -49,6 +49,16 @@ pub enum TargetType {
     /// A domain to monitor in public Certificate-Transparency logs — surface
     /// every certificate issued for it (incl. subdomains) and its crypto posture.
     CtDomain,
+    /// A container image: a `docker save` tarball, an OCI image-layout
+    /// directory (or tarball of one), or a registry reference
+    /// (`registry/repo:tag`) pulled over the OCI distribution API.
+    ContainerImage,
+    /// A standalone binary, archive (jar/wheel/nupkg) or directory tree of them,
+    /// inspected for embedded crypto libraries and versions.
+    BinaryPath,
+    /// A file or directory scanned for keys and keystores at rest (PEM/DER,
+    /// PKCS#12, JKS/JCEKS, OpenSSH). Only metadata and fingerprints are kept.
+    KeystorePath,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +147,36 @@ impl ScanTarget {
             id: uuid::Uuid::new_v4().to_string(),
             target_type: TargetType::RdpEndpoint,
             address: address.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// A container image: tarball path, OCI layout directory, or registry ref.
+    pub fn container_image(reference: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::ContainerImage,
+            address: reference.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// A binary, archive, or directory of them.
+    pub fn binary(path: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::BinaryPath,
+            address: path.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// A key / keystore file or a directory to search for them.
+    pub fn keystore(path: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::KeystorePath,
+            address: path.to_string(),
             metadata: HashMap::new(),
         }
     }
@@ -426,6 +466,12 @@ pub struct ScannerConfig {
     pub network: NetworkScannerConfig,
     #[serde(default)]
     pub starttls: StartTlsScannerConfig,
+    #[serde(default)]
+    pub image: ImageScannerConfig,
+    #[serde(default)]
+    pub binary: BinaryScannerConfig,
+    #[serde(default)]
+    pub keystore: KeystoreScannerConfig,
 }
 
 impl Default for ScannerConfig {
@@ -441,8 +487,97 @@ impl Default for ScannerConfig {
             ssh: SshScannerConfig::default(),
             network: NetworkScannerConfig::default(),
             starttls: StartTlsScannerConfig::default(),
+            image: ImageScannerConfig::default(),
+            binary: BinaryScannerConfig::default(),
+            keystore: KeystoreScannerConfig::default(),
         }
     }
+}
+
+/// Container-image inspection. The scanner is always registered (so an
+/// explicit `POST /api/scans` / `qw scan image` works); `enabled` only controls
+/// whether the scheduled full scan walks `targets`, because unpacking layers is
+/// slow. Registry pulls are network egress and need `allow_registry_pull`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `docker save` tarballs, OCI layout dirs/tarballs, or registry refs.
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// Permit pulling `registry/repo:tag` refs over the OCI distribution API.
+    #[serde(default)]
+    pub allow_registry_pull: bool,
+    /// Name of an env var holding registry credentials as `user:password`
+    /// (or a bare bearer token). Read at scan time; never logged or stored.
+    #[serde(default)]
+    pub registry_auth_env: Option<String>,
+    /// Skip any single file larger than this when inspecting layers.
+    #[serde(default = "default_max_inspect_bytes")]
+    pub max_file_bytes: u64,
+    /// Refuse to download a blob larger than this from a registry.
+    #[serde(default = "default_max_blob_bytes")]
+    pub max_blob_bytes: u64,
+}
+
+impl Default for ImageScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            targets: vec![],
+            allow_registry_pull: false,
+            registry_auth_env: None,
+            max_file_bytes: default_max_inspect_bytes(),
+            max_blob_bytes: default_max_blob_bytes(),
+        }
+    }
+}
+
+fn default_max_inspect_bytes() -> u64 {
+    256 * 1024 * 1024
+}
+
+fn default_max_blob_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
+}
+
+/// Standalone binary / archive inspection (ELF, PE, Mach-O, jar, wheel,
+/// site-packages, .NET assemblies). Always registered; `enabled` gates the
+/// scheduled walk of `paths`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinaryScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default = "default_max_inspect_bytes")]
+    pub max_file_bytes: u64,
+}
+
+impl Default for BinaryScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            paths: vec![],
+            max_file_bytes: default_max_inspect_bytes(),
+        }
+    }
+}
+
+/// Keys and keystores at rest. Always registered; `enabled` gates the
+/// scheduled walk of `paths`. Passwords are only ever read from the named
+/// environment variables, tried against PKCS#12 / JKS containers, and never
+/// logged, stored, or echoed in findings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct KeystoreScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Names of environment variables whose values are candidate keystore
+    /// passwords (the empty password is always tried).
+    #[serde(default)]
+    pub password_env: Vec<String>,
 }
 
 /// STARTTLS fingerprinting (PostgreSQL SSLRequest, SMTP STARTTLS). Only probes
@@ -672,6 +807,10 @@ pub struct CodeScannerConfig {
     pub paths: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Disable syntax-aware (tree-sitter) call-site analysis and use only the
+    /// line-regex patterns for every language.
+    #[serde(default)]
+    pub regex_only: bool,
 }
 
 #[cfg(test)]
@@ -816,6 +955,30 @@ mod tests {
         assert!(config.dependencies.enabled);
         assert!(config.certificates.enabled);
         assert!(!config.code.enabled);
+        // Artifact scanners: scheduled walks and registry pulls are opt-in.
+        assert!(!config.image.enabled);
+        assert!(!config.image.allow_registry_pull);
+        assert!(!config.binary.enabled);
+        assert!(!config.keystore.enabled);
+        assert!(!config.code.regex_only);
+    }
+
+    #[test]
+    fn artifact_scanner_config_is_additive() {
+        // An existing config without the new sections still loads...
+        let c: ScannerConfig = serde_json::from_str(r#"{"tls":{"enabled":true}}"#).unwrap();
+        assert!(!c.image.enabled);
+        // ...and the new sections parse.
+        let c: ScannerConfig = serde_json::from_str(
+            r#"{"image":{"enabled":true,"targets":["a.tar"],"allow_registry_pull":true},
+                "keystore":{"paths":["/etc/ssl"],"password_env":["P"]},
+                "code":{"regex_only":true}}"#,
+        )
+        .unwrap();
+        assert!(c.image.allow_registry_pull);
+        assert_eq!(c.image.max_file_bytes, 256 * 1024 * 1024);
+        assert_eq!(c.keystore.password_env, vec!["P".to_string()]);
+        assert!(c.code.regex_only);
     }
 
     #[test]
