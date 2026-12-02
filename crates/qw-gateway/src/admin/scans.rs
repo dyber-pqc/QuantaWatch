@@ -60,6 +60,9 @@ pub async fn trigger_scan(
             "dependency" => ScanTarget::dependency_file(&input.address),
             "code" => ScanTarget::code_directory(&input.address),
             "certificate" | "cert" => ScanTarget::certificate(&input.address),
+            "image" | "container" => ScanTarget::container_image(&input.address),
+            "binary" => ScanTarget::binary(&input.address),
+            "keystore" => ScanTarget::keystore(&input.address),
             _ => {
                 tracing::warn!(target_type = %input.target_type, "Unknown target type");
                 continue;

@@ -82,6 +82,9 @@ const KNOWN_SCANNERS: &[(&str, &str)] = &[
     ("code", "Source code"),
     ("data_at_rest", "Data at rest"),
     ("ct", "Certificate transparency"),
+    ("image", "Container images"),
+    ("binary", "Binaries & archives"),
+    ("keystore", "Keys & keystores at rest"),
 ];
 
 /// GET /api/settings — current settings + admin-center context.

@@ -24,6 +24,24 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 tokio-rustls = "0.26"
 webpki-roots = "1.0"
 x509-parser = "0.16"
+# Artifact (container image / binary) inspection - pure Rust.
+tar = "0.4"
+flate2 = "1"
+ruzstd = "0.8"
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
+memchr = "2"
+sha2 = "0.10"
+base64 = "0.22"
+# Keystores at rest (PKCS#12 incl. PBES2 + legacy PBE).
+p12-keystore = "0.2"
+# Syntax-aware code analysis.
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-c-sharp = "0.24"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }

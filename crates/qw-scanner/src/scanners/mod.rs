@@ -1,9 +1,15 @@
+pub mod binary;
 pub mod certificate;
 pub mod code;
+pub mod code_ast;
+pub mod cryptolib;
 pub mod ct;
 pub mod data_at_rest;
 pub mod dependency;
+pub mod image;
+pub mod keystore;
 pub mod network;
+pub mod oci_registry;
 pub mod rdp;
 pub mod ssh;
 pub mod starttls;

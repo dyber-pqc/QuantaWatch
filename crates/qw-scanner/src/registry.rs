@@ -120,6 +120,18 @@ pub fn build_scanner_registry(config: &ScannerConfig) -> ScannerRegistry {
     registry.register(Box::new(crate::scanners::rdp::RdpScanner::new(
         config.network.connect_timeout_ms.div_ceil(1000).max(3),
     )));
+    // Artifact scanners act only on explicit targets (API / CLI / configured
+    // paths), so they are always registered; their `enabled` flags gate the
+    // scheduled full scan, which is where unpacking images gets slow.
+    registry.register(Box::new(crate::scanners::image::ImageScanner::new(
+        config.image.clone(),
+    )));
+    registry.register(Box::new(crate::scanners::binary::BinaryScanner::new(
+        config.binary.clone(),
+    )));
+    registry.register(Box::new(crate::scanners::keystore::KeystoreScanner::new(
+        config.keystore.clone(),
+    )));
     if config.starttls.enabled {
         registry.register(Box::new(crate::scanners::starttls::StartTlsScanner::new(
             config.starttls.clone(),
