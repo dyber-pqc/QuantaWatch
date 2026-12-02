@@ -355,6 +355,12 @@ pub struct DeclaredAsset {
     /// OMB M-23-02 system metadata (FISMA id, FIPS 199, HVA, hosting…).
     #[serde(default)]
     pub federal: Option<crate::federal_inventory::FederalSystemInfo>,
+    /// Business service the asset supports (e.g. from a CMDB).
+    #[serde(default)]
+    pub business_service: Option<String>,
+    /// Provenance of the business context (`config`, `cmdb:<name>`, …).
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// Reduce an address/location to its lowercase host (strip scheme, path, port).
@@ -376,6 +382,8 @@ impl DeclaredAsset {
             owner: self.owner.clone(),
             environment: (!self.environment.is_empty()).then(|| self.environment.clone()),
             data_classification: self.data_classification.clone(),
+            business_service: self.business_service.clone(),
+            source: self.source.clone(),
         }
     }
 }

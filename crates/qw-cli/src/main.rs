@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+mod assurance;
 mod migration;
 mod tee;
 
@@ -230,6 +231,9 @@ enum Commands {
         #[command(subcommand)]
         action: migration::MigrationAction,
     },
+    /// FIPS 140 / Common Criteria / EUCC validation status of a crypto
+    /// library, module or HSM (offline snapshot; --online re-checks NIST).
+    Assurance(assurance::AssuranceArgs),
     /// Show version and build info
     Version,
 }
@@ -1682,6 +1686,12 @@ async fn async_main() -> Result<()> {
             format,
         } => hardware_assess(&reports, rules, catalog, in_service, &format)?,
         Commands::Migration { action } => migration::run(action).await?,
+        Commands::Assurance(args) => {
+            let code = assurance::run(args).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Commands::Version => {
             println!("QuantaWatch CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("PQC: ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203)");

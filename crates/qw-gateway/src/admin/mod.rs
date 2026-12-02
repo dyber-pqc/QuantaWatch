@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod alerts_api;
 pub mod assets_api;
+pub mod assurance_api;
 pub mod audit_api;
 pub mod auth_api;
 pub mod cbom;
