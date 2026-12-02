@@ -201,6 +201,10 @@ pub struct AssetConfig {
     pub owner: Option<String>,
     #[serde(default)]
     pub data_classification: Option<String>,
+    /// OMB M-23-02 system metadata (FISMA id, FIPS 199, HVA id, hosting…)
+    /// for the federal quantum-vulnerable inventory export.
+    #[serde(default)]
+    pub federal: Option<qw_cbom::FederalSystemInfo>,
 }
 
 /// An agentless connector. Real cloud/K8s connectors would call the platform API;

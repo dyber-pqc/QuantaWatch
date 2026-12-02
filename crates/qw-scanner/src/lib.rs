@@ -1,4 +1,5 @@
 pub mod algorithms;
+pub mod canary;
 pub mod certinfo;
 pub mod registry;
 pub mod scanners;

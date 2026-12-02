@@ -20,6 +20,7 @@ pub mod hardware_api;
 pub mod integrations_api;
 pub mod k8s_admission;
 pub mod metrics_api;
+pub mod migration;
 pub mod onboarding;
 pub mod pki_api;
 pub mod posture;

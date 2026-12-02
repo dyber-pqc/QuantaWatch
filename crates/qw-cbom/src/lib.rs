@@ -6,10 +6,12 @@ pub mod compliance;
 pub mod correlate;
 pub mod deterministic;
 pub mod diff;
+pub mod federal_inventory;
 pub mod frameworks;
 pub mod governance;
 pub mod history;
 pub mod interop;
+pub mod migration_program;
 pub mod model;
 pub mod posture;
 pub mod remediation;
@@ -27,12 +29,21 @@ pub use compliance::{
 pub use correlate::{CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts, Sighting};
 pub use deterministic::{dedupe_scan_results, make_deterministic};
 pub use diff::{diff as diff_cboms, diff_documents, CbomDiff};
+pub use federal_inventory::{
+    build_m2302, m2302_to_csv, FederalSystemInfo, M2302Inventory, M2302Options,
+};
 pub use governance::{
     classify_asset, evaluate as evaluate_governance, AssetVerdict, CryptoPolicy, GovernanceReport,
     Verdict,
 };
 pub use history::{PostureHistoryStore, PostureSnapshot};
 pub use interop::{import_document, merge as merge_cboms, DocumentKind, ImportReport, Imported};
+pub use migration_program::{
+    build_program as build_migration_program, burndown as migration_burndown,
+    snapshot_of as migration_snapshot, timeline as migration_timeline,
+    timelines as migration_timelines, AssetHints, Burndown, MigrationProgram, ProgramSettings,
+    ProgramSnapshot, Wave, WaveStatus,
+};
 pub use model::*;
 pub use posture::PostureEngine;
 pub use remediation::{

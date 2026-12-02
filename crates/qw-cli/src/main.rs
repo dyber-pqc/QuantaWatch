@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+mod migration;
 mod tee;
 
 #[derive(Parser)]
@@ -219,6 +220,11 @@ enum Commands {
         /// Output format: text or json
         #[arg(long, default_value = "text")]
         format: String,
+    },
+    /// Post-quantum migration program: interop canary, waves, M-23-02 export.
+    Migration {
+        #[command(subcommand)]
+        action: migration::MigrationAction,
     },
     /// Show version and build info
     Version,
@@ -1502,6 +1508,7 @@ async fn async_main() -> Result<()> {
             in_service,
             format,
         } => hardware_assess(&reports, rules, catalog, in_service, &format)?,
+        Commands::Migration { action } => migration::run(action).await?,
         Commands::Version => {
             println!("QuantaWatch CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("PQC: ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203)");

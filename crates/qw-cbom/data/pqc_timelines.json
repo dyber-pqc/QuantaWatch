@@ -1,0 +1,211 @@
+{
+  "_comment": "Post-quantum migration deadlines used by the migration program (qw_cbom::migration_program). Dates are data, not code: edit here (with a source) rather than in Rust. A year-only deadline in the source ('by 2030') is encoded as the last day of that year. 'startBy' is the 'support and prefer' (CNSA 2.0) or 'deprecated after' (NIST IR 8547) date; 'completeBy' is 'exclusively use' (CNSA 2.0) or 'disallowed after' (NIST IR 8547).",
+  "timelines": [
+    {
+      "id": "cnsa2",
+      "name": "NSA CNSA 2.0",
+      "description": "NSA Commercial National Security Algorithm Suite 2.0 transition timeline for National Security Systems, by product category.",
+      "sources": [
+        {
+          "title": "Cybersecurity Advisory: Announcing the Commercial National Security Algorithm Suite 2.0",
+          "publisher": "National Security Agency",
+          "date": "2022-09-07",
+          "url": "https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF"
+        },
+        {
+          "title": "The Commercial National Security Algorithm Suite 2.0 and Quantum Computing FAQ (Ver. 2.1)",
+          "publisher": "National Security Agency",
+          "date": "2024-12-29",
+          "url": "https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF"
+        },
+        {
+          "title": "National Security Memorandum 10 (NSM-10): Promoting United States Leadership in Quantum Computing While Mitigating Risks to Vulnerable Cryptographic Systems",
+          "publisher": "The White House",
+          "date": "2022-05-04",
+          "url": "https://www.whitehouse.gov/briefing-room/statements-releases/2022/05/04/national-security-memorandum-on-promoting-united-states-leadership-in-quantum-computing-while-mitigating-risks-to-vulnerable-cryptographic-systems/"
+        }
+      ],
+      "categories": [
+        {
+          "id": "software_firmware_signing",
+          "name": "Software and firmware signing",
+          "startBy": "2025-12-31",
+          "completeBy": "2030-12-31",
+          "note": "NSA's highest priority: begin transitioning immediately, support and prefer CNSA 2.0 by 2025, exclusively use by 2030."
+        },
+        {
+          "id": "web_cloud",
+          "name": "Web browsers/servers and cloud services",
+          "startBy": "2025-12-31",
+          "completeBy": "2033-12-31",
+          "note": "Support and prefer by 2025, exclusively use by 2033."
+        },
+        {
+          "id": "traditional_networking",
+          "name": "Traditional networking equipment (e.g. VPNs, routers)",
+          "startBy": "2026-12-31",
+          "completeBy": "2030-12-31",
+          "note": "Support and prefer by 2026, exclusively use by 2030."
+        },
+        {
+          "id": "operating_systems",
+          "name": "Operating systems",
+          "startBy": "2027-12-31",
+          "completeBy": "2033-12-31",
+          "note": "Support and prefer by 2027, exclusively use by 2033."
+        },
+        {
+          "id": "niche_equipment",
+          "name": "Niche equipment (e.g. constrained devices, large public-key infrastructure systems)",
+          "startBy": "2030-12-31",
+          "completeBy": "2033-12-31",
+          "note": "Support and prefer by 2030, exclusively use by 2033."
+        },
+        {
+          "id": "custom_legacy",
+          "name": "Custom applications and legacy equipment",
+          "startBy": null,
+          "completeBy": "2033-12-31",
+          "note": "Update or replace by 2033."
+        }
+      ],
+      "milestones": [
+        {
+          "date": "2027-01-01",
+          "label": "New NSS acquisitions must support CNSA 2.0 unless an exception is noted",
+          "source": "CNSA 2.0 FAQ Ver. 2.1"
+        },
+        {
+          "date": "2030-12-31",
+          "label": "Equipment and services that cannot support CNSA 2.0 phased out",
+          "source": "CNSA 2.0 FAQ Ver. 2.1"
+        },
+        {
+          "date": "2031-12-31",
+          "label": "CNSA 2.0 algorithms mandatory unless otherwise noted",
+          "source": "CNSA 2.0 FAQ Ver. 2.1"
+        },
+        {
+          "date": "2035-12-31",
+          "label": "Goal: mitigate as much quantum risk as feasible by 2035 (all NSS quantum-resistant)",
+          "source": "NSM-10"
+        }
+      ]
+    },
+    {
+      "id": "nist-ir-8547",
+      "name": "NIST IR 8547",
+      "description": "NIST transition of quantum-vulnerable public-key algorithms (final, October 2026): every approved quantum-vulnerable digital signature (ECDSA, EdDSA, RSA) and key-establishment scheme (finite-field DH and MQV, ECDH and MQV, RSA) is deprecated after 2030 and disallowed after 2035, regardless of key size. Hybrid modes pairing an approved PQC algorithm with a classical one are not what is being disallowed.",
+      "sources": [
+        {
+          "title": "NIST IR 8547: Transition to Post-Quantum Cryptography Standards (final; supersedes the Nov 2024 initial public draft)",
+          "publisher": "National Institute of Standards and Technology",
+          "date": "2026-10-27",
+          "url": "https://doi.org/10.6028/NIST.IR.8547"
+        }
+      ],
+      "categories": [
+        {
+          "id": "digital_signatures",
+          "name": "Quantum-vulnerable digital signatures (ECDSA, EdDSA, RSA)",
+          "startBy": "2030-12-31",
+          "completeBy": "2035-12-31",
+          "note": "Table 2: deprecated after 2030, disallowed after 2035."
+        },
+        {
+          "id": "key_establishment",
+          "name": "Quantum-vulnerable key establishment (DH/MQV, ECDH/MQV, RSA)",
+          "startBy": "2030-12-31",
+          "completeBy": "2035-12-31",
+          "note": "Table 4: deprecated after 2030, disallowed after 2035."
+        }
+      ],
+      "milestones": [
+        {
+          "date": "2030-12-31",
+          "label": "Quantum-vulnerable public-key algorithms deprecated",
+          "source": "NIST IR 8547"
+        },
+        {
+          "date": "2035-12-31",
+          "label": "Quantum-vulnerable public-key algorithms disallowed",
+          "source": "NIST IR 8547"
+        }
+      ]
+    },
+    {
+      "id": "omb-m-26-15",
+      "name": "OMB M-26-15 (federal)",
+      "description": "Federal civilian (non-NSS) migration schedule: high impact systems, HVAs, systems with highly sensitive data and systems particularly vulnerable to CRQC attacks move to PQC key establishment by the end of 2030 (Phase 3) and PQC digital signatures in 2031 (Phase 4); all remaining systems by 2035 (Phase 5). QuantaWatch treats an asset as prioritized when its federal metadata marks it high-impact (FIPS 199 high), an HVA or particularly vulnerable, or its business criticality is critical.",
+      "sources": [
+        {
+          "title": "OMB Memorandum M-26-15: Execution of the Migration to Post-Quantum Cryptography",
+          "publisher": "Office of Management and Budget",
+          "date": "2026-06-24",
+          "url": "https://www.whitehouse.gov/wp-content/uploads/2026/06/M-26-15-Execution-of-the-Migration-to-Post-Quantum-Cryptography.pdf"
+        },
+        {
+          "title": "NIST IR 8547 (Section 4: EO 14412 / M-26-15 deadlines for high value assets and high impact systems)",
+          "publisher": "National Institute of Standards and Technology",
+          "date": "2026-10-27",
+          "url": "https://doi.org/10.6028/NIST.IR.8547"
+        }
+      ],
+      "categories": [
+        {
+          "id": "prioritized_key_establishment",
+          "name": "Prioritized systems: PQC key establishment (HVA, high impact, highly sensitive)",
+          "startBy": "2028-01-01",
+          "completeBy": "2030-12-31",
+          "note": "Phase 3 (Prioritized Migration, 2028-2030)."
+        },
+        {
+          "id": "prioritized_signatures",
+          "name": "Prioritized systems: PQC digital signatures (HVA, high impact, highly sensitive)",
+          "startBy": "2028-01-01",
+          "completeBy": "2031-12-31",
+          "note": "Phase 4 (Signature Migration, 2031)."
+        },
+        {
+          "id": "remaining_systems",
+          "name": "All remaining systems",
+          "startBy": null,
+          "completeBy": "2035-12-31",
+          "note": "Phase 5 (Full Migration, 2035)."
+        }
+      ],
+      "milestones": [
+        {
+          "date": "2026-10-22",
+          "label": "Agency PQC Migration Plan due to OMB and ONCD (120 days after M-26-15)",
+          "source": "OMB M-26-15 Section 3.B"
+        },
+        {
+          "date": "2027-12-31",
+          "label": "Phase 1 ends: strategy, planning and discovery (inventory incl. HVAs and high impact systems)",
+          "source": "OMB M-26-15 Section 3.D"
+        },
+        {
+          "date": "2030-01-02",
+          "label": "Federal systems support TLS 1.3",
+          "source": "NIST IR 8547 Section 4 (EO 14306 / M-26-15)"
+        },
+        {
+          "date": "2030-12-31",
+          "label": "Prioritized systems on PQC key establishment",
+          "source": "OMB M-26-15 Phase 3"
+        },
+        {
+          "date": "2031-12-31",
+          "label": "Prioritized systems on PQC digital signatures",
+          "source": "OMB M-26-15 Phase 4"
+        },
+        {
+          "date": "2035-12-31",
+          "label": "Full migration",
+          "source": "OMB M-26-15 Phase 5 / NSM-10"
+        }
+      ]
+    }
+  ]
+}

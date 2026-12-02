@@ -23,6 +23,7 @@ import CertificatesPage from "./pages/CertificatesPage";
 import RemediationsPage from "./pages/RemediationsPage";
 import SettingsPage from "./pages/SettingsPage";
 import HardwarePage from "./pages/HardwarePage";
+import MigrationPage from "./pages/MigrationPage";
 
 export default function App() {
   return (
@@ -53,6 +54,7 @@ export default function App() {
         <Route path="/alerts" element={<AlertsPage />} />
         <Route path="/integrations" element={<IntegrationsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/migration" element={<MigrationPage />} />
       </Routes>
     </IdeShell>
   );

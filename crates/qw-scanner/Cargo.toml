@@ -20,7 +20,9 @@ regex.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 toml = "0.8"
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+# `aws_lc_rs` adds the X25519MLKEM768 hybrid group used by the interop canary
+# (the fingerprinting scanners keep installing `ring` as the process default).
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "aws_lc_rs"] }
 tokio-rustls = "0.26"
 webpki-roots = "1.0"
 x509-parser = "0.16"
@@ -29,4 +31,5 @@ sha2 = "0.10"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }
 tempfile = "3"
+# Self-signed cert for the interop-canary loopback test.
 rcgen = "0.13"
