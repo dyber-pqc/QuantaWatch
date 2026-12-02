@@ -276,6 +276,11 @@ fn admin_routes() -> Router<AppState> {
             "/api/assets/sync",
             post(crate::admin::assets_api::sync_assets),
         )
+        // Passive TLS observation: upload Zeek ssl/x509 or Suricata eve logs.
+        .route(
+            "/api/assets/passive-tls",
+            post(crate::connectors::passive_tls_api::upload),
+        )
         // Executive board report + signed evidence pack
         .route("/api/report/board", get(crate::admin::report::board_report))
         .route("/api/evidence", get(crate::admin::evidence::evidence_pack))

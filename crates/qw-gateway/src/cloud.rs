@@ -221,7 +221,7 @@ pub fn is_api_connector(connector_type: &str) -> bool {
     matches!(
         connector_type,
         "aws" | "azure" | "gcp" | "kubernetes" | "k8s"
-    )
+    ) || crate::connectors::handles(connector_type)
 }
 
 // ---- Kubernetes: agentless, API-first discovery -------------------------------
@@ -264,7 +264,7 @@ fn parse_ingress_hosts(json: &serde_json::Value) -> Vec<String> {
 /// How to verify TLS to the Kubernetes API server. Real clusters present a
 /// self-signed cert from the cluster CA, which the default web roots reject.
 #[derive(Debug, Clone, PartialEq)]
-enum K8sTls {
+pub(crate) enum K8sTls {
     /// Trust this CA bundle (PEM) — the correct production setting.
     Ca(Vec<u8>),
     /// Skip verification entirely. Opt-in via the `insecure` tag; dev only.
@@ -276,7 +276,7 @@ enum K8sTls {
 
 /// Decide how to verify the API server: an explicit `ca_cert:<path>` tag, the
 /// `insecure` tag, the in-cluster CA file, or (last) system roots.
-fn k8s_tls_mode(c: &ConnectorConfig) -> K8sTls {
+pub(crate) fn k8s_tls_mode(c: &ConnectorConfig) -> K8sTls {
     if c.tags
         .iter()
         .any(|t| t == "insecure" || t == "insecure_skip_tls_verify")
@@ -299,7 +299,7 @@ fn k8s_tls_mode(c: &ConnectorConfig) -> K8sTls {
 
 /// Build an HTTP client that trusts the cluster CA. Any failure falls back to
 /// `shared` so discovery degrades rather than breaks.
-fn build_k8s_client(mode: &K8sTls, shared: &reqwest::Client) -> reqwest::Client {
+pub(crate) fn build_k8s_client(mode: &K8sTls, shared: &reqwest::Client) -> reqwest::Client {
     let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15));
     let built = match mode {
         K8sTls::SystemRoots => return shared.clone(),
@@ -331,7 +331,7 @@ fn build_k8s_client(mode: &K8sTls, shared: &reqwest::Client) -> reqwest::Client 
 
 /// Resolve the API server URL and bearer token for the cluster. In-cluster,
 /// both come from the mounted service account; otherwise from config + env.
-fn k8s_credentials(c: &ConnectorConfig) -> Option<(String, String)> {
+pub(crate) fn k8s_credentials(c: &ConnectorConfig) -> Option<(String, String)> {
     // API server: connector endpoint, else the in-cluster env vars.
     let api = c.endpoints.first().cloned().or_else(|| {
         let host = std::env::var("KUBERNETES_SERVICE_HOST").ok()?;
@@ -416,6 +416,11 @@ async fn discover_kubernetes(client: &reqwest::Client, c: &ConnectorConfig) -> V
                 });
             }
         }
+    }
+
+    // 3. cert-manager Certificates / Issuers (nothing when the CRDs are absent).
+    if crate::connectors::cert_manager::enabled_for_kubernetes(c) {
+        out.extend(crate::connectors::cert_manager::discover_with(&http, &api, &token, c).await);
     }
 
     tracing::info!(connector = %c.name, discovered = out.len(), "Kubernetes connector");

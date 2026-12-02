@@ -77,6 +77,8 @@ tracing-appender = "0.2"
 sha2 = "0.10"
 hmac = "0.12"
 jsonwebtoken = "9"
+# Passive TLS / Vault PKI / cert-manager discovery: read CA and leaf key algorithms.
+x509-parser = "0.16"
 
 # Run as a real Windows service (SCM protocol) so the gateway survives logoff,
 # restarts after a crash, and starts on boot.
