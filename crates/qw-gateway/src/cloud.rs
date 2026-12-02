@@ -1,5 +1,11 @@
 //! Agentless cloud connectors — discover cryptographic assets directly from
-//! cloud provider APIs (AWS KMS/ACM via SigV4, Azure Key Vault via OAuth).
+//! cloud provider APIs: AWS (KMS, ACM, Private CA, ELBv2 listeners, CloudFront
+//! distributions) via SigV4, Azure (Key Vault, Application Gateway listeners)
+//! via OAuth, GCP (Cloud KMS, load-balancer SSL policies and target proxies).
+//!
+//! Network calls are thin; parsing and PQC classification live in pure
+//! functions (`*_pqc`, `*_rows`) unit-tested against fixtures shaped like the
+//! providers' documented API responses.
 //!
 //! Credentials are read from the environment. If they are absent or the API is
 //! unreachable the connector logs and returns an empty inventory, so a
@@ -80,6 +86,9 @@ pub fn sigv4_authorization(
         region,
         service,
         amz_date,
+        "POST",
+        "/",
+        "",
         body,
         &canonical_headers,
         "content-type;host;x-amz-date;x-amz-target",
@@ -106,9 +115,56 @@ pub fn sigv4_query_authorization(
         region,
         service,
         amz_date,
+        "POST",
+        "/",
+        "",
         body,
         &canonical_headers,
         "content-type;host;x-amz-date",
+    )
+}
+
+/// Canonical (sorted, RFC 3986-encoded) query string. Used both to build the
+/// request URL and to sign it, so the two can never disagree.
+fn canonical_query(params: &[(&str, &str)]) -> String {
+    let mut enc: Vec<(String, String)> = params
+        .iter()
+        .map(|(k, v)| (urlencode(k), urlencode(v)))
+        .collect();
+    enc.sort();
+    enc.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// SigV4 for a body-less GET against an AWS *REST* API (e.g. CloudFront's
+/// `GET /2020-05-31/distribution`). `path` must already be URI-safe.
+/// Verified against the AWS SigV4 test-suite `get-vanilla*` vectors (see tests).
+#[allow(clippy::too_many_arguments)] // SigV4 inputs are fixed by the AWS spec
+pub fn sigv4_get_authorization(
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+    service: &str,
+    host: &str,
+    path: &str,
+    params: &[(&str, &str)],
+    amz_date: &str,
+) -> String {
+    let canonical_headers = format!("host:{host}\nx-amz-date:{amz_date}\n");
+    sigv4_sign(
+        access_key,
+        secret_key,
+        region,
+        service,
+        amz_date,
+        "GET",
+        path,
+        &canonical_query(params),
+        "",
+        &canonical_headers,
+        "host;x-amz-date",
     )
 }
 
@@ -119,14 +175,18 @@ fn sigv4_sign(
     region: &str,
     service: &str,
     amz_date: &str,
+    method: &str,
+    canonical_uri: &str,
+    canonical_query: &str,
     body: &str,
     canonical_headers: &str,
     signed_headers: &str,
 ) -> String {
     let date = &amz_date[..8];
     let payload_hash = sha256_hex(body.as_bytes());
-    let canonical_request =
-        format!("POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    );
 
     let scope = format!("{date}/{region}/{service}/aws4_request");
     let string_to_sign = format!(
@@ -518,16 +578,19 @@ O91JZXXhjXF9iyUT7C1fJoyohb8sKcEcpA==\n\
     }
 }
 
-/// GCP Cloud KMS: list crypto keys under the configured key rings and classify
-/// each by its version-template algorithm. Bearer token from env (a real impl
-/// would mint one from a service account; here provide GCP_ACCESS_TOKEN).
+/// GCP: Cloud KMS crypto keys under the configured key rings (endpoints of the
+/// form `projects/<p>/locations/<l>/keyRings/<kr>`; IAM
+/// `cloudkms.cryptoKeys.list`), plus load-balancer TLS (SSL policies and
+/// target HTTPS / SSL proxies) for every project named by a `project:<id>` tag
+/// or an endpoint path. Bearer token from env (a real impl would mint one from
+/// a service account; here provide GCP_ACCESS_TOKEN).
 async fn discover_gcp(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<AssetRow> {
     let Ok(token) = std::env::var("GCP_ACCESS_TOKEN") else {
         tracing::warn!(connector = %c.name, "GCP_ACCESS_TOKEN not set; skipping");
         return Vec::new();
     };
     let mut out = Vec::new();
-    for key_ring in &c.endpoints {
+    for key_ring in c.endpoints.iter().filter(|e| e.contains("/keyRings/")) {
         // endpoints[] are key-ring resource paths, e.g.
         // projects/<p>/locations/<l>/keyRings/<kr>
         let url = format!(
@@ -567,7 +630,357 @@ async fn discover_gcp(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
             }
         }
     }
-    tracing::info!(connector = %c.name, discovered = out.len(), "GCP Cloud KMS connector");
+    for project in gcp_projects(c) {
+        out.extend(discover_gcp_lb(client, &token, &project, c).await);
+    }
+    tracing::info!(connector = %c.name, discovered = out.len(), "GCP Cloud KMS/load-balancer connector");
+    out
+}
+
+/// Projects to inventory: `project:<id>` tags, then the `projects/<id>/...`
+/// prefix of each endpoint (deduplicated, order kept).
+fn gcp_projects(c: &ConnectorConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let tagged = c.tags.iter().filter_map(|t| t.strip_prefix("project:"));
+    let from_paths = c.endpoints.iter().filter_map(|e| {
+        let mut segs = e.trim_matches('/').split('/');
+        (segs.next() == Some("projects"))
+            .then(|| segs.next())
+            .flatten()
+    });
+    for p in tagged.chain(from_paths) {
+        let p = p.trim();
+        if !p.is_empty() && !out.iter().any(|x| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// Every resource in a Compute list or aggregatedList response: `items` is an
+/// array for `list`, and a `{scope: {<key>: [...]}}` map for `aggregatedList`.
+fn gcp_items(json: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    match &json["items"] {
+        serde_json::Value::Array(a) => a.clone(),
+        serde_json::Value::Object(scopes) => scopes
+            .values()
+            .filter_map(|s| s[key].as_array())
+            .flatten()
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// GET every page of a Compute list / aggregatedList. A failure returns what
+/// was collected so far (possibly nothing) and never aborts the connector.
+async fn gcp_list_all(
+    client: &reqwest::Client,
+    token: &str,
+    url: &str,
+    key: &str,
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let mut page: Option<String> = None;
+    for _ in 0..20 {
+        let mut req = client
+            .get(url)
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(p) = &page {
+            req = req.query(&[("pageToken", p.as_str())]);
+        }
+        let Ok(r) = req.send().await else {
+            break;
+        };
+        if !r.status().is_success() {
+            tracing::warn!(url, status = %r.status(), "GCP Compute list failed");
+            break;
+        }
+        let Ok(json) = r.json::<serde_json::Value>().await else {
+            break;
+        };
+        out.extend(gcp_items(&json, key));
+        page = json["nextPageToken"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        if page.is_none() {
+            break;
+        }
+    }
+    out
+}
+
+/// Load-balancer TLS for one project.
+///
+/// IAM (all included in `roles/compute.viewer`):
+/// `compute.sslPolicies.list` (aggregated sslPolicies),
+/// `compute.targetHttpsProxies.list` (aggregated targetHttpsProxies) and
+/// `compute.targetSslProxies.list` (global targetSslProxies). If the policy
+/// list is denied, proxies that reference a custom policy are emitted as
+/// `Unknown` rather than guessed.
+async fn discover_gcp_lb(
+    client: &reqwest::Client,
+    token: &str,
+    project: &str,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let base = format!(
+        "https://compute.googleapis.com/compute/v1/projects/{}",
+        urlencode(project)
+    );
+    let policies = gcp_list_all(
+        client,
+        token,
+        &format!("{base}/aggregated/sslPolicies"),
+        "sslPolicies",
+    )
+    .await;
+    let https = gcp_list_all(
+        client,
+        token,
+        &format!("{base}/aggregated/targetHttpsProxies"),
+        "targetHttpsProxies",
+    )
+    .await;
+    let ssl = gcp_list_all(
+        client,
+        token,
+        &format!("{base}/global/targetSslProxies"),
+        "targetSslProxies",
+    )
+    .await;
+    gcp_lb_rows(
+        &policies,
+        &https,
+        &ssl,
+        project,
+        c,
+        chrono::Utc::now().date_naive(),
+    )
+}
+
+/// Classify a GCP load-balancer SSL policy.
+///
+/// Google Cloud load balancers negotiate the hybrid `X25519MLKEM768` group
+/// with clients that offer it over TLS 1.3, under any profile / minimum TLS
+/// version, controlled per policy by `postQuantumKeyExchange`:
+/// `ENABLED` (on), `DEFAULT` (on "since October 2026"; also what applies when
+/// no SSL policy is attached) and `DEFERRED` (off until October 2027). It only
+/// covers client-to-load-balancer connections:
+///   <https://docs.cloud.google.com/load-balancing/docs/ssl-policies-concepts>
+///   <https://docs.cloud.google.com/compute/docs/reference/rest/v1/sslPolicies>
+///
+/// To stay conservative about the rollout month, `DEFAULT` (or an absent
+/// field) counts as on from 2026-11-01 and `DEFERRED` from 2027-11-01.
+/// `RESTRICTED` and `FIPS_202205` exclude TLS 1.0/1.1 suites, so their
+/// effective floor is TLS 1.2 whatever `minTlsVersion` says. A floor below
+/// TLS 1.2, or a 3DES custom feature, is `ClassicalWeak` (as for ELBv2).
+pub fn gcp_ssl_policy_pqc(
+    profile: &str,
+    min_tls: &str,
+    custom_features: &[&str],
+    post_quantum: Option<&str>,
+    today: chrono::NaiveDate,
+) -> (PqcStatus, &'static str) {
+    let mut floor = match min_tls {
+        "TLS_1_3" => 3,
+        "TLS_1_2" => 2,
+        "TLS_1_1" => 1,
+        _ => 0, // TLS_1_0 and the API default
+    };
+    if matches!(profile, "RESTRICTED" | "FIPS_202205") {
+        floor = floor.max(2);
+    }
+    let label = ["TLS1.0", "TLS1.1", "TLS1.2", "TLS1.3"][floor];
+    if floor < 2 || (profile == "CUSTOM" && custom_features.iter().any(|f| f.contains("3DES"))) {
+        return (PqcStatus::ClassicalWeak, label);
+    }
+    let on_from = |y, m| today >= chrono::NaiveDate::from_ymd_opt(y, m, 1).expect("valid date");
+    let pq = match post_quantum.unwrap_or("DEFAULT") {
+        "ENABLED" => true,
+        "DEFAULT" | "" | "POST_QUANTUM_KEY_EXCHANGE_UNSPECIFIED" => on_from(2026, 11),
+        "DEFERRED" => on_from(2027, 11),
+        _ => false,
+    };
+    if pq {
+        (PqcStatus::Hybrid, label)
+    } else {
+        (PqcStatus::ClassicalSecure, label)
+    }
+}
+
+/// `projects/<p>/(global|regions/<r>)/<collection>/<name>` part of a Compute
+/// URL, so `www.googleapis.com` and `compute.googleapis.com` links compare equal.
+fn gcp_resource_path(url: &str) -> &str {
+    url.find("projects/").map(|i| &url[i..]).unwrap_or(url)
+}
+
+/// `global` or the region of a Compute resource URL.
+fn gcp_scope(url: &str) -> &str {
+    url.split("/regions/")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("global")
+}
+
+/// Rows for SSL policies and the target HTTPS / SSL proxies that use them. A
+/// proxy without an `sslPolicy` gets Google's default policy (COMPATIBLE,
+/// TLS 1.0 floor, post-quantum DEFAULT).
+fn gcp_lb_rows(
+    policies: &[serde_json::Value],
+    https_proxies: &[serde_json::Value],
+    ssl_proxies: &[serde_json::Value],
+    project: &str,
+    c: &ConnectorConfig,
+    today: chrono::NaiveDate,
+) -> Vec<AssetRow> {
+    struct Classified {
+        name: String,
+        profile: String,
+        min_tls: String,
+        pq: String,
+        status: PqcStatus,
+        floor: &'static str,
+    }
+    let classify = |p: &serde_json::Value| -> Classified {
+        let profile = p["profile"].as_str().unwrap_or("COMPATIBLE");
+        let min_tls = p["minTlsVersion"].as_str().unwrap_or("TLS_1_0");
+        let features: Vec<&str> = p["customFeatures"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f.as_str()).collect())
+            .unwrap_or_default();
+        let pq = p["postQuantumKeyExchange"].as_str();
+        let (status, floor) = gcp_ssl_policy_pqc(profile, min_tls, &features, pq, today);
+        Classified {
+            name: p["name"].as_str().unwrap_or("policy").to_string(),
+            profile: profile.into(),
+            min_tls: min_tls.into(),
+            pq: pq.unwrap_or("DEFAULT").into(),
+            status,
+            floor,
+        }
+    };
+    let google_default = classify(&serde_json::json!({
+        "name": "google-default",
+        "profile": "COMPATIBLE",
+        "minTlsVersion": "TLS_1_0",
+    }));
+    let policy_tags = |tags: &mut Vec<String>, k: &Classified| {
+        tags.push(format!("profile:{}", k.profile));
+        tags.push(format!("min-tls:{}", k.min_tls));
+        tags.push(format!("pq-kex-mode:{}", k.pq));
+        if k.status == PqcStatus::Hybrid {
+            tags.push("pq-kex:X25519MLKEM768".into());
+        }
+    };
+
+    let mut out = Vec::new();
+    let mut by_link: Vec<(String, Classified)> = Vec::new();
+    for p in policies {
+        let link = p["selfLink"].as_str().unwrap_or_default().to_string();
+        by_link.push((gcp_resource_path(&link).to_string(), classify(p)));
+    }
+    let attached = |path: &str| {
+        https_proxies
+            .iter()
+            .chain(ssl_proxies)
+            .filter(|x| {
+                x["sslPolicy"]
+                    .as_str()
+                    .is_some_and(|l| gcp_resource_path(l) == path)
+            })
+            .count()
+    };
+    for (path, k) in &by_link {
+        let scope = gcp_scope(path);
+        let mut tags = c.tags.clone();
+        policy_tags(&mut tags, k);
+        tags.push(format!("scope:{scope}"));
+        tags.push(format!("attached-proxies:{}", attached(path)));
+        out.push(AssetRow {
+            id: format!("gcp-sslpolicy-{project}-{scope}-{}", k.name),
+            kind: "ssl_policy".into(),
+            address: if path.is_empty() {
+                format!("projects/{project}/sslPolicies/{}", k.name)
+            } else {
+                path.clone()
+            },
+            environment: c.environment.clone(),
+            tags,
+            pqc_status: k.status.to_string(),
+            tls_version: Some(k.floor.to_string()),
+            last_scanned: Some(chrono::Utc::now()),
+            source: "gcp".into(),
+        });
+    }
+
+    let proxies = https_proxies
+        .iter()
+        .map(|p| ("https", p))
+        .chain(ssl_proxies.iter().map(|p| ("ssl", p)));
+    for (kind, p) in proxies {
+        let name = p["name"].as_str().unwrap_or("proxy");
+        let link = p["selfLink"].as_str().unwrap_or_default();
+        let scope = gcp_scope(link);
+        let mut tags = c.tags.clone();
+        tags.push(format!("proxy-type:{kind}"));
+        tags.push(format!("scope:{scope}"));
+        let (status, floor) = match p["sslPolicy"].as_str().filter(|s| !s.is_empty()) {
+            None => {
+                tags.push("ssl-policy:google-default".into());
+                policy_tags(&mut tags, &google_default);
+                (google_default.status, Some(google_default.floor))
+            }
+            Some(l) => match by_link
+                .iter()
+                .find(|(path, _)| path == gcp_resource_path(l))
+            {
+                Some((_, k)) => {
+                    tags.push(format!("ssl-policy:{}", k.name));
+                    policy_tags(&mut tags, k);
+                    (k.status, Some(k.floor))
+                }
+                None => {
+                    // Referenced policy not readable (permissions / partial list).
+                    let n = l.rsplit('/').next().unwrap_or(l);
+                    tags.push(format!("ssl-policy:{n}"));
+                    (PqcStatus::Unknown, None)
+                }
+            },
+        };
+        for cert in p["sslCertificates"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|x| x.as_str())
+            .take(10)
+        {
+            tags.push(format!("cert:{}", cert.rsplit('/').next().unwrap_or(cert)));
+        }
+        if let Some(m) = p["certificateMap"].as_str().filter(|s| !s.is_empty()) {
+            tags.push(format!(
+                "certificate-map:{}",
+                m.rsplit('/').next().unwrap_or(m)
+            ));
+        }
+        out.push(AssetRow {
+            id: format!("gcp-lb-{project}-{scope}-{name}"),
+            kind: "load_balancer_proxy".into(),
+            address: if link.is_empty() {
+                format!("projects/{project}/{kind}Proxies/{name}")
+            } else {
+                gcp_resource_path(link).to_string()
+            },
+            environment: c.environment.clone(),
+            tags,
+            pqc_status: status.to_string(),
+            tls_version: floor.map(str::to_string),
+            last_scanned: Some(chrono::Utc::now()),
+            source: "gcp".into(),
+        });
+    }
     out
 }
 
@@ -597,8 +1010,16 @@ async fn aws_post(
     resp.json::<serde_json::Value>().await.ok()
 }
 
-/// AWS: enumerate KMS keys (enriched via DescribeKey key specs) and ACM
-/// certificates, classifying each by quantum exposure.
+/// AWS: enumerate KMS keys (enriched via DescribeKey key specs), ACM
+/// certificates, Private CAs, ELBv2 TLS listeners and CloudFront
+/// distributions, classifying each by quantum exposure.
+///
+/// IAM (read-only): `kms:ListKeys`, `kms:DescribeKey`, `acm:ListCertificates`,
+/// `acm:DescribeCertificate`, `acm-pca:ListCertificateAuthorities`,
+/// `elasticloadbalancing:DescribeLoadBalancers`,
+/// `elasticloadbalancing:DescribeListeners`, `cloudfront:ListDistributions`.
+/// Each sub-API is independent: a denied or failing call yields no rows for
+/// that service only.
 async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<AssetRow> {
     let (Ok(ak), Ok(sk)) = (
         std::env::var("AWS_ACCESS_KEY_ID"),
@@ -798,7 +1219,10 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
     // --- ELBv2 (ALB / NLB) TLS listeners: where cloud traffic is decrypted ---
     out.extend(discover_aws_elbv2(client, &ak, &sk, &region, c).await);
 
-    tracing::info!(connector = %c.name, discovered = out.len(), "AWS KMS/ACM/PCA/ELB connector");
+    // --- CloudFront distributions (global): viewer security policy + origins ---
+    out.extend(discover_aws_cloudfront(client, &ak, &sk, c).await);
+
+    tracing::info!(connector = %c.name, discovered = out.len(), "AWS KMS/ACM/PCA/ELB/CloudFront connector");
     out
 }
 
@@ -845,29 +1269,55 @@ fn xml_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
 /// `<member>` lists such as Certificates / DefaultActions stay inside their
 /// parent).
 fn xml_members<'a>(xml: &'a str, list: &str) -> Vec<&'a str> {
-    let Some(body) = xml_text(xml, list) else {
-        return Vec::new();
-    };
+    match xml_text(xml, list) {
+        Some(body) => xml_elements(body, "member"),
+        None => Vec::new(),
+    }
+}
+
+/// Bodies of the outermost `<tag>...</tag>` elements in `xml` (a same-named
+/// element nested inside one stays part of its parent's body).
+fn xml_elements<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
     let mut out = Vec::new();
     let (mut depth, mut start, mut i) = (0usize, 0usize, 0usize);
-    while i < body.len() {
-        if body[i..].starts_with("<member>") {
+    while i < xml.len() {
+        if xml[i..].starts_with(&open) {
             if depth == 0 {
-                start = i + "<member>".len();
+                start = i + open.len();
             }
             depth += 1;
-            i += "<member>".len();
-        } else if body[i..].starts_with("</member>") {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                out.push(&body[start..i]);
+            i += open.len();
+        } else if xml[i..].starts_with(&close) {
+            if depth == 1 {
+                out.push(&xml[start..i]);
             }
-            i += "</member>".len();
+            depth = depth.saturating_sub(1);
+            i += close.len();
         } else {
-            i += body[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            i += xml[i..].chars().next().map(char::len_utf8).unwrap_or(1);
         }
     }
     out
+}
+
+/// `xml` with every `<tag>...</tag>` subtree of the given tags removed, so
+/// `xml_text` on the remainder only sees the element's *own* fields (e.g. a
+/// CloudFront distribution's `<DomainName>` rather than its first origin's).
+fn xml_without(xml: &str, tags: &[&str]) -> String {
+    let mut s = xml.to_string();
+    for tag in tags {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        while let Some(a) = s.find(&open) {
+            let Some(rel) = s[a..].find(&close) else {
+                break;
+            };
+            s.replace_range(a..a + rel + close.len(), "");
+        }
+    }
+    s
 }
 
 /// Classify an ELBv2 TLS security policy by quantum exposure. AWS's "PQ"
@@ -971,6 +1421,332 @@ fn elb_listener_rows(xml: &str, lb_name: &str, c: &ConnectorConfig) -> Vec<Asset
     out
 }
 
+// ---- AWS CloudFront: viewer TLS security policy + origin TLS -----------------
+
+/// Signed GET against an AWS REST/XML API; returns the response body.
+#[allow(clippy::too_many_arguments)]
+async fn aws_rest_get(
+    client: &reqwest::Client,
+    ak: &str,
+    sk: &str,
+    region: &str,
+    service: &str,
+    host: &str,
+    path: &str,
+    params: &[(&str, &str)],
+) -> Option<String> {
+    let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let auth = sigv4_get_authorization(ak, sk, region, service, host, path, params, &amz_date);
+    let query = canonical_query(params);
+    let url = if query.is_empty() {
+        format!("https://{host}{path}")
+    } else {
+        format!("https://{host}{path}?{query}")
+    };
+    let resp = client
+        .get(url)
+        .header("X-Amz-Date", &amz_date)
+        .header("Authorization", auth)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        tracing::warn!(service, status = %resp.status(), "AWS REST API call failed");
+        return None;
+    }
+    resp.text().await.ok()
+}
+
+/// Classify a CloudFront *viewer* security policy (`MinimumProtocolVersion`).
+///
+/// AWS added hybrid post-quantum key establishment to **all** existing
+/// CloudFront viewer security policies on 2025-09-05, enabled by default for
+/// client-to-edge connections, and introduced the TLS 1.3-only `TLSv1.3_2025`
+/// policy. The supported quantum-safe groups are `X25519MLKEM768` and
+/// `SecP256r1MLKEM768`, and only over TLS 1.3 (TLS 1.2 and earlier stay
+/// classical):
+///   <https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/secure-connections-supported-viewer-protocols-ciphers.html>
+///   <https://aws.amazon.com/about-aws/whats-new/2025/09/amazon-cloudfront-TLS-policy-post-quantum-support/>
+///
+/// Every policy therefore offers the hybrid group to TLS 1.3 clients. As for
+/// ELBv2 (`elb_policy_pqc`), a policy that still accepts TLS 1.0 / 1.1 / SSLv3
+/// is classified by that legacy floor (`ClassicalWeak`); `TLSv1.2_*` policies
+/// are `Hybrid` with a classical TLS 1.2 fallback (tagged by the caller).
+/// Unrecognised policy names are `Unknown`, never assumed PQ.
+///
+/// With the default `*.cloudfront.net` certificate CloudFront "automatically
+/// sets the security policy to TLSv1 regardless of the value that you set"
+/// (API_ViewerCertificate), so `default_cert` forces `TLSv1`.
+pub fn cloudfront_policy_pqc(
+    min_protocol: &str,
+    default_cert: bool,
+) -> (PqcStatus, Option<&'static str>) {
+    let policy = if default_cert { "TLSv1" } else { min_protocol };
+    match policy {
+        "TLSv1.3_2025" => (PqcStatus::Hybrid, Some("TLS1.3")),
+        "TLSv1.2_2018" | "TLSv1.2_2019" | "TLSv1.2_2021" | "TLSv1.2_2025" => {
+            (PqcStatus::Hybrid, Some("TLS1.2"))
+        }
+        "TLSv1.1_2016" => (PqcStatus::ClassicalWeak, Some("TLS1.1")),
+        "TLSv1_2016" | "TLSv1" => (PqcStatus::ClassicalWeak, Some("TLS1.0")),
+        "SSLv3" => (PqcStatus::ClassicalWeak, Some("SSLv3")),
+        _ => (PqcStatus::Unknown, None),
+    }
+}
+
+/// Classify the CloudFront -> custom-origin TLS leg. AWS documents hybrid PQ
+/// only for viewer (client-to-edge) connections, so the origin leg is at best
+/// `ClassicalSecure`. `http-only` (or `match-viewer` while viewers may use
+/// plain HTTP) sends traffic to the origin unencrypted.
+pub fn cloudfront_origin_pqc(
+    protocol_policy: &str,
+    ssl_protocols: &[&str],
+    viewer_allows_http: bool,
+) -> (PqcStatus, Option<&'static str>) {
+    if protocol_policy == "http-only" || (protocol_policy == "match-viewer" && viewer_allows_http) {
+        return (PqcStatus::ClassicalWeak, None);
+    }
+    if ssl_protocols.contains(&"SSLv3") {
+        (PqcStatus::ClassicalWeak, Some("SSLv3"))
+    } else if ssl_protocols.contains(&"TLSv1") {
+        (PqcStatus::ClassicalWeak, Some("TLS1.0"))
+    } else if ssl_protocols.contains(&"TLSv1.1") {
+        (PqcStatus::ClassicalWeak, Some("TLS1.1"))
+    } else if ssl_protocols.contains(&"TLSv1.2") {
+        (PqcStatus::ClassicalSecure, Some("TLS1.2"))
+    } else {
+        (PqcStatus::Unknown, None)
+    }
+}
+
+/// CloudFront distributions (global service: endpoint `cloudfront.amazonaws.com`,
+/// signed for `us-east-1` / service `cloudfront`).
+///
+/// IAM: `cloudfront:ListDistributions`. The ACM key-algorithm enrichment of
+/// viewer certificates reuses `acm:DescribeCertificate` (us-east-1, where
+/// CloudFront certificates must live); without it the rows are still emitted.
+async fn discover_aws_cloudfront(
+    client: &reqwest::Client,
+    ak: &str,
+    sk: &str,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let mut out = Vec::new();
+    let mut marker: Option<String> = None;
+    for _ in 0..50 {
+        let mut params: Vec<(&str, &str)> = vec![("MaxItems", "100")];
+        if let Some(m) = &marker {
+            params.push(("Marker", m.as_str()));
+        }
+        let Some(xml) = aws_rest_get(
+            client,
+            ak,
+            sk,
+            "us-east-1",
+            "cloudfront",
+            "cloudfront.amazonaws.com",
+            "/2020-05-31/distribution",
+            &params,
+        )
+        .await
+        else {
+            break;
+        };
+        out.extend(cloudfront_rows(&xml, c));
+        marker = cloudfront_next_marker(&xml);
+        if marker.is_none() {
+            break;
+        }
+    }
+
+    // Enrich ACM-backed viewer certificates with their key algorithm.
+    let mut algos: std::collections::HashMap<String, String> = Default::default();
+    for row in out.iter_mut().filter(|r| r.kind == "cdn_distribution") {
+        let Some(arn) = row
+            .tags
+            .iter()
+            .find_map(|t| t.strip_prefix("cert:arn:aws:acm:"))
+            .map(|rest| format!("arn:aws:acm:{rest}"))
+        else {
+            continue;
+        };
+        if !algos.contains_key(&arn) && algos.len() < 100 {
+            let algo = aws_post(
+                client,
+                ak,
+                sk,
+                "us-east-1",
+                "acm",
+                "CertificateManager.DescribeCertificate",
+                &serde_json::json!({ "CertificateArn": arn }).to_string(),
+            )
+            .await
+            .and_then(|d| d["Certificate"]["KeyAlgorithm"].as_str().map(String::from))
+            .unwrap_or_default();
+            algos.insert(arn.clone(), algo);
+        }
+        if let Some(algo) = algos.get(&arn).filter(|a| !a.is_empty()) {
+            row.tags.push(format!("cert-algo:{algo}"));
+        }
+    }
+    out
+}
+
+/// `NextMarker` when a `ListDistributions` page is truncated.
+fn cloudfront_next_marker(xml: &str) -> Option<String> {
+    // Both elements only occur at the DistributionList level.
+    if xml_text(xml, "IsTruncated") != Some("true") {
+        return None;
+    }
+    xml_text(xml, "NextMarker")
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
+/// One row per distribution (viewer TLS) plus one per custom origin (origin TLS)
+/// from a `ListDistributions` XML page.
+fn cloudfront_rows(xml: &str, c: &ConnectorConfig) -> Vec<AssetRow> {
+    let mut out = Vec::new();
+    for d in xml_elements(xml, "DistributionSummary") {
+        // Strip nested collections so Id / DomainName / Enabled are the
+        // distribution's own fields.
+        let own = xml_without(
+            d,
+            &[
+                "Origins",
+                "OriginGroups",
+                "DefaultCacheBehavior",
+                "CacheBehaviors",
+                "CustomErrorResponses",
+                "ConnectionFunctionAssociation",
+                "AliasICPRecordals",
+                "Restrictions",
+                "ViewerMtlsConfig",
+            ],
+        );
+        let Some(id) = xml_text(&own, "Id").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let arn = xml_text(&own, "ARN")
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("cloudfront:{id}"));
+        let domain = xml_text(&own, "DomainName").unwrap_or_default();
+        let vc = xml_text(&own, "ViewerCertificate").unwrap_or_default();
+        let default_cert = xml_text(vc, "CloudFrontDefaultCertificate") == Some("true");
+        let configured = xml_text(vc, "MinimumProtocolVersion").unwrap_or("UNKNOWN");
+        let (pqc, min_tls) = cloudfront_policy_pqc(configured, default_cert);
+        let viewer_policy = xml_text(d, "DefaultCacheBehavior")
+            .and_then(|b| xml_text(b, "ViewerProtocolPolicy"))
+            .unwrap_or("UNKNOWN");
+        // Any cache behavior that still serves plain HTTP to viewers.
+        let viewer_allows_http = viewer_policy == "allow-all"
+            || xml_text(d, "CacheBehaviors")
+                .map(|b| {
+                    xml_elements(b, "ViewerProtocolPolicy")
+                        .iter()
+                        .any(|p| p.trim() == "allow-all")
+                })
+                .unwrap_or(false);
+
+        let mut tags = c.tags.clone();
+        tags.push(format!(
+            "policy:{}",
+            if default_cert { "TLSv1" } else { configured }
+        ));
+        if default_cert {
+            tags.push("cert-source:cloudfront-default".into());
+            tags.push(format!("configured-policy:{configured}"));
+        } else if let Some(acm) = xml_text(vc, "ACMCertificateArn").filter(|s| !s.is_empty()) {
+            tags.push("cert-source:acm".into());
+            tags.push(format!("cert:{acm}"));
+        } else if let Some(iam) = xml_text(vc, "IAMCertificateId").filter(|s| !s.is_empty()) {
+            tags.push("cert-source:iam".into());
+            tags.push(format!("cert:{iam}"));
+        }
+        if let Some(m) = xml_text(vc, "SSLSupportMethod").filter(|s| !s.is_empty()) {
+            tags.push(format!("ssl-support:{m}"));
+        }
+        if pqc == PqcStatus::Hybrid {
+            tags.push("pq-kex:X25519MLKEM768".into());
+            if min_tls == Some("TLS1.2") {
+                tags.push("classical-fallback:TLS1.2".into());
+            }
+        }
+        tags.push(format!("viewer-protocol:{viewer_policy}"));
+        if viewer_allows_http {
+            tags.push("viewer-http:allowed".into());
+        }
+        if !domain.is_empty() {
+            tags.push(format!("domain:{domain}"));
+        }
+        if let Some(aliases) = xml_text(&own, "Aliases") {
+            for a in xml_elements(aliases, "CNAME").into_iter().take(10) {
+                tags.push(format!("alias:{}", a.trim()));
+            }
+        }
+        if xml_text(&own, "Enabled") == Some("false") {
+            tags.push("disabled".into());
+        }
+        out.push(AssetRow {
+            id: format!("aws-cloudfront-{id}"),
+            kind: "cdn_distribution".into(),
+            address: arn.clone(),
+            environment: c.environment.clone(),
+            tags,
+            pqc_status: pqc.to_string(),
+            tls_version: min_tls.map(str::to_string),
+            last_scanned: Some(chrono::Utc::now()),
+            source: "aws".into(),
+        });
+
+        // Custom origins: CloudFront -> origin TLS leg.
+        let origins = xml_text(d, "Origins")
+            .map(|o| xml_elements(o, "Origin"))
+            .unwrap_or_default();
+        for o in origins {
+            let Some(coc) = xml_text(o, "CustomOriginConfig") else {
+                continue; // S3 / VPC origins: AWS-managed transport
+            };
+            let own_o = xml_without(o, &["CustomOriginConfig", "CustomHeaders", "OriginShield"]);
+            let origin_id = xml_text(&own_o, "Id").unwrap_or("origin");
+            let origin_domain = xml_text(&own_o, "DomainName").unwrap_or_default();
+            let proto_policy = xml_text(coc, "OriginProtocolPolicy").unwrap_or("UNKNOWN");
+            let protocols: Vec<&str> = xml_text(coc, "OriginSslProtocols")
+                .map(|p| xml_elements(p, "SslProtocol"))
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::trim)
+                .collect();
+            let (opqc, otls) = cloudfront_origin_pqc(proto_policy, &protocols, viewer_allows_http);
+            let mut otags = c.tags.clone();
+            otags.push(format!("origin-protocol:{proto_policy}"));
+            if !protocols.is_empty() {
+                otags.push(format!("origin-ssl-protocols:{}", protocols.join(",")));
+            }
+            if otls.is_none() && opqc == PqcStatus::ClassicalWeak {
+                otags.push("plaintext".into());
+            }
+            otags.push(format!("distribution:{id}"));
+            out.push(AssetRow {
+                id: format!("aws-cloudfront-{id}-origin-{origin_id}"),
+                kind: "cdn_origin".into(),
+                address: if origin_domain.is_empty() {
+                    format!("{arn}/origin/{origin_id}")
+                } else {
+                    origin_domain.to_string()
+                },
+                environment: c.environment.clone(),
+                tags: otags,
+                pqc_status: opqc.to_string(),
+                tls_version: otls.map(str::to_string),
+                last_scanned: Some(chrono::Utc::now()),
+                source: "aws".into(),
+            });
+        }
+    }
+    out
+}
+
 fn urlencode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -982,7 +1758,37 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
-/// Azure Key Vault: OAuth client-credentials, then list keys and classify.
+/// OAuth2 client-credentials token for one Azure resource `scope`.
+async fn azure_token(
+    client: &reqwest::Client,
+    tenant: &str,
+    cid: &str,
+    secret: &str,
+    scope: &str,
+) -> Option<String> {
+    let r = client
+        .post(format!(
+            "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+        ))
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", cid),
+            ("client_secret", secret),
+            ("scope", scope),
+        ])
+        .send()
+        .await
+        .ok()?;
+    r.json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|j| j["access_token"].as_str().map(String::from))
+}
+
+/// Azure: Key Vault keys (vault URL in `endpoints[0]`) and Application Gateway
+/// TLS listeners (subscription from a `subscription:<id>` tag or
+/// `AZURE_SUBSCRIPTION_ID`). Each part is independent: one failing (token,
+/// RBAC, network) never suppresses the other.
 async fn discover_azure(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<AssetRow> {
     let (Ok(tenant), Ok(cid), Ok(secret)) = (
         std::env::var("AZURE_TENANT_ID"),
@@ -992,37 +1798,54 @@ async fn discover_azure(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<As
         tracing::warn!(connector = %c.name, "Azure credentials not set; skipping");
         return Vec::new();
     };
-    let vault = match c.endpoints.first() {
-        Some(v) => v.clone(),
-        None => {
-            tracing::warn!(connector = %c.name, "Azure connector needs the vault URL in endpoints[0]");
-            return Vec::new();
-        }
-    };
+    let subscription = c
+        .tags
+        .iter()
+        .find_map(|t| t.strip_prefix("subscription:"))
+        .map(str::to_string)
+        .or_else(|| std::env::var("AZURE_SUBSCRIPTION_ID").ok())
+        .filter(|s| !s.trim().is_empty());
+    let vault = c.endpoints.first().cloned();
+    if vault.is_none() && subscription.is_none() {
+        tracing::warn!(
+            connector = %c.name,
+            "Azure connector needs the vault URL in endpoints[0] and/or a subscription \
+             (tag subscription:<id> or AZURE_SUBSCRIPTION_ID)"
+        );
+        return Vec::new();
+    }
 
-    // OAuth2 client-credentials token for the Key Vault resource.
-    let token_resp = client
-        .post(format!(
-            "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
-        ))
-        .form(&[
-            ("grant_type", "client_credentials"),
-            ("client_id", &cid),
-            ("client_secret", &secret),
-            ("scope", "https://vault.azure.net/.default"),
-        ])
-        .send()
-        .await;
-    let token = match token_resp {
-        Ok(r) => r
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|j| j["access_token"].as_str().map(String::from)),
-        Err(_) => None,
-    };
-    let Some(token) = token else {
-        tracing::warn!(connector = %c.name, "Azure token acquisition failed");
+    let mut out = Vec::new();
+    if let Some(vault) = vault {
+        out.extend(discover_azure_key_vault(client, &tenant, &cid, &secret, &vault, c).await);
+    }
+    if let Some(sub) = subscription {
+        out.extend(discover_azure_appgw(client, &tenant, &cid, &secret, &sub, c).await);
+    }
+    tracing::info!(connector = %c.name, discovered = out.len(), "Azure Key Vault/Application Gateway connector");
+    out
+}
+
+/// Key Vault keys. RBAC: `Microsoft.KeyVault/vaults/keys/read` data action
+/// (e.g. "Key Vault Reader") or a `list` key access policy.
+async fn discover_azure_key_vault(
+    client: &reqwest::Client,
+    tenant: &str,
+    cid: &str,
+    secret: &str,
+    vault: &str,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let Some(token) = azure_token(
+        client,
+        tenant,
+        cid,
+        secret,
+        "https://vault.azure.net/.default",
+    )
+    .await
+    else {
+        tracing::warn!(connector = %c.name, "Azure Key Vault token acquisition failed");
         return Vec::new();
     };
 
@@ -1054,7 +1877,260 @@ async fn discover_azure(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<As
             }
         }
     }
-    tracing::info!(connector = %c.name, discovered = out.len(), "Azure Key Vault connector");
+    out
+}
+
+/// Application Gateways in a subscription, via ARM.
+///
+/// RBAC: `Microsoft.Network/applicationGateways/read` at subscription (or
+/// resource-group) scope; the built-in **Reader** role is sufficient.
+async fn discover_azure_appgw(
+    client: &reqwest::Client,
+    tenant: &str,
+    cid: &str,
+    secret: &str,
+    subscription: &str,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let Some(token) = azure_token(
+        client,
+        tenant,
+        cid,
+        secret,
+        "https://management.azure.com/.default",
+    )
+    .await
+    else {
+        tracing::warn!(connector = %c.name, "Azure Resource Manager token acquisition failed");
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut url = Some(format!(
+        "https://management.azure.com/subscriptions/{}/providers/Microsoft.Network/applicationGateways?api-version=2024-05-01",
+        urlencode(subscription.trim())
+    ));
+    for _ in 0..20 {
+        let Some(u) = url.take() else {
+            break;
+        };
+        let Ok(r) = client
+            .get(&u)
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+        else {
+            break;
+        };
+        if !r.status().is_success() {
+            tracing::warn!(connector = %c.name, status = %r.status(), "Azure applicationGateways list failed");
+            break;
+        }
+        let Ok(json) = r.json::<serde_json::Value>().await else {
+            break;
+        };
+        out.extend(appgw_listener_rows(&json, c));
+        // Only follow ARM's own nextLink, so the bearer token never leaves ARM.
+        url = json["nextLink"]
+            .as_str()
+            .filter(|n| n.starts_with("https://management.azure.com/"))
+            .map(str::to_string);
+    }
+    out
+}
+
+/// Classify an Application Gateway `sslPolicy` (gateway-wide or from an SSL
+/// profile). Returns `(status, minimum TLS, policy label)`.
+///
+/// Microsoft's TLS policy overview documents the predefined policies, Custom /
+/// CustomV2 policies and the defaults, and mentions no post-quantum or hybrid
+/// key exchange, so the best an App Gateway listener can be is
+/// `ClassicalSecure`:
+///   <https://learn.microsoft.com/en-us/azure/application-gateway/application-gateway-ssl-policy-overview>
+///
+/// * Predefined: `AppGwSslPolicy20150501` (TLS 1.0) and `20170401` (TLS 1.1)
+///   are weak; `20170401S`, `20220101`, `20220101S` have a TLS 1.2 floor.
+/// * Custom / CustomV2: by `minProtocolVersion`, demoted to weak if any 3DES /
+///   RC4 / DES suite is enabled.
+/// * Legacy `disabledSslProtocols`-only policies: `20150501` minus those.
+/// * No policy: the read-only `defaultPredefinedSslPolicy` (gateways created
+///   with API >= 2023-02-01 -> `AppGwSslPolicy20220101`); without it the
+///   gateway predates that and defaults to `AppGwSslPolicy20150501`.
+/// * Policy names this code does not know are `Unknown`.
+pub fn appgw_policy_pqc(
+    policy: &serde_json::Value,
+    default_predefined: Option<&str>,
+) -> (PqcStatus, Option<&'static str>, String) {
+    fn predefined(name: &str) -> (PqcStatus, Option<&'static str>) {
+        match name.to_ascii_lowercase().as_str() {
+            "appgwsslpolicy20150501" => (PqcStatus::ClassicalWeak, Some("TLS1.0")),
+            "appgwsslpolicy20170401" => (PqcStatus::ClassicalWeak, Some("TLS1.1")),
+            "appgwsslpolicy20170401s" | "appgwsslpolicy20220101" | "appgwsslpolicy20220101s" => {
+                (PqcStatus::ClassicalSecure, Some("TLS1.2"))
+            }
+            _ => (PqcStatus::Unknown, None),
+        }
+    }
+    let strs = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let ptype = policy["policyType"].as_str().unwrap_or("");
+    let name = policy["policyName"].as_str().filter(|s| !s.is_empty());
+    let min = policy["minProtocolVersion"]
+        .as_str()
+        .filter(|s| !s.is_empty());
+    let ciphers = strs(&policy["cipherSuites"]);
+    let disabled = strs(&policy["disabledSslProtocols"]);
+
+    if ptype.eq_ignore_ascii_case("Predefined") || (ptype.is_empty() && name.is_some()) {
+        let n = name.unwrap_or("UNKNOWN");
+        let (s, t) = predefined(n);
+        return (s, t, n.to_string());
+    }
+    if ptype.to_ascii_lowercase().starts_with("custom") || min.is_some() || !ciphers.is_empty() {
+        let (mut s, t) = match min.unwrap_or("") {
+            "TLSv1_0" => (PqcStatus::ClassicalWeak, Some("TLS1.0")),
+            "TLSv1_1" => (PqcStatus::ClassicalWeak, Some("TLS1.1")),
+            "TLSv1_2" => (PqcStatus::ClassicalSecure, Some("TLS1.2")),
+            "TLSv1_3" => (PqcStatus::ClassicalSecure, Some("TLS1.3")),
+            _ => (PqcStatus::Unknown, None),
+        };
+        if ciphers.iter().any(|cs| {
+            let u = cs.to_ascii_uppercase();
+            u.contains("3DES") || u.contains("RC4") || u.contains("_DES_")
+        }) {
+            s = PqcStatus::ClassicalWeak;
+        }
+        let kind = if ptype.is_empty() { "Custom" } else { ptype };
+        return (s, t, format!("{kind}:{}", min.unwrap_or("unset")));
+    }
+    if !disabled.is_empty() {
+        let off = |p: &str| disabled.iter().any(|d| d.eq_ignore_ascii_case(p));
+        let (s, t) = if off("TLSv1_0") && off("TLSv1_1") {
+            (PqcStatus::ClassicalSecure, Some("TLS1.2"))
+        } else if off("TLSv1_0") {
+            (PqcStatus::ClassicalWeak, Some("TLS1.1"))
+        } else {
+            (PqcStatus::ClassicalWeak, Some("TLS1.0"))
+        };
+        return (
+            s,
+            t,
+            format!("AppGwSslPolicy20150501-disabled:{}", disabled.join(",")),
+        );
+    }
+    let n = default_predefined.unwrap_or("AppGwSslPolicy20150501");
+    let (s, t) = predefined(n);
+    (s, t, format!("default:{n}"))
+}
+
+/// One row per HTTPS listener from an ARM `applicationGateways` list page,
+/// classified by its effective policy (listener SSL profile, else gateway).
+fn appgw_listener_rows(json: &serde_json::Value, c: &ConnectorConfig) -> Vec<AssetRow> {
+    fn by_id<'a>(
+        props: &'a serde_json::Value,
+        list: &str,
+        id: Option<&str>,
+    ) -> Option<&'a serde_json::Value> {
+        let id = id?;
+        props[list]
+            .as_array()?
+            .iter()
+            .find(|x| x["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(id)))
+    }
+    let mut out = Vec::new();
+    for gw in json["value"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let gw_name = gw["name"].as_str().unwrap_or("appgw");
+        let gw_id = gw["id"].as_str().unwrap_or_default();
+        let props = &gw["properties"];
+        let default_predef = props["defaultPredefinedSslPolicy"].as_str();
+        for l in props["httpListeners"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let lp = &l["properties"];
+            if !lp["protocol"]
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case("https"))
+            {
+                continue;
+            }
+            let l_name = l["name"].as_str().unwrap_or("listener");
+            let profile = by_id(props, "sslProfiles", lp["sslProfile"]["id"].as_str());
+            let profile_policy = profile
+                .map(|p| &p["properties"]["sslPolicy"])
+                .filter(|p| p.as_object().is_some_and(|o| !o.is_empty()));
+            let (pqc, min_tls, label) = appgw_policy_pqc(
+                profile_policy.unwrap_or(&props["sslPolicy"]),
+                default_predef,
+            );
+
+            let mut tags = c.tags.clone();
+            tags.push(format!("policy:{label}"));
+            tags.push(format!("gateway:{gw_name}"));
+            tags.push(format!("listener:{l_name}"));
+            if let Some(p) = profile.and_then(|p| p["name"].as_str()) {
+                tags.push(format!("ssl-profile:{p}"));
+            }
+            if let Some(port) = by_id(props, "frontendPorts", lp["frontendPort"]["id"].as_str())
+                .and_then(|p| p["properties"]["port"].as_u64())
+            {
+                tags.push(format!("port:{port}"));
+            }
+            if let Some(cert) = by_id(
+                props,
+                "sslCertificates",
+                lp["sslCertificate"]["id"].as_str(),
+            ) {
+                if let Some(n) = cert["name"].as_str() {
+                    tags.push(format!("cert:{n}"));
+                }
+                let kv = cert["properties"]["keyVaultSecretId"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty());
+                tags.push(format!(
+                    "cert-source:{}",
+                    if kv { "keyvault" } else { "uploaded" }
+                ));
+            }
+            let mut hosts: Vec<&str> = lp["hostNames"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|h| h.as_str()).collect())
+                .unwrap_or_default();
+            if let Some(h) = lp["hostName"].as_str() {
+                hosts.push(h);
+            }
+            for h in hosts.into_iter().filter(|h| !h.is_empty()).take(10) {
+                tags.push(format!("host:{h}"));
+            }
+            if let Some(sku) = props["sku"]["name"].as_str() {
+                tags.push(format!("sku:{sku}"));
+            }
+            if let Some(loc) = gw["location"].as_str() {
+                tags.push(format!("location:{loc}"));
+            }
+            out.push(AssetRow {
+                id: format!("azure-appgw-{gw_name}-{l_name}"),
+                kind: "app_gateway_listener".into(),
+                address: l["id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{gw_id}/httpListeners/{l_name}")),
+                environment: c.environment.clone(),
+                tags,
+                pqc_status: pqc.to_string(),
+                tls_version: min_tls.map(str::to_string),
+                last_scanned: Some(chrono::Utc::now()),
+                source: "azure".into(),
+            });
+        }
+    }
     out
 }
 
@@ -1164,5 +2240,535 @@ mod tests {
         assert!(rows[0].tags.contains(&"port:443".to_string()));
         assert_eq!(rows[1].pqc_status, "classical_weak");
         assert_eq!(rows[1].tls_version.as_deref(), Some("TLS1.0"));
+    }
+
+    fn cfg(kind: &str, tags: Vec<&str>, endpoints: Vec<&str>) -> ConnectorConfig {
+        ConnectorConfig {
+            name: kind.into(),
+            connector_type: kind.into(),
+            environment: "prod".into(),
+            endpoints: endpoints.into_iter().map(String::from).collect(),
+            tags: tags.into_iter().map(String::from).collect(),
+        }
+    }
+
+    fn has(row: &AssetRow, tag: &str) -> bool {
+        row.tags.iter().any(|t| t == tag)
+    }
+
+    #[test]
+    fn sigv4_get_matches_aws_test_suite() {
+        // AWS SigV4 test suite: get-vanilla and get-vanilla-query-order-key-case.
+        let vanilla = sigv4_get_authorization(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "us-east-1",
+            "service",
+            "example.amazonaws.com",
+            "/",
+            &[],
+            "20150830T123600Z",
+        );
+        assert_eq!(
+            vanilla,
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, \
+             SignedHeaders=host;x-amz-date, \
+             Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        );
+        let ordered = sigv4_get_authorization(
+            "AKIDEXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            "us-east-1",
+            "service",
+            "example.amazonaws.com",
+            "/",
+            &[("Param2", "value2"), ("Param1", "value1")],
+            "20150830T123600Z",
+        );
+        assert!(ordered.ends_with(
+            "Signature=b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+        ));
+        assert_eq!(
+            canonical_query(&[("Marker", "E2 X/Y"), ("MaxItems", "100")]),
+            "Marker=E2%20X%2FY&MaxItems=100"
+        );
+    }
+
+    #[test]
+    fn xml_elements_respect_nesting() {
+        let xml = "<a><b>1</b><b><b>2</b></b></a><b>3</b>";
+        assert_eq!(xml_elements(xml, "b"), vec!["1", "<b>2</b>", "3"]);
+        assert_eq!(
+            xml_without("<x><Id>1</Id><O><Id>2</Id></O></x>", &["O"]),
+            "<x><Id>1</Id></x>"
+        );
+    }
+
+    #[test]
+    fn cloudfront_policies_are_classified() {
+        assert_eq!(
+            cloudfront_policy_pqc("TLSv1.3_2025", false),
+            (PqcStatus::Hybrid, Some("TLS1.3"))
+        );
+        for p in [
+            "TLSv1.2_2018",
+            "TLSv1.2_2019",
+            "TLSv1.2_2021",
+            "TLSv1.2_2025",
+        ] {
+            assert_eq!(
+                cloudfront_policy_pqc(p, false),
+                (PqcStatus::Hybrid, Some("TLS1.2")),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            cloudfront_policy_pqc("TLSv1.1_2016", false).0,
+            PqcStatus::ClassicalWeak
+        );
+        assert_eq!(
+            cloudfront_policy_pqc("TLSv1_2016", false),
+            (PqcStatus::ClassicalWeak, Some("TLS1.0"))
+        );
+        assert_eq!(
+            cloudfront_policy_pqc("SSLv3", false).0,
+            PqcStatus::ClassicalWeak
+        );
+        // Default *.cloudfront.net cert forces TLSv1 whatever is configured.
+        assert_eq!(
+            cloudfront_policy_pqc("TLSv1.2_2021", true),
+            (PqcStatus::ClassicalWeak, Some("TLS1.0"))
+        );
+        // Unknown names are never assumed post-quantum.
+        assert_eq!(
+            cloudfront_policy_pqc("TLSv1.4_2030", false),
+            (PqcStatus::Unknown, None)
+        );
+
+        assert_eq!(
+            cloudfront_origin_pqc("https-only", &["TLSv1.2"], false),
+            (PqcStatus::ClassicalSecure, Some("TLS1.2"))
+        );
+        assert_eq!(
+            cloudfront_origin_pqc("https-only", &["TLSv1", "TLSv1.1", "TLSv1.2"], false),
+            (PqcStatus::ClassicalWeak, Some("TLS1.0"))
+        );
+        assert_eq!(
+            cloudfront_origin_pqc("http-only", &[], false),
+            (PqcStatus::ClassicalWeak, None)
+        );
+        assert_eq!(
+            cloudfront_origin_pqc("match-viewer", &["TLSv1.2"], true),
+            (PqcStatus::ClassicalWeak, None)
+        );
+        assert_eq!(
+            cloudfront_origin_pqc("match-viewer", &["TLSv1.2"], false).0,
+            PqcStatus::ClassicalSecure
+        );
+    }
+
+    // Shaped like the ListDistributions response in the CloudFront API reference.
+    const CLOUDFRONT_LIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<DistributionList xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
+  <Marker></Marker><NextMarker>EDFDVBD6EXAMPLE</NextMarker><MaxItems>100</MaxItems>
+  <IsTruncated>true</IsTruncated><Quantity>2</Quantity>
+  <Items>
+    <DistributionSummary>
+      <Id>EDFDVBD6EXAMPLE</Id>
+      <ARN>arn:aws:cloudfront::123456789012:distribution/EDFDVBD6EXAMPLE</ARN>
+      <Status>Deployed</Status>
+      <DomainName>d111111abcdef8.cloudfront.net</DomainName>
+      <Aliases><Quantity>2</Quantity><Items><CNAME>www.example.com</CNAME><CNAME>example.com</CNAME></Items></Aliases>
+      <Origins><Quantity>2</Quantity><Items>
+        <Origin><Id>api-origin</Id><DomainName>api.example.com</DomainName><OriginPath></OriginPath>
+          <CustomHeaders><Quantity>0</Quantity></CustomHeaders>
+          <CustomOriginConfig><HTTPPort>80</HTTPPort><HTTPSPort>443</HTTPSPort>
+            <OriginProtocolPolicy>https-only</OriginProtocolPolicy>
+            <OriginSslProtocols><Quantity>1</Quantity><Items><SslProtocol>TLSv1.2</SslProtocol></Items></OriginSslProtocols>
+          </CustomOriginConfig></Origin>
+        <Origin><Id>s3-assets</Id><DomainName>assets.s3.us-east-1.amazonaws.com</DomainName>
+          <S3OriginConfig><OriginAccessIdentity></OriginAccessIdentity></S3OriginConfig></Origin>
+      </Items></Origins>
+      <DefaultCacheBehavior><TargetOriginId>api-origin</TargetOriginId>
+        <TrustedSigners><Enabled>false</Enabled><Quantity>0</Quantity></TrustedSigners>
+        <ViewerProtocolPolicy>redirect-to-https</ViewerProtocolPolicy></DefaultCacheBehavior>
+      <CacheBehaviors><Quantity>0</Quantity></CacheBehaviors>
+      <Comment></Comment><PriceClass>PriceClass_All</PriceClass><Enabled>true</Enabled>
+      <ViewerCertificate>
+        <CloudFrontDefaultCertificate>false</CloudFrontDefaultCertificate>
+        <ACMCertificateArn>arn:aws:acm:us-east-1:123456789012:certificate/abcd-1234</ACMCertificateArn>
+        <SSLSupportMethod>sni-only</SSLSupportMethod>
+        <MinimumProtocolVersion>TLSv1.2_2021</MinimumProtocolVersion>
+        <CertificateSource>acm</CertificateSource>
+      </ViewerCertificate>
+    </DistributionSummary>
+    <DistributionSummary>
+      <Id>E2LEGACYEXAMPLE</Id>
+      <ARN>arn:aws:cloudfront::123456789012:distribution/E2LEGACYEXAMPLE</ARN>
+      <DomainName>d222222abcdef8.cloudfront.net</DomainName>
+      <Aliases><Quantity>0</Quantity></Aliases>
+      <Origins><Quantity>1</Quantity><Items>
+        <Origin><Id>legacy</Id><DomainName>legacy.example.com</DomainName>
+          <CustomOriginConfig><OriginProtocolPolicy>match-viewer</OriginProtocolPolicy>
+            <OriginSslProtocols><Quantity>1</Quantity><Items><SslProtocol>TLSv1.2</SslProtocol></Items></OriginSslProtocols>
+          </CustomOriginConfig></Origin>
+      </Items></Origins>
+      <DefaultCacheBehavior><ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy></DefaultCacheBehavior>
+      <Enabled>false</Enabled>
+      <ViewerCertificate>
+        <CloudFrontDefaultCertificate>true</CloudFrontDefaultCertificate>
+        <MinimumProtocolVersion>TLSv1.2_2021</MinimumProtocolVersion>
+        <CertificateSource>cloudfront</CertificateSource>
+      </ViewerCertificate>
+    </DistributionSummary>
+  </Items>
+</DistributionList>"#;
+
+    #[test]
+    fn cloudfront_xml_is_parsed() {
+        let rows = cloudfront_rows(CLOUDFRONT_LIST, &cfg("aws", vec!["team:web"], vec![]));
+        // 2 distributions + 2 custom origins (the S3 origin is skipped).
+        assert_eq!(rows.len(), 4);
+
+        let d = &rows[0];
+        assert_eq!(d.id, "aws-cloudfront-EDFDVBD6EXAMPLE");
+        assert_eq!(d.kind, "cdn_distribution");
+        assert_eq!(
+            d.address,
+            "arn:aws:cloudfront::123456789012:distribution/EDFDVBD6EXAMPLE"
+        );
+        assert_eq!(d.pqc_status, "hybrid");
+        assert_eq!(d.tls_version.as_deref(), Some("TLS1.2"));
+        for t in [
+            "team:web",
+            "policy:TLSv1.2_2021",
+            "cert-source:acm",
+            "cert:arn:aws:acm:us-east-1:123456789012:certificate/abcd-1234",
+            "ssl-support:sni-only",
+            "pq-kex:X25519MLKEM768",
+            "classical-fallback:TLS1.2",
+            "viewer-protocol:redirect-to-https",
+            "domain:d111111abcdef8.cloudfront.net",
+            "alias:www.example.com",
+            "alias:example.com",
+        ] {
+            assert!(has(d, t), "missing {t}: {:?}", d.tags);
+        }
+        assert!(!has(d, "disabled"));
+
+        let o = &rows[1];
+        assert_eq!(o.id, "aws-cloudfront-EDFDVBD6EXAMPLE-origin-api-origin");
+        assert_eq!(o.kind, "cdn_origin");
+        assert_eq!(o.address, "api.example.com");
+        assert_eq!(o.pqc_status, "classical_secure");
+        assert!(has(o, "origin-protocol:https-only"));
+
+        let legacy = &rows[2];
+        assert_eq!(legacy.pqc_status, "classical_weak");
+        assert_eq!(legacy.tls_version.as_deref(), Some("TLS1.0"));
+        assert!(has(legacy, "cert-source:cloudfront-default"));
+        assert!(has(legacy, "policy:TLSv1"));
+        assert!(has(legacy, "viewer-http:allowed"));
+        assert!(has(legacy, "disabled"));
+
+        let lo = &rows[3];
+        assert_eq!(lo.pqc_status, "classical_weak");
+        assert!(has(lo, "plaintext"));
+
+        assert_eq!(
+            cloudfront_next_marker(CLOUDFRONT_LIST).as_deref(),
+            Some("EDFDVBD6EXAMPLE")
+        );
+        assert_eq!(
+            cloudfront_next_marker(
+                "<DistributionList><IsTruncated>false</IsTruncated></DistributionList>"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn appgw_policies_are_classified() {
+        use serde_json::json;
+        let p = |v| appgw_policy_pqc(&v, None);
+        assert_eq!(
+            p(json!({"policyType": "Predefined", "policyName": "AppGwSslPolicy20220101S"})),
+            (
+                PqcStatus::ClassicalSecure,
+                Some("TLS1.2"),
+                "AppGwSslPolicy20220101S".into()
+            )
+        );
+        assert_eq!(
+            p(json!({"policyType": "Predefined", "policyName": "AppGwSslPolicy20170401"})).0,
+            PqcStatus::ClassicalWeak
+        );
+        assert_eq!(
+            p(json!({"policyType": "CustomV2", "minProtocolVersion": "TLSv1_3"})).1,
+            Some("TLS1.3")
+        );
+        assert_eq!(
+            p(
+                json!({"policyType": "Custom", "minProtocolVersion": "TLSv1_2",
+                     "cipherSuites": ["TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                                      "TLS_RSA_WITH_3DES_EDE_CBC_SHA"]})
+            )
+            .0,
+            PqcStatus::ClassicalWeak
+        );
+        assert_eq!(
+            p(json!({"disabledSslProtocols": ["TLSv1_0", "TLSv1_1"]})).0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            p(json!({"disabledSslProtocols": ["TLSv1_0"]})).1,
+            Some("TLS1.1")
+        );
+        // No policy: pre-2023-02-01 gateways default to AppGwSslPolicy20150501...
+        assert_eq!(
+            p(json!(null)),
+            (
+                PqcStatus::ClassicalWeak,
+                Some("TLS1.0"),
+                "default:AppGwSslPolicy20150501".into()
+            )
+        );
+        // ...newer ones expose defaultPredefinedSslPolicy.
+        assert_eq!(
+            appgw_policy_pqc(&json!({}), Some("AppGwSslPolicy20220101")).0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            p(json!({"policyType": "Predefined", "policyName": "AppGwSslPolicy20990101"})).0,
+            PqcStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn appgw_json_is_parsed() {
+        // Shaped like ARM `GET .../Microsoft.Network/applicationGateways`.
+        let gw = "/subscriptions/sub1/resourceGroups/rg/providers/Microsoft.Network/applicationGateways/agw1";
+        let json = serde_json::json!({
+          "value": [{
+            "name": "agw1", "id": gw, "location": "eastus",
+            "properties": {
+              "sku": {"name": "WAF_v2", "tier": "WAF_v2"},
+              "sslPolicy": {"policyType": "Predefined", "policyName": "AppGwSslPolicy20150501"},
+              "sslCertificates": [
+                {"id": format!("{gw}/sslCertificates/kvcert"), "name": "kvcert",
+                 "properties": {"keyVaultSecretId": "https://kv.vault.azure.net/secrets/c"}}
+              ],
+              "frontendPorts": [
+                {"id": format!("{gw}/frontendPorts/p443"), "name": "p443", "properties": {"port": 443}},
+                {"id": format!("{gw}/frontendPorts/p8443"), "name": "p8443", "properties": {"port": 8443}}
+              ],
+              "sslProfiles": [
+                {"id": format!("{gw}/sslProfiles/strict"), "name": "strict",
+                 "properties": {"sslPolicy": {"policyType": "CustomV2", "minProtocolVersion": "TLSv1_3"}}}
+              ],
+              "httpListeners": [
+                {"id": format!("{gw}/httpListeners/public"), "name": "public",
+                 "properties": {"protocol": "Https", "hostName": "www.example.com",
+                   "frontendPort": {"id": format!("{gw}/frontendPorts/p443")},
+                   "sslCertificate": {"id": format!("{gw}/sslCertificates/kvcert")}}},
+                {"id": format!("{gw}/httpListeners/api"), "name": "api",
+                 "properties": {"protocol": "Https",
+                   "frontendPort": {"id": format!("{gw}/frontendPorts/p8443")},
+                   "sslProfile": {"id": format!("{gw}/sslProfiles/strict")}}},
+                {"id": format!("{gw}/httpListeners/plain"), "name": "plain",
+                 "properties": {"protocol": "Http"}}
+              ]
+            }
+          }],
+          "nextLink": null
+        });
+        let rows = appgw_listener_rows(&json, &cfg("azure", vec![], vec![]));
+        assert_eq!(rows.len(), 2, "HTTP listener is skipped");
+        let public = &rows[0];
+        assert_eq!(public.id, "azure-appgw-agw1-public");
+        assert_eq!(public.kind, "app_gateway_listener");
+        assert_eq!(public.address, format!("{gw}/httpListeners/public"));
+        assert_eq!(public.pqc_status, "classical_weak");
+        for t in [
+            "policy:AppGwSslPolicy20150501",
+            "port:443",
+            "cert:kvcert",
+            "cert-source:keyvault",
+            "host:www.example.com",
+            "sku:WAF_v2",
+            "location:eastus",
+        ] {
+            assert!(has(public, t), "missing {t}: {:?}", public.tags);
+        }
+        let api = &rows[1];
+        assert_eq!(api.pqc_status, "classical_secure", "SSL profile overrides");
+        assert_eq!(api.tls_version.as_deref(), Some("TLS1.3"));
+        assert!(has(api, "ssl-profile:strict"));
+        assert!(has(api, "port:8443"));
+    }
+
+    #[test]
+    fn gcp_policies_are_classified() {
+        let before = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let after = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let later = chrono::NaiveDate::from_ymd_opt(2027, 12, 1).unwrap();
+        let g = |profile, min, pq, day| gcp_ssl_policy_pqc(profile, min, &[], pq, day);
+        assert_eq!(
+            g("MODERN", "TLS_1_2", Some("ENABLED"), before),
+            (PqcStatus::Hybrid, "TLS1.2")
+        );
+        assert_eq!(
+            g("MODERN", "TLS_1_2", Some("DEFAULT"), before).0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            g("MODERN", "TLS_1_2", Some("DEFAULT"), after).0,
+            PqcStatus::Hybrid
+        );
+        assert_eq!(g("MODERN", "TLS_1_2", None, after).0, PqcStatus::Hybrid);
+        assert_eq!(
+            g("RESTRICTED", "TLS_1_2", Some("DEFERRED"), after).0,
+            PqcStatus::ClassicalSecure
+        );
+        assert_eq!(
+            g("RESTRICTED", "TLS_1_2", Some("DEFERRED"), later).0,
+            PqcStatus::Hybrid
+        );
+        // RESTRICTED drops TLS 1.0/1.1 suites, so its floor is TLS 1.2.
+        assert_eq!(
+            g("RESTRICTED", "TLS_1_0", Some("ENABLED"), after),
+            (PqcStatus::Hybrid, "TLS1.2")
+        );
+        assert_eq!(
+            g("RESTRICTED", "TLS_1_3", Some("ENABLED"), after).1,
+            "TLS1.3"
+        );
+        // Google's default policy: COMPATIBLE with a TLS 1.0 floor.
+        assert_eq!(
+            g("COMPATIBLE", "TLS_1_0", None, after),
+            (PqcStatus::ClassicalWeak, "TLS1.0")
+        );
+        assert_eq!(
+            gcp_ssl_policy_pqc(
+                "CUSTOM",
+                "TLS_1_2",
+                &["TLS_RSA_WITH_3DES_EDE_CBC_SHA"],
+                Some("ENABLED"),
+                after
+            )
+            .0,
+            PqcStatus::ClassicalWeak
+        );
+    }
+
+    #[test]
+    fn gcp_lb_json_is_parsed() {
+        // Shaped like Compute `aggregated/sslPolicies`, `aggregated/targetHttpsProxies`
+        // and `global/targetSslProxies` responses.
+        let pol = serde_json::json!({
+          "kind": "compute#sslPoliciesAggregatedList",
+          "items": {
+            "global": {"sslPolicies": [
+              {"name": "modern-pq", "profile": "MODERN", "minTlsVersion": "TLS_1_2",
+               "postQuantumKeyExchange": "ENABLED",
+               "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/global/sslPolicies/modern-pq"}
+            ]},
+            "regions/us-central1": {"sslPolicies": [
+              {"name": "legacy", "profile": "COMPATIBLE", "minTlsVersion": "TLS_1_0",
+               "region": "https://www.googleapis.com/compute/v1/projects/p1/regions/us-central1",
+               "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/regions/us-central1/sslPolicies/legacy"}
+            ]},
+            "regions/europe-west1": {"warning": {"code": "NO_RESULTS_ON_PAGE"}}
+          }
+        });
+        let https = serde_json::json!({
+          "items": {
+            "global": {"targetHttpsProxies": [
+              {"name": "web-https", "sslPolicy": "https://compute.googleapis.com/compute/v1/projects/p1/global/sslPolicies/modern-pq",
+               "sslCertificates": ["https://www.googleapis.com/compute/v1/projects/p1/global/sslCertificates/web-cert"],
+               "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/global/targetHttpsProxies/web-https"},
+              {"name": "no-policy",
+               "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/global/targetHttpsProxies/no-policy"}
+            ]},
+            "regions/us-central1": {"targetHttpsProxies": [
+              {"name": "internal", "sslPolicy": "https://www.googleapis.com/compute/v1/projects/p1/regions/us-central1/sslPolicies/legacy",
+               "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/regions/us-central1/targetHttpsProxies/internal"}
+            ]}
+          }
+        });
+        let ssl = serde_json::json!({
+          "items": [
+            {"name": "tcp-tls", "sslPolicy": "https://www.googleapis.com/compute/v1/projects/p1/global/sslPolicies/unreadable",
+             "selfLink": "https://www.googleapis.com/compute/v1/projects/p1/global/targetSslProxies/tcp-tls"}
+          ]
+        });
+        let policies = gcp_items(&pol, "sslPolicies");
+        let hp = gcp_items(&https, "targetHttpsProxies");
+        let sp = gcp_items(&ssl, "targetSslProxies");
+        assert_eq!((policies.len(), hp.len(), sp.len()), (2, 3, 1));
+
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let rows = gcp_lb_rows(
+            &policies,
+            &hp,
+            &sp,
+            "p1",
+            &cfg("gcp", vec![], vec![]),
+            today,
+        );
+        let by_id = |id: &str| {
+            rows.iter()
+                .find(|r| r.id == id)
+                .unwrap_or_else(|| panic!("no row {id}"))
+        };
+        assert_eq!(rows.len(), 6);
+
+        let modern = by_id("gcp-sslpolicy-p1-global-modern-pq");
+        assert_eq!(modern.kind, "ssl_policy");
+        assert_eq!(modern.pqc_status, "hybrid");
+        assert!(has(modern, "attached-proxies:1"));
+        let legacy = by_id("gcp-sslpolicy-p1-us-central1-legacy");
+        assert_eq!(legacy.pqc_status, "classical_weak");
+
+        let web = by_id("gcp-lb-p1-global-web-https");
+        assert_eq!(web.kind, "load_balancer_proxy");
+        assert_eq!(web.pqc_status, "hybrid");
+        assert_eq!(web.tls_version.as_deref(), Some("TLS1.2"));
+        assert!(has(web, "ssl-policy:modern-pq"));
+        assert!(has(web, "cert:web-cert"));
+        assert_eq!(
+            web.address,
+            "projects/p1/global/targetHttpsProxies/web-https"
+        );
+
+        let dflt = by_id("gcp-lb-p1-global-no-policy");
+        assert_eq!(dflt.pqc_status, "classical_weak");
+        assert!(has(dflt, "ssl-policy:google-default"));
+        assert!(has(dflt, "profile:COMPATIBLE"));
+
+        assert_eq!(
+            by_id("gcp-lb-p1-us-central1-internal").pqc_status,
+            "classical_weak"
+        );
+        let tcp = by_id("gcp-lb-p1-global-tcp-tls");
+        assert_eq!(
+            tcp.pqc_status, "unknown",
+            "unreadable policy is not guessed"
+        );
+        assert!(has(tcp, "proxy-type:ssl"));
+    }
+
+    #[test]
+    fn gcp_projects_come_from_tags_and_paths() {
+        let c = cfg(
+            "gcp",
+            vec!["project:alpha", "env:prod"],
+            vec![
+                "projects/beta/locations/global/keyRings/kr",
+                "projects/alpha/locations/us/keyRings/other",
+                "projects/gamma",
+            ],
+        );
+        assert_eq!(gcp_projects(&c), vec!["alpha", "beta", "gamma"]);
     }
 }
