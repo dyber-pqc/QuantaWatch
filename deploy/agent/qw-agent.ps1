@@ -14,8 +14,10 @@
 #
 # ACTIVE mode additionally handshake-probes THIS host's own listening services
 # over loopback (TLS ClientHello offering X25519MLKEM768, RDP X.224
-# negotiation, PostgreSQL SSLRequest, SSH banner) and runs read-only version
-# commands inside running containers. It never probes other hosts.
+# negotiation, STARTTLS / PostgreSQL SSLRequest, SQL Server TDS PRELOGIN with
+# the TLS handshake inside TDS packets and TDS 8.0 strict, SSH banner) and runs
+# read-only version commands inside running containers. It never probes other
+# hosts and never logs in.
 #
 # Run from an elevated PowerShell (non-elevated runs work but skip TPM,
 # BitLocker, Secure Boot and some service settings):
@@ -104,9 +106,12 @@ function Get-CertFacts($c) {
   $keyAlg = "$($c.PublicKey.Oid.FriendlyName)"
   if ($PqcOids.ContainsKey($keyOid)) { $keyAlg = $PqcOids[$keyOid] }
   $bits = $null
-  try { $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c); if ($rsa) { $bits = $rsa.KeySize } } catch { }
+  # KeySize via the base class: PowerShell sees RSAOpenSsl/ECDsaOpenSsl's
+  # setter-only override as a write-only property (PowerShell 7 on Linux).
+  $ksProp = [Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize')
+  try { $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($c); if ($rsa) { $bits = $ksProp.GetValue($rsa) } } catch { }
   if (-not $bits) {
-    try { $ec = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c); if ($ec) { $bits = $ec.KeySize } } catch { }
+    try { $ec = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($c); if ($ec) { $bits = $ksProp.GetValue($ec) } } catch { }
   }
   if (-not $bits -and $keyAlg -match 'ECC|EC') {
     try {
@@ -529,7 +534,7 @@ function Read-Exact($s, [int]$n) {
   return , $buf
 }
 
-function New-ClientHello([string]$sni) {
+function New-ClientHello([string]$sni, [string]$alpn) {
   # A TLS 1.3-capable ClientHello that offers the PQC hybrid groups first and an
   # EMPTY key_share, so a TLS 1.3 server must answer with a HelloRetryRequest
   # naming the group it picked - no key material needed to learn whether it
@@ -541,6 +546,10 @@ function New-ClientHello([string]$sni) {
   if ($sni -and $sni -notmatch '^[0-9.:]+$') {
     $n = [Text.Encoding]::ASCII.GetBytes($sni)
     Put16 $ext 0x0000; Put16 $ext ($n.Length + 5); Put16 $ext ($n.Length + 3); Put8 $ext 0; Put16 $ext $n.Length; $ext.AddRange($n)
+  }
+  if ($alpn) {
+    $a = [Text.Encoding]::ASCII.GetBytes($alpn)
+    Put16 $ext 0x0010; Put16 $ext ($a.Length + 3); Put16 $ext ($a.Length + 1); Put8 $ext $a.Length; $ext.AddRange($a)
   }
   $groups = @(0x11EC, 0x11EB, 0x11ED, 0x6399, 0x001D, 0x0017, 0x0018, 0x0019, 0x0100, 0x0101)
   Put16 $ext 0x000A; Put16 $ext (2 + 2 * $groups.Count); Put16 $ext (2 * $groups.Count); foreach ($g in $groups) { Put16 $ext $g }
@@ -562,8 +571,8 @@ function New-ClientHello([string]$sni) {
   return , $rec.ToArray()
 }
 
-function Invoke-HelloProbe($stream, [string]$sni) {
-  $hello = New-ClientHello $sni
+function Invoke-HelloProbe($stream, [string]$sni, [string]$alpn) {
+  $hello = New-ClientHello $sni $alpn
   $stream.Write($hello, 0, $hello.Length); $stream.Flush()
   $hdr = Read-Exact $stream 5
   if ($hdr[0] -eq 0x15) { $a = Read-Exact $stream 2; return @{ ok = $false; error = "TLS alert $($a[1])" } }
@@ -592,6 +601,30 @@ function Invoke-HelloProbe($stream, [string]$sni) {
   elseif ($TlsSuites.ContainsKey([int]$suite)) {
     $n = $TlsSuites[[int]$suite]
     $kx = if ($n -match '_ECDHE_') { 'ECDHE' } elseif ($n -match '_DHE_') { 'DHE' } elseif ($n -match '^TLS_RSA_') { 'RSA (static)' } else { $null }
+  }
+  if ($kx -eq 'ECDHE') {
+    # TLS 1.2: the curve is named in ServerKeyExchange (ECParameters, RFC 8422),
+    # later in the same server flight. Best effort: keep "ECDHE" if not found.
+    try {
+      $hs = New-Object 'System.Collections.Generic.List[byte]'; $hs.AddRange([byte[]]$r)
+      $q = 0; $done = $false; $more = 0
+      while (-not $done -and $more -lt 12) {
+        while (-not $done -and $q + 4 -le $hs.Count) {
+          $mt = $hs[$q]; $ml = ([int]$hs[$q + 1] -shl 16) -bor ([int]$hs[$q + 2] -shl 8) -bor $hs[$q + 3]
+          if ($q + 4 + $ml -gt $hs.Count) { break }
+          if ($mt -eq 12 -and $ml -ge 3 -and $hs[$q + 4] -eq 3) {
+            $g = ([int]$hs[$q + 5] -shl 8) -bor $hs[$q + 6]
+            $kx = $TlsGroups[[int]$g]; if (-not $kx) { $kx = ('ECDHE group 0x{0:X4}' -f $g) }
+          }
+          if ($mt -eq 12 -or $mt -eq 14) { $done = $true }
+          $q += 4 + $ml
+        }
+        if ($done) { break }
+        $h2 = Read-Exact $stream 5; $more++
+        if ($h2[0] -ne 0x16) { break }
+        $hs.AddRange([byte[]](Read-Exact $stream ((([int]$h2[3]) -shl 8) -bor $h2[4])))
+      }
+    } catch { }
   }
   return @{ ok = $true; version = $TlsVersions[[int]$ver]; suite = $TlsSuites[[int]$suite]; keyExchange = $kx; hrr = $hrr }
 }
@@ -622,12 +655,23 @@ function Invoke-RdpNegotiate($stream, [int]$requested) {
   return @{ type = 'none'; value = 0 }
 }
 
-function Get-SslFacts($stream) {
+function Get-SslFacts($stream, [string]$alpn) {
   $cb = [Net.Security.RemoteCertificateValidationCallback] { param($s, $c, $ch, $e) return $true }
   $ssl = New-Object Net.Security.SslStream($stream, $false, $cb)
   $protos = [Security.Authentication.SslProtocols]::Tls12 -bor [Security.Authentication.SslProtocols]::Tls11 -bor [Security.Authentication.SslProtocols]::Tls
   try { $protos = $protos -bor [Security.Authentication.SslProtocols]::Tls13 } catch { }
-  $ssl.AuthenticateAsClient('localhost', $null, $protos, $false)
+  if ($alpn -and ('Net.Security.SslClientAuthenticationOptions' -as [type]) -and (Initialize-TdsStream)) {
+    # .NET Core 2.1+ (PowerShell 7) can offer ALPN; .NET Framework cannot.
+    $ssl = New-Object Net.Security.SslStream($stream, $false)
+    $o = New-Object Net.Security.SslClientAuthenticationOptions
+    $o.TargetHost = 'localhost'; $o.EnabledSslProtocols = $protos; $o.RemoteCertificateValidationCallback = [QwTdsStream]::AcceptAny
+    $o.ApplicationProtocols = New-Object 'System.Collections.Generic.List[Net.Security.SslApplicationProtocol]'
+    $o.ApplicationProtocols.Add([Net.Security.SslApplicationProtocol]::new($alpn))
+    # [void]: PowerShell binds GetResult on the runtime Task<VoidTaskResult>.
+    [void]$ssl.AuthenticateAsClientAsync($o, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+  } else {
+    $ssl.AuthenticateAsClient('localhost', $null, $protos, $false)
+  }
   $f = [ordered]@{ tlsVersion = "$($ssl.SslProtocol)" -replace '^Tls', 'TLS ' -replace 'TLS 1(\d)', 'TLS 1.$1' -replace '^TLS $', 'TLS 1.0' }
   try { if ($ssl.NegotiatedCipherSuite) { $f.cipher = "$($ssl.NegotiatedCipherSuite)" } } catch { }
   if (-not $f.cipher) { $f.cipher = "$($ssl.CipherAlgorithm)-$($ssl.CipherStrength)" }
@@ -715,6 +759,166 @@ function Open-StartTls([string]$addr, [int]$port, [string]$proto) {
   return $c
 }
 
+# SQL Server (TDS). TDS 7.x negotiates encryption in a plaintext PRELOGIN
+# message and then runs the TLS handshake *inside* PRELOGIN packets; TDS 8.0
+# ("strict") starts with TLS like HTTPS, ALPN tds/8.0. The probe never logs in.
+$TdsEncryption = @{ 0 = 'off'; 1 = 'on'; 2 = 'not_supported'; 3 = 'required' }
+
+function Initialize-TdsStream {
+  # A Stream that frames everything written into TDS PRELOGIN packets (type
+  # 0x12) and strips the TDS packet headers from what it reads, so SslStream
+  # and the raw ClientHello probe run unchanged over a TDS 7.x connection.
+  # C# 5 only: compiles on .NET Framework 4.x (PS 5.1) and on PowerShell 7.
+  if ('QwTdsStream' -as [type]) { return $true }
+  try {
+    Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.IO; using System.Net.Security;
+public class QwTdsStream : Stream {
+  // Certificate callback for async handshakes: a PowerShell scriptblock can't
+  // run on the thread-pool thread that invokes it (no runspace there).
+  public static readonly RemoteCertificateValidationCallback AcceptAny = delegate { return true; };
+  private readonly Stream inner; private byte[] pkt = new byte[0]; private int pos, len; private byte packetId = 1;
+  public QwTdsStream(Stream inner) { this.inner = inner; }
+  public override bool CanRead { get { return true; } }
+  public override bool CanWrite { get { return true; } }
+  public override bool CanSeek { get { return false; } }
+  public override long Length { get { throw new NotSupportedException(); } }
+  public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+  public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+  public override void SetLength(long value) { throw new NotSupportedException(); }
+  public override void Flush() { inner.Flush(); }
+  private void Fill(byte[] b, int n) {
+    int off = 0;
+    while (off < n) { int r = inner.Read(b, off, n - off); if (r <= 0) throw new IOException("connection closed"); off += r; }
+  }
+  public override int Read(byte[] buffer, int offset, int count) {
+    while (pos >= len) {
+      byte[] h = new byte[8]; Fill(h, 8);
+      if (h[0] != 0x12 && h[0] != 0x04) throw new IOException("not a TDS packet");
+      int n = ((h[2] << 8) | h[3]) - 8;
+      if (n < 0 || n > 32760) throw new IOException("bad TDS packet length");
+      pkt = new byte[n]; Fill(pkt, n); pos = 0; len = n;
+    }
+    int c = Math.Min(count, len - pos);
+    Buffer.BlockCopy(pkt, pos, buffer, offset, c); pos += c;
+    return c;
+  }
+  public override void Write(byte[] buffer, int offset, int count) {
+    // PRELOGIN packets are at most 4096 bytes; the last one carries EOM.
+    do {
+      int c = Math.Min(count, 4088);
+      byte[] p = new byte[c + 8];
+      p[0] = 0x12; p[1] = (byte)(count - c == 0 ? 1 : 0); p[2] = (byte)((c + 8) >> 8); p[3] = (byte)(c + 8); p[6] = packetId++;
+      Buffer.BlockCopy(buffer, offset, p, 8, c);
+      inner.Write(p, 0, p.Length);
+      offset += c; count -= c;
+    } while (count > 0);
+    inner.Flush();
+  }
+}
+'@
+    return $true
+  } catch { return $false }
+}
+
+function Open-TdsPrelogin([string]$addr, [int]$port) {
+  # PRELOGIN (MS-TDS 2.2.6.5) offering ENCRYPT_OFF: the answer is the server's
+  # own setting - ENCRYPT_OFF (supported, not forced), ENCRYPT_REQ (Force
+  # Encryption) or ENCRYPT_NOT_SUP. Returns the open connection plus facts.
+  $opts = @(
+    @(0x00, [byte[]](0x10, 0x00, 0x00, 0x00, 0x00, 0x00)),   # VERSION
+    @(0x01, [byte[]](0x00)),                                 # ENCRYPTION = ENCRYPT_OFF
+    @(0x02, [byte[]](0x00)),                                 # INSTOPT (default instance)
+    @(0x03, [byte[]](0x00, 0x00, 0x00, 0x00)),               # THREADID
+    @(0x04, [byte[]](0x00))                                  # MARS off
+  )
+  $body = New-Buf; $data = New-Buf; $off = 5 * $opts.Count + 1
+  foreach ($o in $opts) { Put8 $body $o[0]; Put16 $body ($off + $data.Count); Put16 $body $o[1].Length; $data.AddRange([byte[]]$o[1]) }
+  Put8 $body 0xFF; $body.AddRange($data.ToArray())
+  $pkt = New-Buf; Put8 $pkt 0x12; Put8 $pkt 0x01; Put16 $pkt ($body.Count + 8); Put16 $pkt 0; Put8 $pkt 1; Put8 $pkt 0; $pkt.AddRange($body.ToArray())
+  $c = Open-Probe $addr $port 1500
+  $b = $pkt.ToArray(); $c.stream.Write($b, 0, $b.Length); $c.stream.Flush()
+  # Response: TDS packet(s) of type 0x04 carrying the PRELOGIN option table.
+  $p = New-Buf
+  do {
+    $h = Read-Exact $c.stream 8
+    if ($h[0] -ne 0x04 -and $h[0] -ne 0x12) { $c.client.Close(); throw 'no TDS PRELOGIN response' }
+    $n = (([int]$h[2] -shl 8) -bor $h[3]) - 8
+    if ($n -lt 0 -or $n -gt 32760) { $c.client.Close(); throw 'bad TDS packet' }
+    if ($n -gt 0) { $p.AddRange([byte[]](Read-Exact $c.stream $n)) }
+  } while (-not ($h[1] -band 1) -and $p.Count -lt 65536)
+  $r = $p.ToArray(); $i = 0; $enc = $null; $ver = $null
+  while ($i + 5 -le $r.Length -and $r[$i] -ne 0xFF) {
+    $t = $r[$i]; $o = ([int]$r[$i + 1] -shl 8) -bor $r[$i + 2]; $ol = ([int]$r[$i + 3] -shl 8) -bor $r[$i + 4]; $i += 5
+    if ($o + $ol -gt $r.Length) { continue }
+    if ($t -eq 0x01 -and $ol -ge 1) { $enc = [int]($r[$o] -band 0x0F) }
+    if ($t -eq 0x00 -and $ol -ge 4) { $ver = '{0}.{1}.{2}' -f $r[$o], $r[$o + 1], (([int]$r[$o + 2] -shl 8) -bor $r[$o + 3]) }
+  }
+  if ($null -eq $enc) { $c.client.Close(); throw 'PRELOGIN response without ENCRYPTION' }
+  $c.encryption = $(if ($TdsEncryption.ContainsKey($enc)) { $TdsEncryption[$enc] } else { "0x{0:X2}" -f $enc })
+  $c.version = $ver
+  return $c
+}
+
+function Invoke-TdsProbe([string]$addr, [int]$port) {
+  $probe = [ordered]@{ kind = 'tls'; ok = $false; startTls = 'tds'; service = 'sqlserver' }
+  $certKeys = @('certSubject', 'certSignatureAlgorithm', 'certKeyAlgorithm', 'certKeyBits', 'certNotAfter')
+  # 1) TDS 7.x PRELOGIN: the server's ENCRYPTION setting and version.
+  $pre = $null; $preErr = $null
+  try { $pre = Open-TdsPrelogin $addr $port; $pre.client.Close() } catch { $preErr = "$($_.Exception.Message)" }
+  if ($pre) {
+    $probe.tdsEncryption = $pre.encryption
+    if ($pre.version) { $probe.serverVersion = $pre.version }
+  }
+  # 2) TDS 8.0 strict: does the port answer a TLS ClientHello directly?
+  $strict = $null
+  try {
+    $c = Open-Probe $addr $port 1500
+    $h = Invoke-HelloProbe $c.stream 'localhost' 'tds/8.0'; $c.client.Close()
+    if ($h.ok) { $strict = $h }
+  } catch { }
+  $probe.tdsStrict = [bool]$strict
+  # 3) TLS fingerprint: inside TDS 7.x PRELOGIN packets when the server offers
+  #    encryption, else over the strict (TDS 8.0) handshake.
+  if ($pre -and $pre.encryption -ne 'not_supported') {
+    if (-not (Initialize-TdsStream)) {
+      $probe.error = 'TDS TLS wrapper unavailable (Add-Type blocked)'
+    } else {
+      try {
+        $c = Open-TdsPrelogin $addr $port
+        try { $h = Invoke-HelloProbe ([QwTdsStream]::new($c.stream)) '' } finally { $c.client.Close() }
+        if ($h.ok) {
+          $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; $probe.cipher = $h.suite; $probe.ok = $true
+        } else { $probe.error = "TDS TLS: $($h.error)" }
+      } catch { $probe.error = "TDS TLS: $($_.Exception.Message)" }
+      try {
+        $c = Open-TdsPrelogin $addr $port
+        try { $s = Get-SslFacts ([QwTdsStream]::new($c.stream)) } finally { $c.client.Close() }
+        foreach ($k in $certKeys) { if ($s[$k]) { $probe[$k] = $s[$k] } }
+        if (-not $probe.cipher) { $probe.cipher = $s.cipher }
+        if (-not $probe.tlsVersion) { $probe.tlsVersion = $s.tlsVersion }
+        $probe.ok = $true; $probe.Remove('error')
+      } catch { }
+    }
+  } elseif ($strict) {
+    # Strict-only server (Force Strict Encryption): no plaintext PRELOGIN at all.
+    if (-not $pre) { $probe.tdsEncryption = 'strict' }
+    $probe.tlsVersion = $strict.version; $probe.keyExchange = $strict.keyExchange; $probe.cipher = $strict.suite; $probe.ok = $true
+    try {
+      $c = Open-Probe $addr $port 1500
+      try { $s = Get-SslFacts $c.stream 'tds/8.0' } finally { $c.client.Close() }
+      foreach ($k in $certKeys) { if ($s[$k]) { $probe[$k] = $s[$k] } }
+    } catch { }
+  } elseif ($pre) {
+    # ENCRYPT_NOT_SUP and no strict mode: a plaintext TDS endpoint.
+    $probe.ok = $true
+  } else {
+    $probe.error = "no TDS PRELOGIN response ($preErr)"
+  }
+  if ($strict) { $probe.strict = [ordered]@{ tlsVersion = $strict.version; keyExchange = $strict.keyExchange; cipher = $strict.suite } }
+  return $probe
+}
+
 function Invoke-ListenerProbe($l) {  $addr = "$($l.address)"
   if ($addr -eq '0.0.0.0' -or $addr -eq '*') { $addr = '127.0.0.1' }
   if ($addr -eq '::') { $addr = $(if (@($l.addresses) -contains '0.0.0.0') { '127.0.0.1' } else { '::1' }) }
@@ -741,6 +945,9 @@ function Invoke-ListenerProbe($l) {  $addr = "$($l.address)"
       $probe.ok = $true
       return $probe
     }
+    # SQL Server: the default instance's 1433, or any port sqlservr listens on
+    # (named instances use dynamic ports).
+    if ($port -eq 1433 -or $l.process -match '^sqlservr') { return (Invoke-TdsProbe $addr $port) }
     $st = $null
     if ($StartTlsPorts.ContainsKey($port)) { $st = $StartTlsPorts[$port] }
     elseif ($l.process -match '^postgres') { $st = 'postgres' }
@@ -772,8 +979,19 @@ function Invoke-ListenerProbe($l) {  $addr = "$($l.address)"
       else { $probe.kind = 'plaintext'; $probe.banner = $banner.Substring(0, [Math]::Min(80, $banner.Length)) }
       return $probe
     }
-    $h = Invoke-HelloProbe $c.stream 'localhost'; $c.client.Close()
-    if (-not $h.ok) { $probe.error = $h.error; return $probe }
+    $h = $null; $hErr = $null
+    try { $h = Invoke-HelloProbe $c.stream 'localhost' } catch {
+      $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+      $hErr = "$($ex.Message)".Split("`n")[0]
+    } finally { $c.client.Close() }
+    if (-not $h -or -not $h.ok) {
+      # Silent, and not TLS: SQL Server on a non-default port, or behind a port
+      # proxy (docker-proxy, wslrelay) that hides the sqlservr process name.
+      $isTds = $false
+      try { $t = Open-TdsPrelogin $addr $port; $t.client.Close(); $isTds = $true } catch { }
+      if ($isTds) { return (Invoke-TdsProbe $addr $port) }
+      $probe.error = $(if ($h) { $h.error } else { $hErr }); return $probe
+    }
     $probe.kind = 'tls'; $probe.ok = $true
     $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; $probe.cipher = $h.suite
     try {

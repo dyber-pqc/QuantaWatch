@@ -12,8 +12,9 @@
 #
 # ACTIVE mode additionally handshake-probes THIS host's own listening services
 # over loopback with `openssl s_client` (incl. STARTTLS for SMTP / IMAP / POP3 /
-# FTP / LDAP / PostgreSQL / MySQL) and runs read-only version commands inside
-# running containers. It never probes other hosts.
+# FTP / LDAP / PostgreSQL / MySQL, and SQL Server's TLS-inside-TDS via a small
+# Perl relay when perl is present) and runs read-only version commands inside
+# running containers. It never probes other hosts and never logs in.
 #
 #   QW_URL=https://gateway:9091 QW_TOKEN=<enrollment-token> sh qw-agent.sh
 #
@@ -258,6 +259,11 @@ probe_tls() {
   [ "$OSSL_PQC" = true ] && _args="$_args -groups X25519MLKEM768:X25519:P-256:P-384"
   # shellcheck disable=SC2086
   _out=$(run_to 6 openssl s_client -connect "$_host:$_port" -servername localhost $_args </dev/null 2>&1)
+  tls_json "$_out"
+}
+tls_json() {
+  # `openssl s_client` output ($1) -> JSON probe object.
+  _out="$1"
   _ver=$(printf '%s\n' "$_out" | awk -F': *' '/^ *Protocol *:/{print $2; exit}')
   [ -z "$_ver" ] && _ver=$(printf '%s\n' "$_out" | sed -n 's/^New, \(TLSv[0-9.]*\), Cipher is .*/\1/p' | head -1)
   _cip=$(printf '%s\n' "$_out" | sed -n 's/^New, TLSv[0-9.]*, Cipher is \(.*\)/\1/p' | head -1)
@@ -265,7 +271,10 @@ probe_tls() {
   _kx=$(printf '%s\n' "$_out" | sed -n 's/^Negotiated TLS1.3 group: \(.*\)/\1/p' | head -1)
   # "Server Temp Key" (OpenSSL 1.1 / LibreSSL) or "Peer Temp Key" (OpenSSL 3.x).
   [ -z "$_kx" ] && _kx=$(printf '%s\n' "$_out" | awk -F': *' '/^(Server|Peer) Temp Key:/{split($2,a,","); print a[1]; exit}')
-  if [ -z "$_ver" ] || [ "$_cip" = "0000" ] || [ "$_cip" = "(NONE)" ]; then
+  # A peer that hangs up mid-handshake still gets "Protocol : TLSv1.3" from
+  # OpenSSL 3.x, but "New, (NONE), Cipher is (NONE)".
+  case "$_out" in *"Cipher is (NONE)"*) _cip="(NONE)" ;; esac
+  if [ -z "$_ver" ] || [ -z "$_cip" ] || [ "$_cip" = "0000" ] || [ "$_cip" = "(NONE)" ]; then
     printf '{"kind":"tls","ok":false,"error":"no TLS handshake"}'; return
   fi
   case "$_ver" in TLSv1.3) _vn="TLS 1.3";; TLSv1.2) _vn="TLS 1.2";; TLSv1.1) _vn="TLS 1.1";; TLSv1) _vn="TLS 1.0";; *) _vn="$_ver";; esac
@@ -283,6 +292,99 @@ probe_ssh() {
   _b=""
   have nc && _b=$(run_to 3 nc "$(printf '%s' "$1" | tr -d '[]')" "$2" </dev/null 2>/dev/null | head -1 | tr -d '\r')
   case "$_b" in SSH-*) printf '{"kind":"ssh","ok":true,"banner":%s}' "$(jstr "$_b")" ;; *) printf '{"kind":"ssh","ok":false}' ;; esac
+}
+# SQL Server (TDS 7.x) negotiates encryption in a plaintext PRELOGIN message
+# and then runs the TLS handshake *inside* PRELOGIN packets, which neither sh
+# nor `openssl s_client` can frame. This Perl (core modules only) sends the
+# PRELOGIN, prints "TDS <encryption> <version>", and in relay mode runs the
+# given s_client against a one-shot loopback relay that wraps its handshake in
+# TDS packets. It never logs in. No single quotes in here (sh quoting).
+TDS_PL='
+use strict; use IO::Socket::INET; use IO::Select;
+my ($h, $p, $mode, @cmd) = @ARGV; $h =~ s/^\[//; $h =~ s/\]$//;
+my $cls = eval { require IO::Socket::IP; 1 } ? q{IO::Socket::IP} : q{IO::Socket::INET};
+$SIG{ALRM} = sub { exit 3 }; alarm 15;
+my $s = $cls->new(PeerAddr => $h, PeerPort => $p, Proto => q{tcp}, Timeout => 3) or exit 1;
+binmode $s;
+my @o = ([0, qq{\x10\0\0\0\0\0}], [1, qq{\0}], [2, qq{\0}], [3, qq{\0\0\0\0}], [4, qq{\0}]);
+my ($hd, $dt) = (q{}, q{}); my $off = 5 * @o + 1;
+for (@o) { $hd .= pack(q{Cnn}, $_->[0], $off + length($dt), length($_->[1])); $dt .= $_->[1] }
+my $body = $hd . qq{\xff} . $dt;
+syswrite($s, pack(q{CCnnCC}, 0x12, 1, 8 + length($body), 0, 1, 0) . $body);
+sub rd { my ($n) = @_; my $b = q{};
+  while (length($b) < $n) { IO::Select->new($s)->can_read(3) or return; sysread($s, $b, $n - length($b), length($b)) or return }
+  return $b }
+my $resp = q{};
+while (1) {
+  my $th = rd(8); defined $th or exit 2;
+  my ($t, $st, $l) = unpack(q{CCn}, $th); ($t == 4 || $t == 0x12) && $l >= 8 or exit 2;
+  my $pl = $l > 8 ? rd($l - 8) : q{}; defined $pl or exit 2;
+  $resp .= $pl; last if $st & 1 or length($resp) > 65536;
+}
+my ($enc, $ver) = (-1, q{-});
+for (my $i = 0; $i + 5 <= length($resp) && ord(substr($resp, $i, 1)) != 0xff; $i += 5) {
+  my ($t, $o, $l) = unpack(q{Cnn}, substr($resp, $i, 5));
+  next if $o + $l > length($resp);
+  $enc = ord(substr($resp, $o, 1)) & 15 if $t == 1 && $l >= 1;
+  $ver = sprintf(q{%d.%d.%d}, unpack(q{CCn}, substr($resp, $o, 4))) if $t == 0 && $l >= 4;
+}
+$enc >= 0 or exit 2;
+$| = 1; print qq{TDS $enc $ver\n};
+exit 0 unless $mode eq q{relay} && $enc != 2;
+my $ls = IO::Socket::INET->new(LocalAddr => q{127.0.0.1}, LocalPort => 0, Listen => 1, ReuseAddr => 1) or exit 4;
+my $pid = fork; defined $pid or exit 4;
+if (!$pid) { open(STDIN, q{<}, q{/dev/null}); open(STDERR, q{>&}, \*STDOUT); exec(@cmd, q{-connect}, q{127.0.0.1:} . $ls->sockport); exit 127 }
+my $c; $c = $ls->accept if IO::Select->new($ls)->can_read(5);
+if ($c) {
+  binmode $c; my $id = 1; my $sb = q{}; my $io = IO::Select->new($c, $s);
+  RELAY: while (my @r = $io->can_read(6)) {
+    for my $fh (@r) {
+      my $buf; my $n = sysread($fh, $buf, 4088); last RELAY unless $n;
+      if ($fh == $c) { syswrite($s, pack(q{CCnnCC}, 0x12, 1, 8 + $n, 0, $id++ & 255, 0) . $buf); next }
+      $sb .= $buf;
+      while (length($sb) >= 8) {
+        my $pl = unpack(q{n}, substr($sb, 2, 2)); last if $pl < 8 || length($sb) < $pl;
+        syswrite($c, substr($sb, 8, $pl - 8)); substr($sb, 0, $pl) = q{};
+      }
+    }
+  }
+  close $c;
+}
+close $s; waitpid($pid, 0);
+'
+HAVE_PERL=false; have perl && HAVE_PERL=true
+probe_tds() {
+  # $1 host, $2 port. Prints a JSON probe object, or nothing when the port
+  # does not answer a TDS PRELOGIN and is not TDS 8.0 strict either.
+  _th="$1"; _tp="$2"; _tg=""
+  [ "$OSSL_PQC" = true ] && _tg="-groups X25519MLKEM768:X25519:P-256:P-384"
+  # TDS 8.0 strict: TLS first, ALPN tds/8.0 - plain s_client does it.
+  # shellcheck disable=SC2086
+  _sj=$(tls_json "$(run_to 6 openssl s_client -connect "$_th:$_tp" -servername localhost -alpn tds/8.0 $_tg </dev/null 2>&1)")
+  _strict=false; case "$_sj" in *'"ok":true'*) _strict=true ;; esac
+  _enc=""; _sv=""; _tj=""
+  if [ "$HAVE_PERL" = true ]; then
+    # shellcheck disable=SC2086
+    _po=$(perl -e "$TDS_PL" "$_th" "$_tp" relay openssl s_client -servername localhost $_tg 2>/dev/null)
+    _hd=$(printf '%s\n' "$_po" | sed -n 's/^TDS \([0-9]*\) \(.*\)$/\1 \2/p' | head -1)
+    if [ -n "$_hd" ]; then
+      case "${_hd%% *}" in 0) _enc=off ;; 1) _enc=on ;; 2) _enc=not_supported ;; 3) _enc=required ;; *) _enc="${_hd%% *}" ;; esac
+      _sv="${_hd#* }"; [ "$_sv" = "-" ] && _sv=""
+      [ "$_enc" != not_supported ] && _tj=$(tls_json "$_po")
+    fi
+  fi
+  [ -z "$_enc" ] && [ "$_strict" = true ] && _enc=strict
+  _extra="\"startTls\":\"tds\",\"service\":\"sqlserver\",\"tdsEncryption\":$(jstr "$_enc"),\"serverVersion\":$(jstr "$_sv"),\"tdsStrict\":$_strict"
+  if [ -n "$_tj" ]; then :                      # TLS inside TDS 7.x PRELOGIN
+  elif [ "$_strict" = true ]; then _tj="$_sj"   # strict-only, or TDS 7.x relay failed
+  elif [ "$_enc" = not_supported ]; then _tj='{"kind":"tls","ok":true}'
+  elif [ -n "$_enc" ]; then _tj='{"kind":"tls","ok":false,"error":"TDS TLS handshake failed"}'
+  elif [ "$HAVE_PERL" = true ]; then return
+  else
+    printf '{"kind":"tls","ok":false,%s,"error":"sqlserver, TLS not fingerprinted (TDS framing needs perl)"}' "$_extra"; return
+  fi
+  [ "$_strict" = true ] && _extra="$_extra,\"strict\":$(printf '%s' "$_sj" | sed -e 's/,"certSubject".*$/}/' -e 's/^{"kind":"tls","ok":true,/{/')"
+  printf '%s,%s}' "${_tj%\}}" "$_extra"
 }
 # Ports that do not start with TLS and are not STARTTLS-capable.
 SKIP_PORTS=" 53 111 135 139 445 2049 6379 11211 "
@@ -304,9 +406,20 @@ while read -r port addr exposed proc; do
       esac
       case "$port:$proc" in
         22:*|2222:*|*:sshd*) PJ=$(probe_ssh "$H" "$port") ;;
+        # SQL Server: default instance, or any port sqlservr listens on.
+        1433:*|*:sqlservr*) PJ=$(probe_tds "$H" "$port")
+           [ -z "$PJ" ] && [ "$H" = '[::1]' ] && PJ=$(probe_tds 127.0.0.1 "$port")
+           [ -z "$PJ" ] && PJ=$(probe_tls "$H" "$port" "") ;;
         *) PJ=$(probe_tls "$H" "$port" "$ST")
-           # A dual-stack wildcard may only accept on one family: retry the other.
-           case "$PJ:$H" in *'"ok":false'*:127.0.0.1) PJ=$(probe_tls '[::1]' "$port" "$ST") ;; esac ;;
+           # A dual-stack wildcard may only accept on one family (or the host
+           # may have no ::1 at all): retry the other.
+           case "$PJ:$H" in
+             *'"ok":false'*:127.0.0.1) PJ=$(probe_tls '[::1]' "$port" "$ST") ;;
+             *'"ok":false'*:'[::1]') PJ=$(probe_tls 127.0.0.1 "$port" "$ST"); H=127.0.0.1 ;;
+           esac
+           # Not TLS: SQL Server behind a port proxy (docker-proxy) or on a
+           # port whose process name isn't visible.
+           case "$PJ:$ST:$HAVE_PERL" in *'"ok":false'*::true) TJ=$(probe_tds "$H" "$port"); [ -n "$TJ" ] && PJ="$TJ" ;; esac ;;
       esac ;;
     esac
   fi

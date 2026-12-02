@@ -23,13 +23,35 @@ the gateway, which classifies its post-quantum posture.
 | OS crypto | CNG / OpenSSL / CryptoKit ML-KEM & ML-DSA availability | same |
 | TLS stack | SChannel protocols, cipher suites, curves · OpenSSL groups | same |
 | Services | RDP, WinRM, SMB, Kerberos, NTLM, LDAP, AD CS, DNSSEC, Hyper-V, sshd | same |
-| Listeners | every listening TCP port, its process, loopback vs exposed | **+ TLS / RDP / STARTTLS / SSH fingerprint**, including whether `X25519MLKEM768` is negotiated |
+| Listeners | every listening TCP port, its process, loopback vs exposed | **+ TLS / RDP / STARTTLS / SQL Server (TDS) / SSH fingerprint**, including whether `X25519MLKEM768` is negotiated |
 | Peers | established connections to TLS / SSH ports | same |
 | Containers | engines, running containers, runtime versions from image `ENV` | **+ read-only version probe inside running containers** (`QW_CONTAINER_EXEC=0` to skip) |
 | Runtimes | OpenSSL (incl. copies bundled in apps), .NET, Java, Node.js, Python, Go | same |
 
 Active mode never touches another host. Remote targets are scanned by the
 gateway's own network / TLS / SSH scanners, scoped to authorized targets.
+
+### SQL Server
+
+Port 1433, any port a `sqlservr` process listens on, and any silent non-TLS
+port that answers a TDS PRELOGIN (SQL Server behind `docker-proxy` /
+`wslrelay`, the DAC port) are probed as SQL Server. The agent never logs in.
+
+- **TDS 7.x**: a PRELOGIN that does not ask for encryption, so the reply is
+  the server's own setting: `off` (supported but not forced: clients that
+  don't ask get only the login encrypted), `required` (Force Encryption) or
+  `not_supported`. The TLS handshake then runs *inside* PRELOGIN packets: a
+  small C# stream wrapper (`Add-Type`) on Windows, a Perl relay in front of
+  `openssl s_client` on Linux / macOS.
+- **TDS 8.0 strict** (TLS first, ALPN `tds/8.0`): `tdsStrict: true`; a
+  Force Strict Encryption server reports `tdsEncryption: "strict"`.
+
+Recorded: TLS version, cipher, key-exchange group, certificate key /
+signature / expiry, `tdsEncryption`, `tdsStrict` and the PRELOGIN server
+version. Without `perl`, `qw-agent.sh` fingerprints strict-mode servers only
+and records other SQL Server listeners as not fingerprinted.
+`test/probe-listener.ps1` runs the PowerShell probe against one port, and CI
+checks it against SQL Server 2022 and 2025 containers.
 
 ## Enroll
 
