@@ -385,6 +385,14 @@ async fn discover_kubernetes(client: &reqwest::Client, c: &ConnectorConfig) -> V
                 let mut tags = c.tags.clone();
                 tags.push(format!("secret:{name}"));
                 tags.push(format!("algo:{algo}"));
+                // Fingerprints, so the CBOM correlates this certificate with
+                // the same one served on a TLS endpoint or held elsewhere.
+                let id = qw_scanner::certinfo::cert_metadata(&pem);
+                for key in ["cert_sha256", "spki_sha256"] {
+                    if let Some(v) = id.get(key) {
+                        tags.push(format!("{key}:{v}"));
+                    }
+                }
                 out.push(AssetRow {
                     id: format!("k8s-tls-{}", name.replace('/', "-")),
                     kind: "certificate".into(),

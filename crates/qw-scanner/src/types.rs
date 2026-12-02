@@ -382,7 +382,20 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
     }
     ev.push(format!("Classified: {}", f.pqc_status));
     // Surface a couple of scanner-specific facts (RDP security mode, exposure…).
-    for key in ["security_mode", "exposed", "source", "tls_version"] {
+    for key in [
+        "security_mode",
+        "exposed",
+        "source",
+        "tls_version",
+        // Asset identity, so a stored finding still correlates in the CBOM.
+        "key_exchange_group",
+        "cert_sha256",
+        "spki_sha256",
+        "subject",
+        "issuer",
+        "not_after",
+        "public_key_algorithm",
+    ] {
         if let Some(v) = f.metadata.get(key) {
             ev.push(format!("{key}: {v}"));
         }

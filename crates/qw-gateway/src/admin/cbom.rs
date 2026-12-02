@@ -1,18 +1,44 @@
 use axum::{
-    extract::State,
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
-use qw_cbom::{Attestation, CbomBuilder, CryptoBom, Measurement, PostureEngine};
+use qw_cbom::{
+    Attestation, CbomBuilder, CertFacts, CryptoBom, KeyFacts, LibraryFacts, Measurement,
+    PostureEngine, PostureSummary, Property, ProtocolFacts, Sighting,
+};
 use qw_crypto::sha3_256_hex;
-use serde_json::json;
+use qw_scanner::PqcStatus;
+use qw_store::{AssetRow, CbomImportRow, CertificateRow, EndpointRow};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
+use crate::auth::{tenant_of, AuthContext};
 use crate::state::AppState;
 
-/// Build a full CBOM document from the current provider crypto + cached posture,
-/// then sign an attestation quote over it with the gateway's ML-DSA-65 identity.
+/// Build the default tenant's CBOM with a signed attestation quote.
 pub fn build_cbom(state: &AppState) -> CryptoBom {
+    build_cbom_for(state, qw_store::DEFAULT_TENANT)
+}
+
+/// Build `tenant`'s CBOM, then sign an attestation quote over it with the
+/// gateway's attestation key. The quote's `bomDigest` covers the whole
+/// document except the `x-quantawatch-attestation` member itself.
+pub fn build_cbom_for(state: &AppState, tenant: &str) -> CryptoBom {
+    let mut bom = build_unattested(state, tenant);
+    bom.attestation = Some(attest(state, &bom));
+    bom
+}
+
+/// The tenant's full cryptographic inventory, correlated: every stored scan
+/// finding (scanners, passive TLS, connectors that record scans), every
+/// discovered asset row (Kubernetes secrets, ACM / ACM-PCA, KMS / Key Vault,
+/// load-balancer TLS policies), every host-agent component, every certificate
+/// issued by the built-in PQC CA, live AI-provider TLS, and imported
+/// CBOMs/SBOMs. The same certificate or key reached through several of these
+/// is one component (keyed by fingerprint) listing every occurrence.
+pub fn build_unattested(state: &AppState, tenant: &str) -> CryptoBom {
     let mut builder = CbomBuilder::new();
     let providers: Vec<_> = state
         .provider_crypto
@@ -20,10 +46,281 @@ pub fn build_cbom(state: &AppState) -> CryptoBom {
         .map(|e| e.value().clone())
         .collect();
     builder.ingest_provider_info(&providers);
-    let posture = PostureEngine::summarize(&[], &providers);
-    let mut bom = builder.build_with_posture(&state.gateway_identity.fingerprint, posture);
-    bom.attestation = Some(attest(state, &bom));
+    builder.ingest_finding_records(&state.store.all_findings(tenant));
+    ingest_assets(&mut builder, &state.store.list_assets(tenant));
+    ingest_endpoints(&mut builder, &state.store.list_endpoints(tenant));
+    ingest_pki_certificates(&mut builder, &state.store.list_certificates(tenant));
+    for row in state.store.list_cbom_imports(tenant) {
+        match serde_json::from_value::<CryptoBom>(row.bom.clone()) {
+            Ok(imported) => {
+                builder.ingest_bom(&imported);
+                for p in imported
+                    .metadata
+                    .properties
+                    .iter()
+                    .filter(|p| p.name == "quantawatch:import")
+                {
+                    builder.add_metadata_property(&p.name, &format!("id={}; {}", row.id, p.value));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(import = %row.id, error = %e, "skipping unreadable CBOM import")
+            }
+        }
+    }
+    let mut bom =
+        builder.build_with_posture(&state.gateway_identity.fingerprint, PostureSummary::empty());
+    // Posture over exactly what the document lists, plus per-provider scores.
+    let mut posture = qw_cbom::interop::summarize_components(&bom.components);
+    posture.by_provider = PostureEngine::summarize(&[], &providers).by_provider;
+    bom.posture = posture;
     bom
+}
+
+/// `key:value` tag on an asset row.
+fn tag<'a>(row: &'a AssetRow, key: &str) -> Option<&'a str> {
+    row.tags.iter().find_map(|t| {
+        t.strip_prefix(key)
+            .and_then(|r| r.strip_prefix(':'))
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn known(v: Option<&str>) -> Option<String> {
+    v.filter(|a| !a.eq_ignore_ascii_case("unknown") && *a != "unparsed")
+        .map(str::to_string)
+}
+
+/// Discovery-source kind for a connector asset row.
+fn asset_source(row: &AssetRow) -> String {
+    match (row.source.as_str(), row.kind.as_str()) {
+        ("kubernetes" | "k8s", "certificate") => "kubernetes-secret".into(),
+        ("aws", "certificate") => "aws-acm".into(),
+        ("aws", "private_ca") => "aws-acm-pca".into(),
+        ("aws", "kms_key") => "aws-kms".into(),
+        ("aws", "load_balancer_listener") => "aws-elb".into(),
+        ("azure", _) => "azure-key-vault".into(),
+        ("gcp", "kms_key") => "gcp-kms".into(),
+        (s, k) => qw_cbom::correlate::slug(&format!("{s}-{k}")),
+    }
+}
+
+/// Connector asset rows -> sightings. `tls_endpoint` rows are skipped: they
+/// are scanned, and their findings carry the negotiated crypto.
+fn ingest_assets(b: &mut CbomBuilder, rows: &[AssetRow]) {
+    for row in rows {
+        let location = match tag(row, "secret") {
+            Some(sec) => format!("k8s://{sec}"),
+            None => row.address.clone(),
+        };
+        let mut s = Sighting::new(&asset_source(row), &row.source, &location, "other", 0.9);
+        s.pqc_status =
+            qw_cbom::parse_pqc_status(&row.pqc_status).filter(|p| *p != PqcStatus::Unknown);
+        let algo = known(tag(row, "algo"));
+        let inv = b.inventory_mut();
+        let r = match row.kind.as_str() {
+            "certificate" => {
+                // ACM reports the key algorithm; a parsed secret the signature.
+                let (sig, pk) = if row.source == "aws" {
+                    (None, algo)
+                } else {
+                    (algo, None)
+                };
+                let facts = CertFacts {
+                    subject: (!row.address.starts_with("arn:")).then(|| row.address.clone()),
+                    signature_algorithm: sig,
+                    public_key_algorithm: pk,
+                    sha256: tag(row, "cert_sha256").map(str::to_string),
+                    spki_sha256: tag(row, "spki_sha256").map(str::to_string),
+                    ..Default::default()
+                };
+                Some(inv.add_certificate(&facts, &s))
+            }
+            "kms_key" | "private_ca" => {
+                let spec = known(tag(row, "spec")).or(algo);
+                let upper = spec.as_deref().unwrap_or("").to_uppercase();
+                let material = if row.kind == "private_ca" {
+                    "private-key"
+                } else if upper.contains("SYMMETRIC")
+                    || upper.starts_with("AES")
+                    || upper.starts_with("HMAC")
+                {
+                    "secret-key"
+                } else if spec.is_some() {
+                    "private-key"
+                } else {
+                    "key"
+                };
+                let name = if row.kind == "private_ca" {
+                    format!("CA key {}", row.id)
+                } else {
+                    row.id.clone()
+                };
+                let facts = KeyFacts {
+                    name,
+                    material_type: material.into(),
+                    algorithm: spec,
+                    spki_sha256: tag(row, "spki_sha256").map(str::to_string),
+                    id: Some(row.address.clone()),
+                    ..Default::default()
+                };
+                Some(inv.add_key(&facts, &s))
+            }
+            "load_balancer_listener" => {
+                // A TLS security policy is a protocol configuration: listeners
+                // sharing a policy are one asset with many occurrences.
+                let policy = tag(row, "policy").unwrap_or(&row.address).to_string();
+                let r = inv.add_protocol(
+                    &ProtocolFacts {
+                        protocol_type: "tls".into(),
+                        version: row.tls_version.clone(),
+                        instance: Some(format!("policy:{policy}")),
+                        ..Default::default()
+                    },
+                    &s,
+                );
+                inv.annotate(&r, Property::new("quantawatch:tlsPolicy", policy));
+                Some(r)
+            }
+            _ => None,
+        };
+        if let Some(r) = r {
+            if !row.environment.is_empty() {
+                inv.annotate(
+                    &r,
+                    Property::new("quantawatch:environment", row.environment.clone()),
+                );
+            }
+        }
+    }
+}
+
+/// A 64-hex-digit SHA-256 fingerprint mentioned in free text.
+fn find_sha256(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    if !(lower.contains("sha256") || lower.contains("sha-256") || lower.contains("fingerprint")) {
+        return None;
+    }
+    let cleaned: String = lower.chars().filter(|c| *c != ':').collect();
+    cleaned
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .find(|t| t.len() == 64)
+        .map(str::to_string)
+}
+
+/// Host-agent components (boot chain, TPM, disk encryption, SSH host keys,
+/// libraries, certificates) -> sightings.
+fn ingest_endpoints(b: &mut CbomBuilder, rows: &[EndpointRow]) {
+    for ep in rows {
+        for c in &ep.components {
+            let mut s = Sighting::new(
+                "host-agent",
+                "agent",
+                &format!("host://{}/{}", ep.hostname, c.category),
+                "instrumentation",
+                0.9,
+            );
+            s.symbol = Some(c.name.clone());
+            s.pqc_status =
+                qw_cbom::parse_pqc_status(&c.pqc_status).filter(|p| *p != PqcStatus::Unknown);
+            let alg = c.algorithm.clone().filter(|a| !a.trim().is_empty());
+            let inv = b.inventory_mut();
+            match c.category.as_str() {
+                "certificate" => {
+                    let facts = CertFacts {
+                        subject: Some(c.name.clone()),
+                        signature_algorithm: alg,
+                        sha256: find_sha256(&c.detail),
+                        ..Default::default()
+                    };
+                    inv.add_certificate(&facts, &s);
+                }
+                "ssh_host_key" => {
+                    let facts = KeyFacts {
+                        name: format!(
+                            "{} SSH host key ({})",
+                            alg.as_deref().unwrap_or("unknown"),
+                            ep.hostname
+                        ),
+                        material_type: "private-key".into(),
+                        algorithm: alg,
+                        id: Some(format!("{}#{}", ep.hostname, c.name)),
+                        ..Default::default()
+                    };
+                    inv.add_key(&facts, &s);
+                }
+                "disk_encryption" => {
+                    let facts = KeyFacts {
+                        name: format!("{} key ({})", c.name, ep.hostname),
+                        material_type: "secret-key".into(),
+                        algorithm: alg,
+                        id: Some(format!("{}#{}", ep.hostname, c.name)),
+                        ..Default::default()
+                    };
+                    inv.add_key(&facts, &s);
+                }
+                "crypto_library" => {
+                    let facts = LibraryFacts {
+                        name: c.name.clone(),
+                        ..Default::default()
+                    };
+                    inv.add_library(&facts, &s);
+                }
+                _ => {
+                    if let Some(a) = alg {
+                        inv.add_algorithm(&a, Some(&s));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Active certificates issued by the built-in PQC CA. We hold the PEM, so
+/// these carry exact fingerprints and correlate with wherever they are
+/// deployed.
+fn ingest_pki_certificates(b: &mut CbomBuilder, rows: &[CertificateRow]) {
+    use qw_scanner::certinfo::meta;
+    for row in rows.iter().filter(|r| r.status == "active") {
+        let m = qw_scanner::certinfo::cert_metadata(row.cert_pem.as_bytes());
+        let time = |k: &str| {
+            m.get(k)
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .map(|t| t.with_timezone(&chrono::Utc))
+        };
+        let facts = CertFacts {
+            subject: m.get(meta::SUBJECT).cloned().or(Some(row.subject.clone())),
+            issuer: m.get(meta::ISSUER).cloned(),
+            serial: m.get(meta::SERIAL).cloned().or(Some(row.serial.clone())),
+            not_before: time(meta::NOT_BEFORE).or(Some(row.not_before)),
+            not_after: time(meta::NOT_AFTER).or(Some(row.not_after)),
+            signature_algorithm: qw_scanner::classify_cert(row.cert_pem.as_bytes())
+                .map(|c| c.algorithm),
+            public_key_algorithm: m.get(meta::PUBLIC_KEY_ALGORITHM).cloned(),
+            public_key_bits: m.get(meta::PUBLIC_KEY_BITS).and_then(|v| v.parse().ok()),
+            sha256: m.get(meta::CERT_SHA256).cloned(),
+            spki_sha256: m.get(meta::SPKI_SHA256).cloned(),
+            format: None,
+            extension: Some("pem".into()),
+        };
+        let mut s = Sighting::new(
+            "quantawatch-pki",
+            "pki",
+            &format!("pki://certificates/{}", row.id),
+            "other",
+            1.0,
+        );
+        s.pqc_status = Some(if row.key_type == "hybrid" {
+            PqcStatus::Hybrid
+        } else {
+            PqcStatus::ClassicalSecure
+        });
+        let r = b.inventory_mut().add_certificate(&facts, &s);
+        b.inventory_mut().annotate(
+            &r,
+            Property::new("quantawatch:pki:caFingerprint", row.ca_fingerprint.clone()),
+        );
+    }
 }
 
 /// Produce a signed attestation quote binding the CBOM digest + platform
@@ -179,20 +476,50 @@ pub async fn tpm_quote(
     }
 }
 
-pub async fn get_cbom(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!(build_cbom(&state)))
+#[derive(Debug, Default, Deserialize)]
+pub struct CbomQuery {
+    /// `cyclonedx`: strict CycloneDX 1.6 without the attestation envelope.
+    pub format: Option<String>,
+}
+
+fn wants_strict(q: &CbomQuery) -> bool {
+    matches!(q.format.as_deref(), Some("cyclonedx" | "strict"))
+}
+
+pub async fn get_cbom(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+    Query(q): Query<CbomQuery>,
+) -> impl IntoResponse {
+    let tenant = tenant_of(&ctx);
+    if wants_strict(&q) {
+        return Json(build_unattested(&state, &tenant).to_cyclonedx_value());
+    }
+    Json(json!(build_cbom_for(&state, &tenant)))
 }
 
 /// Return just the signed attestation quote over the current CBOM.
-pub async fn get_attestation(State(state): State<AppState>) -> impl IntoResponse {
-    let bom = build_cbom(&state);
+pub async fn get_attestation(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+) -> impl IntoResponse {
+    let bom = build_cbom_for(&state, &tenant_of(&ctx));
     Json(json!(bom.attestation))
 }
 
 /// CBOM download with Content-Disposition so browsers save it as a file.
-pub async fn download_cbom(State(state): State<AppState>) -> impl IntoResponse {
-    let cbom = build_cbom(&state);
-    match serde_json::to_string_pretty(&cbom) {
+pub async fn download_cbom(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+    Query(q): Query<CbomQuery>,
+) -> impl IntoResponse {
+    let tenant = tenant_of(&ctx);
+    let body = if wants_strict(&q) {
+        serde_json::to_string_pretty(&build_unattested(&state, &tenant).to_cyclonedx_value())
+    } else {
+        serde_json::to_string_pretty(&build_cbom_for(&state, &tenant))
+    };
+    match body {
         Ok(body) => (
             StatusCode::OK,
             [
@@ -213,18 +540,291 @@ pub async fn download_cbom(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-pub async fn list_components(State(state): State<AppState>) -> impl IntoResponse {
-    let cbom = build_cbom(&state);
+pub async fn list_components(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+) -> impl IntoResponse {
+    let cbom = build_unattested(&state, &tenant_of(&ctx));
     Json(json!({
         "components": cbom.components,
+        "dependencies": cbom.dependencies,
         "total": cbom.components.len(),
     }))
 }
 
-pub async fn list_services(State(state): State<AppState>) -> impl IntoResponse {
-    let cbom = build_cbom(&state);
+pub async fn list_services(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+) -> impl IntoResponse {
+    let cbom = build_unattested(&state, &tenant_of(&ctx));
     Json(json!({
         "services": cbom.services,
         "total": cbom.services.len(),
     }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ImportQuery {
+    /// Provenance label, e.g. `cbomkit` or `vendor-x-sbom`.
+    pub label: Option<String>,
+}
+
+/// `POST /api/cbom/import?label=cbomkit` with a CycloneDX CBOM/SBOM or SPDX
+/// 2.x JSON body: normalize it, store it, and merge it into the tenant's CBOM
+/// from now on (each asset tagged `quantawatch:source = import:<label>`).
+pub async fn import_cbom(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+    Query(q): Query<ImportQuery>,
+    Json(doc): Json<Value>,
+) -> axum::response::Response {
+    let tenant = tenant_of(&ctx);
+    let label = q.label.unwrap_or_else(|| "import".into());
+    match qw_cbom::import_document(&doc, &label) {
+        Ok(imp) => {
+            let id = uuid::Uuid::new_v4().to_string();
+            let row = CbomImportRow {
+                id: id.clone(),
+                label: imp.report.label.clone(),
+                imported_at: chrono::Utc::now(),
+                imported_by: ctx.as_ref().map(|c| c.principal.clone()),
+                report: json!(imp.report),
+                bom: json!(imp.bom),
+            };
+            state.store.put_cbom_import(&tenant, &row);
+            tracing::info!(%tenant, import = %id, label = %row.label, "CBOM import stored");
+            (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "report": imp.report })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/cbom/imports`: the tenant's imports (reports, not bodies).
+pub async fn list_imports(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+) -> impl IntoResponse {
+    let rows: Vec<Value> = state
+        .store
+        .list_cbom_imports(&tenant_of(&ctx))
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id, "label": r.label, "importedAt": r.imported_at,
+                "importedBy": r.imported_by, "report": r.report,
+            })
+        })
+        .collect();
+    Json(json!({ "total": rows.len(), "imports": rows }))
+}
+
+/// `DELETE /api/cbom/imports/{id}`: stop merging an import.
+pub async fn delete_import(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    state.store.delete_cbom_import(&tenant_of(&ctx), &id);
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiffRequest {
+    /// The earlier CBOM (any supported format).
+    pub base: Value,
+    /// The later CBOM; defaults to the tenant's current CBOM.
+    #[serde(default)]
+    pub head: Option<Value>,
+}
+
+/// `POST /api/cbom/diff` `{ "base": <cbom>, "head": <cbom>? }`: added /
+/// removed / changed crypto assets and the posture delta.
+pub async fn diff_cbom(
+    State(state): State<AppState>,
+    ctx: Option<Extension<AuthContext>>,
+    Json(req): Json<DiffRequest>,
+) -> axum::response::Response {
+    let head = match req.head {
+        Some(h) => h,
+        None => json!(build_unattested(&state, &tenant_of(&ctx))),
+    };
+    match qw_cbom::diff_documents(&req.base, &head) {
+        Ok(d) => Json(json!({
+            "diff": d,
+            "markdown": qw_cbom::diff::to_markdown(&d),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: &str, source: &str, address: &str, tags: &[&str]) -> AssetRow {
+        AssetRow {
+            id: format!("{source}-{kind}"),
+            kind: kind.into(),
+            address: address.into(),
+            environment: "prod".into(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            pqc_status: "classical_secure".into(),
+            tls_version: None,
+            last_scanned: None,
+            source: source.into(),
+        }
+    }
+
+    #[test]
+    fn connector_assets_correlate_with_scanned_certificates_by_fingerprint() {
+        let fp = "ab".repeat(32);
+        let mut b = CbomBuilder::new();
+        // The TLS scanner saw it on an endpoint...
+        let mut s = Sighting::new("tls-endpoint", "tls", "api:443", "dynamic-analysis", 0.95);
+        s.pqc_status = Some(PqcStatus::ClassicalSecure);
+        b.inventory_mut().add_certificate(
+            &CertFacts {
+                subject: Some("CN=api".into()),
+                signature_algorithm: Some("ECDSA-SHA256".into()),
+                sha256: Some(fp.clone()),
+                ..Default::default()
+            },
+            &s,
+        );
+        // ...and the Kubernetes connector found it in a TLS secret.
+        let cert_tag = format!("cert_sha256:{fp}");
+        ingest_assets(
+            &mut b,
+            &[
+                row(
+                    "certificate",
+                    "kubernetes",
+                    "CN=api",
+                    &["secret:prod/api-tls", "algo:ECDSA-SHA256", &cert_tag],
+                ),
+                row(
+                    "kms_key",
+                    "aws",
+                    "arn:aws:kms:us-east-1::key/1",
+                    &["spec:RSA_2048"],
+                ),
+                row(
+                    "load_balancer_listener",
+                    "aws",
+                    "arn:lb/1",
+                    &["policy:ELBSecurityPolicy-TLS13-1-2-2021-06"],
+                ),
+                row(
+                    "load_balancer_listener",
+                    "aws",
+                    "arn:lb/2",
+                    &["policy:ELBSecurityPolicy-TLS13-1-2-2021-06"],
+                ),
+                row("tls_endpoint", "config", "api:443", &[]),
+            ],
+        );
+        let bom = b.build("gw");
+        let cert = bom
+            .component(&format!("crypto/certificate/sha256:{fp}"))
+            .unwrap();
+        assert_eq!(cert.occurrences().len(), 2);
+        let mut src = cert.sources();
+        src.sort();
+        assert_eq!(src, vec!["kubernetes-secret", "tls-endpoint"]);
+        assert!(cert
+            .occurrences()
+            .iter()
+            .any(|o| o.location == "k8s://prod/api-tls"));
+        let kms = bom
+            .components
+            .iter()
+            .find(|c| c.sources() == vec!["aws-kms"] && c.asset_type() == "related-crypto-material")
+            .unwrap();
+        let rcm = kms
+            .crypto_properties
+            .as_ref()
+            .unwrap()
+            .related_crypto_material_properties
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            rcm.algorithm_ref.as_deref(),
+            Some("crypto/algorithm/rsa-2048")
+        );
+        let lbs: Vec<_> = bom
+            .components
+            .iter()
+            .filter(|c| c.sources() == vec!["aws-elb"] && c.asset_type() == "protocol")
+            .collect();
+        assert_eq!(lbs.len(), 1, "one TLS policy, two listeners");
+        assert_eq!(lbs[0].occurrences().len(), 2);
+    }
+
+    #[test]
+    fn host_agent_components_become_assets() {
+        let ep = EndpointRow {
+            id: "e1".into(),
+            hostname: "web-1".into(),
+            os: "linux".into(),
+            os_kind: "linux".into(),
+            agent_version: None,
+            enrolled_at: chrono::Utc::now(),
+            last_report: chrono::Utc::now(),
+            pqc_status: "classical_secure".into(),
+            findings_count: 0,
+            components: vec![
+                qw_store::EndpointComponent {
+                    category: "ssh_host_key".into(),
+                    name: "/etc/ssh/ssh_host_ed25519_key".into(),
+                    detail: "ED25519".into(),
+                    algorithm: Some("Ed25519".into()),
+                    pqc_status: "classical_secure".into(),
+                    severity: "medium".into(),
+                },
+                qw_store::EndpointComponent {
+                    category: "certificate".into(),
+                    name: "CN=web-1".into(),
+                    detail: format!("SHA256 fingerprint {}", "CD:".repeat(31) + "CD"),
+                    algorithm: Some("RSA-SHA256".into()),
+                    pqc_status: "classical_secure".into(),
+                    severity: "medium".into(),
+                },
+            ],
+            inventory: Value::Null,
+        };
+        let mut b = CbomBuilder::new();
+        ingest_endpoints(&mut b, &[ep]);
+        let bom = b.build("gw");
+        assert!(bom
+            .component(&format!("crypto/certificate/sha256:{}", "cd".repeat(32)))
+            .is_some());
+        assert!(bom
+            .components
+            .iter()
+            .any(|c| c.asset_type() == "related-crypto-material"
+                && c.sources() == vec!["host-agent"]));
+    }
+
+    #[test]
+    fn find_sha256_needs_a_labelled_64_hex_run() {
+        assert_eq!(
+            find_sha256(&format!("sha256={}", "AB".repeat(32))),
+            Some("ab".repeat(32))
+        );
+        assert_eq!(find_sha256(&"ab".repeat(32)), None, "unlabelled");
+        assert_eq!(find_sha256("sha256 abc"), None);
+    }
 }

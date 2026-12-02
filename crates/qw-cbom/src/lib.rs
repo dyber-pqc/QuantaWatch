@@ -1,11 +1,15 @@
 pub mod agility;
 pub mod builder;
 pub mod business;
+pub mod catalog;
 pub mod compliance;
+pub mod correlate;
 pub mod deterministic;
+pub mod diff;
 pub mod frameworks;
 pub mod governance;
 pub mod history;
+pub mod interop;
 pub mod model;
 pub mod posture;
 pub mod remediation;
@@ -20,12 +24,15 @@ pub use business::{business_risk_score, BusinessContext, Criticality};
 pub use compliance::{
     ComplianceEngine, ComplianceReport, ComplianceStatus, FrameworkSummary, MigrationItem,
 };
+pub use correlate::{CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts, Sighting};
 pub use deterministic::{dedupe_scan_results, make_deterministic};
+pub use diff::{diff as diff_cboms, diff_documents, CbomDiff};
 pub use governance::{
     classify_asset, evaluate as evaluate_governance, AssetVerdict, CryptoPolicy, GovernanceReport,
     Verdict,
 };
 pub use history::{PostureHistoryStore, PostureSnapshot};
+pub use interop::{import_document, merge as merge_cboms, DocumentKind, ImportReport, Imported};
 pub use model::*;
 pub use posture::PostureEngine;
 pub use remediation::{

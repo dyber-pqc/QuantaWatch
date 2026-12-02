@@ -64,7 +64,7 @@ pub async fn board_report(
     let compliance = ComplianceEngine::assess(&findings);
 
     // Attestation over the current CBOM.
-    let bom = crate::admin::cbom::build_cbom(&state);
+    let bom = crate::admin::cbom::build_cbom_for(&state, &tenant);
     let att = bom.attestation.clone();
 
     // Composite Quantum Risk Score: posture, compliance, and critical exposure.

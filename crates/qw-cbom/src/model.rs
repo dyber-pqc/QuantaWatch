@@ -1,28 +1,95 @@
+//! The CBOM document model: CycloneDX 1.6, emitted strictly to the official
+//! JSON schema (validated in `tests/cyclonedx_schema.rs`).
+//!
+//! QuantaWatch-specific data (posture score, PQC status, sighting sources) is
+//! carried the way CycloneDX intends extensions to be carried — as namespaced
+//! `properties` (`quantawatch:*`) — so any CycloneDX tool (Dependency-Track,
+//! cbomkit, cyclonedx-cli) accepts the document. The Rust types keep those
+//! values typed (`posture`, `posture_score`, `pqc_status`); the mapping to and
+//! from `properties` happens at the serde boundary.
+//!
+//! The one deliberate exception is the signed attestation quote, which lives in
+//! the top-level `x-quantawatch-attestation` member (see [`Attestation`]). The
+//! quote's `bomDigest` is computed over the document *without* that member, and
+//! that document is strictly schema-valid; `GET /api/cbom?format=cyclonedx`
+//! serves it without the envelope.
+
 use chrono::{DateTime, Utc};
 use qw_scanner::PqcStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Top-level CBOM document (CycloneDX 1.6 compatible)
+/// `$schema` of the CycloneDX version this crate emits.
+pub const CYCLONEDX_SCHEMA: &str = "http://cyclonedx.org/schema/bom-1.6.schema.json";
+/// CycloneDX `specVersion` this crate emits.
+pub const CYCLONEDX_SPEC_VERSION: &str = "1.6";
+/// Namespace prefix of every QuantaWatch CycloneDX property.
+pub const PROP_NS: &str = "quantawatch";
+/// Per-component property: PQC readiness (`pqc_ready`, `hybrid`, ...).
+pub const PROP_PQC_STATUS: &str = "quantawatch:pqcStatus";
+/// Per-component property: posture score 0-100.
+pub const PROP_POSTURE_SCORE: &str = "quantawatch:postureScore";
+/// Per-component property (repeated): a discovery source that saw the asset,
+/// e.g. `tls-endpoint`, `kubernetes-secret`, `aws-acm`, `import:cbomkit`.
+pub const PROP_SOURCE: &str = "quantawatch:source";
+
+fn default_schema() -> String {
+    CYCLONEDX_SCHEMA.to_string()
+}
+
+/// Top-level CBOM document (CycloneDX 1.6).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CryptoBom {
+    #[serde(rename = "$schema", default = "default_schema")]
+    pub schema: String,
     pub bom_format: String,
     pub spec_version: String,
     pub serial_number: String,
     pub version: u32,
     pub metadata: BomMetadata,
+    #[serde(default)]
     pub components: Vec<CryptoComponent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<CryptoService>,
-    #[serde(rename = "x-quantawatch-posture")]
+    /// The crypto dependency graph: certificate -> signature algorithm and
+    /// public key, protocol -> cipher-suite algorithms, library -> provided
+    /// algorithms (`provides`), service -> protocol.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<Dependency>,
+    /// Posture summary, serialized as the document's `quantawatch:posture:*`
+    /// properties.
+    #[serde(
+        rename = "properties",
+        with = "posture_props",
+        default = "PostureSummary::empty"
+    )]
     pub posture: PostureSummary,
     #[serde(
         rename = "x-quantawatch-attestation",
+        default,
         skip_serializing_if = "Option::is_none"
     )]
     pub attestation: Option<Attestation>,
 }
 
+impl CryptoBom {
+    /// Look up a component by `bom-ref`.
+    pub fn component(&self, bom_ref: &str) -> Option<&CryptoComponent> {
+        self.components.iter().find(|c| c.bom_ref == bom_ref)
+    }
+
+    /// The document as strict CycloneDX 1.6 JSON: everything except the
+    /// `x-quantawatch-attestation` envelope member. This is exactly the value
+    /// an attestation's `bomDigest` is computed over.
+    pub fn to_cyclonedx_value(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("x-quantawatch-attestation");
+        }
+        v
+    }
+}
 /// A signed attestation quote over the CBOM, binding the inventory to the
 /// gateway's PQC identity plus platform measurements. This is the software
 /// stand-in for a hardware QuantaTPM quote (same interface; honestly labelled).
@@ -225,119 +292,633 @@ pub struct Measurement {
     pub value: String,
 }
 
+/// CycloneDX `metadata`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BomMetadata {
     pub timestamp: DateTime<Utc>,
-    pub tools: Vec<ToolInfo>,
+    /// Lifecycle phase the inventory describes (`discovery` for scans).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifecycles: Vec<Lifecycle>,
+    pub tools: BomTools,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<Property>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Lifecycle {
+    pub phase: String,
+}
+
+/// CycloneDX 1.5+ `metadata.tools` object form.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BomTools {
+    #[serde(default)]
+    pub components: Vec<ToolInfo>,
+}
+
+/// A tool that produced the BOM, as a CycloneDX component.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolInfo {
-    pub vendor: String,
+    #[serde(rename = "type")]
+    pub tool_type: String,
+    #[serde(rename = "bom-ref", default, skip_serializing_if = "Option::is_none")]
+    pub bom_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manufacturer: Option<OrganizationalEntity>,
     pub name: String,
-    pub version: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<Property>,
 }
 
-/// A CycloneDX component with cryptoProperties
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrganizationalEntity {
+    pub name: String,
+}
+
+/// A CycloneDX name/value property.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Property {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+impl Property {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// A CycloneDX component: a `cryptographic-asset` (algorithm, certificate,
+/// protocol, related crypto material) or a crypto `library`.
+///
+/// `posture_score` and `pqc_status` serialize as the `quantawatch:postureScore`
+/// / `quantawatch:pqcStatus` properties; `properties` holds the rest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "WireComponent", from = "WireComponent")]
 pub struct CryptoComponent {
     pub bom_ref: String,
-    #[serde(rename = "type")]
+    /// CycloneDX component type: `cryptographic-asset` or `library`.
     pub component_type: String,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Package URL, for library components.
+    pub purl: Option<String>,
     pub crypto_properties: Option<CryptoProperties>,
-    pub evidence: ComponentEvidence,
-    #[serde(rename = "x-quantawatch-posture-score")]
+    pub evidence: Option<ComponentEvidence>,
     pub posture_score: f64,
-    #[serde(rename = "x-quantawatch-pqc-status")]
     pub pqc_status: PqcStatus,
+    /// Additional `quantawatch:*` (or imported third-party) properties.
+    pub properties: Vec<Property>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl CryptoComponent {
+    /// The CycloneDX `cryptoProperties.assetType`, or `library`.
+    pub fn asset_type(&self) -> &str {
+        self.crypto_properties
+            .as_ref()
+            .map(|c| c.asset_type.as_str())
+            .unwrap_or(self.component_type.as_str())
+    }
+
+    /// Discovery sources (`quantawatch:source`) that saw this asset.
+    pub fn sources(&self) -> Vec<&str> {
+        self.properties
+            .iter()
+            .filter(|p| p.name == PROP_SOURCE)
+            .map(|p| p.value.as_str())
+            .collect()
+    }
+
+    /// Every place the asset was seen.
+    pub fn occurrences(&self) -> &[Occurrence] {
+        self.evidence
+            .as_ref()
+            .map(|e| e.occurrences.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireComponent {
+    #[serde(rename = "type")]
+    component_type: String,
+    #[serde(rename = "bom-ref", default)]
+    bom_ref: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    purl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crypto_properties: Option<CryptoProperties>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<ComponentEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    properties: Vec<Property>,
+}
+
+impl From<CryptoComponent> for WireComponent {
+    fn from(c: CryptoComponent) -> Self {
+        let mut properties = vec![
+            Property::new(PROP_PQC_STATUS, c.pqc_status.to_string()),
+            Property::new(PROP_POSTURE_SCORE, fmt_num(c.posture_score)),
+        ];
+        properties.extend(c.properties);
+        WireComponent {
+            component_type: c.component_type,
+            bom_ref: c.bom_ref,
+            name: c.name,
+            version: c.version,
+            description: c.description,
+            purl: c.purl,
+            crypto_properties: c.crypto_properties,
+            evidence: c.evidence,
+            properties,
+        }
+    }
+}
+
+impl From<WireComponent> for CryptoComponent {
+    fn from(w: WireComponent) -> Self {
+        let (ext, properties) = split_ext(w.properties, &[PROP_PQC_STATUS, PROP_POSTURE_SCORE]);
+        let pqc_status = ext
+            .get(PROP_PQC_STATUS)
+            .and_then(|v| parse_pqc_status(v))
+            .unwrap_or(PqcStatus::Unknown);
+        let posture_score = ext
+            .get(PROP_POSTURE_SCORE)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or_else(|| crate::PostureEngine::score_pqc_status(&pqc_status));
+        CryptoComponent {
+            bom_ref: w.bom_ref,
+            component_type: w.component_type,
+            name: w.name,
+            version: w.version,
+            description: w.description,
+            purl: w.purl,
+            crypto_properties: w.crypto_properties,
+            evidence: w.evidence,
+            posture_score,
+            pqc_status,
+            properties,
+        }
+    }
+}
+
+/// Parse a `PqcStatus` from its snake_case string form.
+pub fn parse_pqc_status(s: &str) -> Option<PqcStatus> {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+}
+
+/// Render a number for a property value: integral values without a trailing
+/// `.0`, others as-is.
+pub(crate) fn fmt_num(v: f64) -> String {
+    format!("{v}")
+}
+
+/// Pull the named extension properties out of `props`, returning them as a
+/// map plus the remaining properties in their original order.
+fn split_ext(props: Vec<Property>, names: &[&str]) -> (BTreeMap<String, String>, Vec<Property>) {
+    let mut ext = BTreeMap::new();
+    let mut rest = Vec::new();
+    for p in props {
+        if names.contains(&p.name.as_str()) && !ext.contains_key(&p.name) {
+            ext.insert(p.name, p.value);
+        } else {
+            rest.push(p);
+        }
+    }
+    (ext, rest)
+}
+
+/// CycloneDX `cryptoProperties`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CryptoProperties {
+    /// `algorithm` | `certificate` | `protocol` | `related-crypto-material`.
     pub asset_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub algorithm_properties: Option<AlgorithmProperties>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate_properties: Option<CertificateProperties>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_crypto_material_properties: Option<RelatedCryptoMaterialProperties>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_properties: Option<ProtocolProperties>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Object identifier of the algorithm / asset, dotted notation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oid: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// CycloneDX `cryptoProperties.algorithmProperties`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AlgorithmProperties {
+    /// drbg | mac | block-cipher | stream-cipher | signature | hash | pke | xof
+    /// | kdf | key-agree | kem | ae | combiner | other | unknown
     pub primitive: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter_set_identifier: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementation_platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certification_level: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crypto_functions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classical_security_level: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nist_quantum_security_level: Option<u8>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// CycloneDX `cryptoProperties.certificateProperties`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateProperties {
-    pub subject_name: String,
-    pub issuer_name: String,
-    pub not_valid_before: DateTime<Utc>,
-    pub not_valid_after: DateTime<Utc>,
-    pub signature_algorithm: String,
-    pub subject_public_key_algorithm: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_valid_before: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_valid_after: Option<DateTime<Utc>>,
+    /// `bom-ref` of the signature algorithm component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_algorithm_ref: Option<String>,
+    /// `bom-ref` of the subject public key (related-crypto-material) component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_public_key_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_extension: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// CycloneDX `cryptoProperties.relatedCryptoMaterialProperties`. QuantaWatch
+/// never populates `value` — key material is described, never exported.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedCryptoMaterialProperties {
+    /// private-key | public-key | secret-key | key | ... | other | unknown
+    #[serde(rename = "type")]
+    pub material_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_date: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_date: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_date: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiration_date: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secured_by: Option<SecuredBy>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SecuredBy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_ref: Option<String>,
+}
+
+/// CycloneDX `cryptoProperties.protocolProperties`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolProperties {
+    /// tls | ssh | ipsec | ike | sstp | wpa | other | unknown
+    #[serde(rename = "type")]
     pub protocol_type: String,
-    pub version: String,
-    pub cipher_suites: Vec<CipherSuiteInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cipher_suites: Vec<CipherSuite>,
+    /// Algorithms negotiated outside any cipher suite (e.g. the TLS 1.3 key
+    /// exchange group, SSH host-key / kex algorithms).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crypto_ref_array: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// CycloneDX `cipherSuite`: the suite plus `bom-ref`s of its algorithms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct CipherSuiteInfo {
-    pub name: String,
-    pub pqc_status: PqcStatus,
+pub struct CipherSuite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub algorithms: Vec<String>,
+    /// IANA code points, e.g. `0x13,0x02`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identifiers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// CycloneDX component `evidence`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentEvidence {
-    pub scanner_id: String,
-    pub scan_timestamp: DateTime<Utc>,
-    pub source: String,
-    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity: Vec<IdentityEvidence>,
+    /// Every sighting of the asset: file + line, `host:port`, cloud resource.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occurrences: Vec<Occurrence>,
 }
 
-/// Live endpoint service entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct IdentityEvidence {
+    /// group | name | version | purl | cpe | omniborId | swhid | swid | hash
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concluded_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<IdentityMethod>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityMethod {
+    /// source-code-analysis | binary-analysis | manifest-analysis |
+    /// ast-fingerprint | hash-comparison | instrumentation | dynamic-analysis |
+    /// filename | attestation | other
+    pub technique: String,
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct Occurrence {
+    /// A file path, `host:port`, or cloud resource identifier.
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// How it was seen: `source=<kind>; scanner=<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_context: Option<String>,
+}
+
+/// CycloneDX `dependencies[]` entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Dependency {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+}
+
+/// A live endpoint service (AI provider API). Its TLS facts serialize as
+/// `quantawatch:*` properties; the negotiated protocol is a separate
+/// `protocol` component the service depends on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(into = "WireService", from = "WireService")]
 pub struct CryptoService {
     pub bom_ref: String,
     pub name: String,
     pub endpoints: Vec<String>,
     pub authenticated: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tls_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cipher_suite: Option<String>,
     pub pqc_status: PqcStatus,
     pub posture_score: f64,
 }
+
+const PROP_TLS_VERSION: &str = "quantawatch:tlsVersion";
+const PROP_CIPHER_SUITE: &str = "quantawatch:cipherSuite";
+
+#[derive(Serialize, Deserialize)]
+struct WireService {
+    #[serde(rename = "bom-ref", default)]
+    bom_ref: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    endpoints: Vec<String>,
+    #[serde(default)]
+    authenticated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    properties: Vec<Property>,
+}
+
+impl From<CryptoService> for WireService {
+    fn from(s: CryptoService) -> Self {
+        let mut properties = Vec::new();
+        if let Some(v) = s.tls_version {
+            properties.push(Property::new(PROP_TLS_VERSION, v));
+        }
+        if let Some(v) = s.cipher_suite {
+            properties.push(Property::new(PROP_CIPHER_SUITE, v));
+        }
+        properties.push(Property::new(PROP_PQC_STATUS, s.pqc_status.to_string()));
+        properties.push(Property::new(PROP_POSTURE_SCORE, fmt_num(s.posture_score)));
+        WireService {
+            bom_ref: s.bom_ref,
+            name: s.name,
+            endpoints: s.endpoints,
+            authenticated: s.authenticated,
+            properties,
+        }
+    }
+}
+
+impl From<WireService> for CryptoService {
+    fn from(w: WireService) -> Self {
+        let (ext, _) = split_ext(
+            w.properties,
+            &[
+                PROP_TLS_VERSION,
+                PROP_CIPHER_SUITE,
+                PROP_PQC_STATUS,
+                PROP_POSTURE_SCORE,
+            ],
+        );
+        let pqc_status = ext
+            .get(PROP_PQC_STATUS)
+            .and_then(|v| parse_pqc_status(v))
+            .unwrap_or(PqcStatus::Unknown);
+        CryptoService {
+            bom_ref: w.bom_ref,
+            name: w.name,
+            endpoints: w.endpoints,
+            authenticated: w.authenticated,
+            tls_version: ext.get(PROP_TLS_VERSION).cloned(),
+            cipher_suite: ext.get(PROP_CIPHER_SUITE).cloned(),
+            pqc_status,
+            posture_score: ext
+                .get(PROP_POSTURE_SCORE)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+        }
+    }
+}
+
+/// `PostureSummary` <-> the document's `quantawatch:posture:*` properties.
+mod posture_props {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    const P: &str = "quantawatch:posture:";
+
+    pub fn serialize<S: Serializer>(p: &PostureSummary, s: S) -> Result<S::Ok, S::Error> {
+        to_properties(p).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PostureSummary, D::Error> {
+        let props = Vec::<Property>::deserialize(d)?;
+        Ok(from_properties(&props))
+    }
+
+    pub fn to_properties(p: &PostureSummary) -> Vec<Property> {
+        let mut out = vec![
+            Property::new(format!("{P}overallScore"), fmt_num(p.overall_score)),
+            Property::new(format!("{P}totalAssets"), p.total_assets.to_string()),
+            Property::new(format!("{P}calculatedAt"), p.calculated_at.to_rfc3339()),
+        ];
+        for (status, n) in &p.by_status {
+            out.push(Property::new(format!("{P}status:{status}"), n.to_string()));
+        }
+        for c in &p.by_category {
+            out.push(Property::new(
+                format!("{P}category:{}:score", c.category),
+                fmt_num(c.score),
+            ));
+            out.push(Property::new(
+                format!("{P}category:{}:assetCount", c.category),
+                c.asset_count.to_string(),
+            ));
+        }
+        for pr in &p.by_provider {
+            out.push(Property::new(
+                format!("{P}provider:{}:score", pr.provider),
+                fmt_num(pr.score),
+            ));
+            if let Some(v) = &pr.tls_version {
+                out.push(Property::new(
+                    format!("{P}provider:{}:tlsVersion", pr.provider),
+                    v.clone(),
+                ));
+            }
+            out.push(Property::new(
+                format!("{P}provider:{}:pqcStatus", pr.provider),
+                pr.pqc_status.to_string(),
+            ));
+        }
+        out
+    }
+
+    pub fn from_properties(props: &[Property]) -> PostureSummary {
+        let mut s = PostureSummary::empty();
+        for prop in props {
+            let Some(key) = prop.name.strip_prefix(P) else {
+                continue;
+            };
+            let v = prop.value.as_str();
+            if key == "overallScore" {
+                s.overall_score = v.parse().unwrap_or(0.0);
+            } else if key == "totalAssets" {
+                s.total_assets = v.parse().unwrap_or(0);
+            } else if key == "calculatedAt" {
+                if let Ok(t) = DateTime::parse_from_rfc3339(v) {
+                    s.calculated_at = t.with_timezone(&Utc);
+                }
+            } else if let Some(status) = key.strip_prefix("status:") {
+                s.by_status
+                    .insert(status.to_string(), v.parse().unwrap_or(0));
+            } else if let Some(rest) = key.strip_prefix("category:") {
+                let Some((cat, field)) = rest.rsplit_once(':') else {
+                    continue;
+                };
+                let idx = match s.by_category.iter().position(|c| c.category == cat) {
+                    Some(i) => i,
+                    None => {
+                        s.by_category.push(CategoryScore {
+                            category: cat.to_string(),
+                            score: 0.0,
+                            asset_count: 0,
+                        });
+                        s.by_category.len() - 1
+                    }
+                };
+                match field {
+                    "score" => s.by_category[idx].score = v.parse().unwrap_or(0.0),
+                    "assetCount" => s.by_category[idx].asset_count = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+            } else if let Some(rest) = key.strip_prefix("provider:") {
+                let Some((name, field)) = rest.rsplit_once(':') else {
+                    continue;
+                };
+                let idx = match s.by_provider.iter().position(|p| p.provider == name) {
+                    Some(i) => i,
+                    None => {
+                        s.by_provider.push(ProviderScore {
+                            provider: name.to_string(),
+                            score: 0.0,
+                            tls_version: None,
+                            pqc_status: PqcStatus::Unknown,
+                        });
+                        s.by_provider.len() - 1
+                    }
+                };
+                match field {
+                    "score" => s.by_provider[idx].score = v.parse().unwrap_or(0.0),
+                    "tlsVersion" => s.by_provider[idx].tls_version = Some(v.to_string()),
+                    "pqcStatus" => {
+                        s.by_provider[idx].pqc_status =
+                            parse_pqc_status(v).unwrap_or(PqcStatus::Unknown)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        s
+    }
+}
+
+pub use posture_props::{
+    from_properties as posture_from_properties, to_properties as posture_to_properties,
+};
 
 /// Posture summary (QuantaWatch extension)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,4 +961,18 @@ pub struct ProviderCryptoInfo {
     pub cipher_suite: String,
     pub pqc_status: PqcStatus,
     pub last_seen: DateTime<Utc>,
+}
+
+impl PostureSummary {
+    /// An empty summary (no assets), stamped now.
+    pub fn empty() -> Self {
+        PostureSummary {
+            overall_score: 0.0,
+            total_assets: 0,
+            by_status: BTreeMap::new(),
+            by_category: Vec::new(),
+            by_provider: Vec::new(),
+            calculated_at: Utc::now(),
+        }
+    }
 }

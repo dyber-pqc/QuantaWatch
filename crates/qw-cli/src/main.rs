@@ -273,6 +273,83 @@ enum CbomAction {
         #[arg(long)]
         deterministic: bool,
     },
+    /// Normalize an external CycloneDX CBOM/SBOM or SPDX 2.x JSON SBOM (e.g.
+    /// IBM cbomkit output) into a QuantaWatch CBOM, with provenance
+    Import {
+        /// The document to import
+        input: PathBuf,
+        /// Provenance label recorded on every imported asset (default: file stem)
+        #[arg(long)]
+        label: Option<String>,
+        /// Output file (defaults to stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Byte-reproducible output
+        #[arg(long)]
+        deterministic: bool,
+    },
+    /// Merge CBOMs / SBOMs into one inventory: the same asset in several
+    /// documents becomes one component listing every occurrence
+    Merge {
+        /// Documents to merge (QuantaWatch CBOMs, CycloneDX, SPDX)
+        #[arg(required = true, num_args = 1..)]
+        inputs: Vec<PathBuf>,
+        /// Output file (defaults to stdout)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Byte-reproducible output
+        #[arg(long)]
+        deterministic: bool,
+    },
+    /// Show crypto assets added / removed / changed between two CBOMs, and
+    /// the posture delta
+    Diff {
+        /// The earlier CBOM
+        base: PathBuf,
+        /// The later CBOM
+        head: PathBuf,
+        /// Output format: text (Markdown) or json
+        #[arg(long, default_value = "text")]
+        format: String,
+        /// Exit with status 1 on `regression` (new weak / quantum-vulnerable
+        /// assets, worsened PQC status) or on `any` change
+        #[arg(long)]
+        fail_on: Option<String>,
+    },
+}
+
+/// Read a JSON document, tolerating a UTF-8 BOM (PowerShell 5.1 writes one).
+fn read_json_doc(path: &std::path::Path) -> Result<serde_json::Value> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+fn file_label(path: &std::path::Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("import")
+        .to_string()
+}
+
+fn write_cbom(
+    cbom: &mut qw_cbom::CryptoBom,
+    deterministic: bool,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    if deterministic {
+        qw_cbom::make_deterministic(cbom);
+    }
+    let json = serde_json::to_string_pretty(cbom)?;
+    match output {
+        Some(out) => {
+            std::fs::write(&out, &json)?;
+            eprintln!("CBOM written to {}", out.display());
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -770,12 +847,13 @@ async fn async_main() -> Result<()> {
                 // Dedupe before scoring so the posture summary describes exactly
                 // the components the document lists (a library used by ten
                 // crates is one library, not ten).
-                let results = qw_cbom::dedupe_scan_results(
-                    &scan_directory(&path, deps_only, recursive).await?,
-                );
+                let raw = scan_directory(&path, deps_only, recursive).await?;
+                let results = qw_cbom::dedupe_scan_results(&raw);
                 let summary = qw_cbom::PostureEngine::summarize(&results, &[]);
                 let mut builder = qw_cbom::CbomBuilder::new();
-                builder.ingest_scan_results(&results);
+                // The builder correlates rather than drops: every manifest a
+                // library appears in becomes one of its occurrences.
+                builder.ingest_scan_results(&raw);
                 let mut cbom = builder.build_with_posture("cli", summary);
                 if deterministic {
                     qw_cbom::make_deterministic(&mut cbom);
@@ -787,6 +865,81 @@ async fn async_main() -> Result<()> {
                         println!("CBOM written to {}", out.display());
                     }
                     None => println!("{json}"),
+                }
+            }
+            CbomAction::Import {
+                input,
+                label,
+                output,
+                deterministic,
+            } => {
+                let doc = read_json_doc(&input)?;
+                let label = label.unwrap_or_else(|| file_label(&input));
+                let imported =
+                    qw_cbom::import_document(&doc, &label).map_err(|e| anyhow::anyhow!(e))?;
+                let r = &imported.report;
+                eprintln!(
+                    "Imported {} ({:?}, producer: {}): {} crypto assets, {} crypto libraries, {} non-crypto skipped -> {} components",
+                    input.display(),
+                    r.kind,
+                    r.producer.as_deref().unwrap_or("unknown"),
+                    r.crypto_assets,
+                    r.libraries,
+                    r.skipped,
+                    r.components
+                );
+                for w in &r.warnings {
+                    eprintln!("  warning: {w}");
+                }
+                let mut bom = imported.bom;
+                write_cbom(&mut bom, deterministic, output)?;
+            }
+            CbomAction::Merge {
+                inputs,
+                output,
+                deterministic,
+            } => {
+                let mut boms = Vec::new();
+                for path in &inputs {
+                    let doc = read_json_doc(path)?;
+                    let bom = qw_cbom::interop::to_cbom(&doc, &file_label(path))
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                    boms.push(bom);
+                }
+                let mut merged = qw_cbom::merge_cboms(&boms, "cli");
+                eprintln!(
+                    "Merged {} documents -> {} components",
+                    inputs.len(),
+                    merged.components.len()
+                );
+                write_cbom(&mut merged, deterministic, output)?;
+            }
+            CbomAction::Diff {
+                base,
+                head,
+                format,
+                fail_on,
+            } => {
+                let d = qw_cbom::diff_documents(&read_json_doc(&base)?, &read_json_doc(&head)?)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                match format.as_str() {
+                    "json" => println!("{}", serde_json::to_string_pretty(&d)?),
+                    _ => print!("{}", qw_cbom::diff::to_markdown(&d)),
+                }
+                let fail = match fail_on.as_deref() {
+                    Some("regression") => d.regressions > 0,
+                    Some("any") => !d.is_empty(),
+                    Some(other) => {
+                        anyhow::bail!("--fail-on must be regression or any, not {other}")
+                    }
+                    None => false,
+                };
+                if fail {
+                    eprintln!(
+                        "CBOM diff gate failed (--fail-on {}).",
+                        fail_on.unwrap_or_default()
+                    );
+                    std::process::exit(1);
                 }
             }
         },

@@ -55,63 +55,59 @@ fn epoch() -> DateTime<Utc> {
     DateTime::from_timestamp(0, 0).expect("epoch is a valid timestamp")
 }
 
-/// Normalize a filesystem path for cross-platform reproducibility:
-/// backslashes to `/`, and drop a leading `./`.
-fn normalize_path(p: &str) -> String {
-    let s = p.replace('\\', "/");
-    s.strip_prefix("./").unwrap_or(&s).to_string()
-}
-
 /// Rewrite `bom` into a byte-reproducible form. Same inventory in, same bytes
 /// out — on any platform, at any time.
+///
+/// `bom-ref`s are already content-derived (they are the assets' correlation
+/// identities, see [`crate::correlate`]) and occurrence paths are normalized
+/// at ingest, so this only has to pin time and order.
 pub fn make_deterministic(bom: &mut CryptoBom) {
     let ts = epoch();
 
-    // 1. Normalize evidence: stable paths, pinned timestamps.
+    // 1. Stable ordering. Key on content, not discovery order.
     for c in bom.components.iter_mut() {
-        c.evidence.source = normalize_path(&c.evidence.source);
-        c.evidence.scan_timestamp = ts;
+        if let Some(e) = &mut c.evidence {
+            for o in e.occurrences.iter_mut() {
+                o.location = crate::correlate::normalize_location(&o.location);
+            }
+            e.occurrences.sort();
+            e.occurrences.dedup();
+        }
+        c.properties.sort();
+        c.properties.dedup();
     }
-
-    // 2. Stable ordering. Key on content, not discovery order.
     bom.components.sort_by(|a, b| {
-        (&a.name, &a.evidence.source, &a.component_type).cmp(&(
-            &b.name,
-            &b.evidence.source,
-            &b.component_type,
-        ))
+        (&a.component_type, &a.name, &a.bom_ref).cmp(&(&b.component_type, &b.name, &b.bom_ref))
     });
     bom.services
         .sort_by(|a, b| (&a.name, &a.endpoints).cmp(&(&b.name, &b.endpoints)));
-
-    // 3. Content-derived identifiers, replacing random UUIDs.
-    for c in bom.components.iter_mut() {
-        let digest = sha3_256_hex(
-            format!("{}|{}|{}", c.component_type, c.name, c.evidence.source).as_bytes(),
-        );
-        c.bom_ref = format!("comp-{}", &digest[..16]);
+    for d in bom.dependencies.iter_mut() {
+        d.depends_on.sort();
+        d.provides.sort();
     }
-    for s in bom.services.iter_mut() {
-        let digest = sha3_256_hex(format!("{}|{}", s.name, s.endpoints.join(",")).as_bytes());
-        s.bom_ref = format!("service-{}", &digest[..16]);
-    }
+    bom.dependencies
+        .sort_by(|a, b| a.reference.cmp(&b.reference));
 
+    // 2. Pinned timestamps.
     bom.metadata.timestamp = ts;
     // The posture summary carries its own wall-clock stamp.
     bom.posture.calculated_at = ts;
 
-    // 4. Content-derived serial number: changes iff the inventory changes.
+    // 3. Content-derived serial number: changes iff the inventory changes.
     //    Computed last, over everything else, so it is a digest of the document.
     bom.serial_number = String::new();
     let canonical = serde_json::to_value(&*bom).unwrap_or_default();
     let digest = sha3_256_hex(&serde_json::to_vec(&canonical).unwrap_or_default());
-    // Shape the digest as a UUID so `serialNumber` stays a valid urn:uuid.
+    // Shape the digest as an RFC 4122 name-based (version 5 layout) UUID so
+    // `serialNumber` is a well-formed urn:uuid for strict consumers.
+    let variant = ["8", "9", "a", "b"][usize::from_str_radix(&digest[16..17], 16).unwrap_or(0) & 3];
     bom.serial_number = format!(
-        "urn:uuid:{}-{}-{}-{}-{}",
+        "urn:uuid:{}-{}-5{}-{}{}-{}",
         &digest[0..8],
         &digest[8..12],
-        &digest[12..16],
-        &digest[16..20],
+        &digest[13..16],
+        variant,
+        &digest[17..20],
         &digest[20..32]
     );
 }
@@ -208,10 +204,12 @@ mod tests {
             serde_json::to_string(&nix).unwrap(),
             "a Windows workstation and a Linux CI runner must agree"
         );
-        assert_eq!(
-            win.components[0].evidence.source,
-            "crates/qw-crypto/Cargo.toml"
-        );
+        let lib = win
+            .components
+            .iter()
+            .find(|c| c.component_type == "library")
+            .unwrap();
+        assert_eq!(lib.occurrences()[0].location, "crates/qw-crypto/Cargo.toml");
     }
 
     #[test]
@@ -252,10 +250,14 @@ mod tests {
         let mut b = CbomBuilder::new();
         b.ingest_scan_results(&deduped);
         let bom = b.build_with_posture("test", summary);
+        let libraries = bom
+            .components
+            .iter()
+            .filter(|c| c.component_type == "library")
+            .count();
         assert_eq!(
-            bom.posture.total_assets as usize,
-            bom.components.len(),
-            "posture must count exactly the components the document lists"
+            bom.posture.total_assets as usize, libraries,
+            "posture must count exactly the libraries the document lists"
         );
     }
 
@@ -264,9 +266,21 @@ mod tests {
         let mut bom = build(&[("ml-dsa", "Cargo.toml")]);
         make_deterministic(&mut bom);
         assert_eq!(bom.metadata.timestamp, epoch());
-        assert_eq!(bom.components[0].evidence.scan_timestamp, epoch());
-        // bomRef is content-derived, not a random UUID.
-        assert!(bom.components[0].bom_ref.starts_with("comp-"));
-        assert_eq!(bom.components[0].bom_ref.len(), "comp-".len() + 16);
+        assert_eq!(bom.posture.calculated_at, epoch());
+        // bom-ref is content-derived (the asset identity), not a random UUID.
+        let lib = bom
+            .components
+            .iter()
+            .find(|c| c.component_type == "library")
+            .unwrap();
+        assert_eq!(lib.bom_ref, "pkg:cargo/ml-dsa");
+        assert!(bom
+            .components
+            .iter()
+            .any(|c| c.bom_ref == "crypto/algorithm/ml-dsa-65"));
+        // serialNumber is a well-formed version-5-layout UUID.
+        let uuid = bom.serial_number.strip_prefix("urn:uuid:").unwrap();
+        assert_eq!(&uuid[14..15], "5");
+        assert!("89ab".contains(&uuid[19..20]));
     }
 }

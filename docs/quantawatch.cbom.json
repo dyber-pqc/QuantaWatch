@@ -1,254 +1,1399 @@
 {
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:9560adf5-855f-9c8d-c3eb-a2b12cff208d",
+  "serialNumber": "urn:uuid:2d8fcbc1-50c4-55e2-b579-5930f123bf1a",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
-    "tools": [
+    "lifecycles": [
       {
-        "vendor": "Dyber, Inc.",
-        "name": "QuantaWatch",
-        "version": "0.1.8",
-        "fingerprint": "cli"
+        "phase": "discovery"
       }
-    ]
+    ],
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "bom-ref": "tool/quantawatch",
+          "manufacturer": {
+            "name": "Dyber, Inc."
+          },
+          "name": "QuantaWatch",
+          "version": "0.1.8",
+          "properties": [
+            {
+              "name": "quantawatch:gatewayFingerprint",
+              "value": "cli"
+            }
+          ]
+        }
+      ]
+    }
   },
   "components": [
     {
-      "bomRef": "comp-3656df70b7ab6cbc",
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/aes-128-gcm",
+      "name": "AES-128-GCM",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "parameterSetIdentifier": "128",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "mode": "gcm",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt",
+            "tag"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 1
+        },
+        "oid": "2.16.840.1.101.3.4.1.6"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/aes-256-gcm",
+      "name": "AES-256-GCM",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "parameterSetIdentifier": "256",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "mode": "gcm",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt",
+            "tag"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.1.46"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/argon2id",
+      "name": "Argon2id",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kdf",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 1
+        }
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/chacha20-poly1305",
+      "name": "ChaCha20-Poly1305",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "parameterSetIdentifier": "256",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt",
+            "tag"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "1.2.840.113549.1.9.16.3.18"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdh-p256",
+      "name": "ECDH-P256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp256r1",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.132.1.12"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ecdsa-p256",
+      "name": "ECDSA-P256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp256r1",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.10045.2.1"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ed25519",
+      "name": "Ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "Edwards25519",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.101.112"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/hmac-sha256",
+      "name": "HMAC-SHA256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "parameterSetIdentifier": "256",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "tag"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "1.2.840.113549.2.9"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-44",
+      "name": "ML-DSA-44",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "44",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 2
+        },
+        "oid": "2.16.840.1.101.3.4.3.17"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-65",
+      "name": "ML-DSA-65",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "65",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.3.18"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-dsa-87",
+      "name": "ML-DSA-87",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "87",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.3.19"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-kem-1024",
+      "name": "ML-KEM-1024",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "1024",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.4.3"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-kem-512",
+      "name": "ML-KEM-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "512",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 1
+        },
+        "oid": "2.16.840.1.101.3.4.4.1"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ml-kem-768",
+      "name": "ML-KEM-768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.4.2"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/rsassa-pss",
+      "name": "RSASSA-PSS",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "padding": "other",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.113549.1.1.10"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-256",
+      "name": "SHA-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "256",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 2
+        },
+        "oid": "2.16.840.1.101.3.4.2.1"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-384",
+      "name": "SHA-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "384",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 4
+        },
+        "oid": "2.16.840.1.101.3.4.2.2"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha-512",
+      "name": "SHA-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "512",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.2.3"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha256withecdsa",
+      "name": "SHA256withECDSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.10045.4.3.2"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha256withrsa",
+      "name": "SHA256withRSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "padding": "pkcs1v15",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.113549.1.1.11"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha3-256",
+      "name": "SHA3-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "256",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 2
+        },
+        "oid": "2.16.840.1.101.3.4.2.8"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/sha3-512",
+      "name": "SHA3-512",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "parameterSetIdentifier": "512",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 5
+        },
+        "oid": "2.16.840.1.101.3.4.2.10"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/x25519",
+      "name": "X25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "Curve25519",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.101.110"
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        }
+      ]
+    },
+    {
       "type": "library",
+      "bom-ref": "pkg:cargo/argon2",
       "name": "argon2",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/argon2",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-crypto/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-crypto/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-de8d2511ca8262ad",
       "type": "library",
+      "bom-ref": "pkg:cargo/chacha20poly1305",
       "name": "chacha20poly1305",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/chacha20poly1305",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-crypto/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-crypto/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-b28335d0a787e06a",
       "type": "library",
+      "bom-ref": "pkg:cargo/hmac",
       "name": "hmac",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/hmac",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-gateway/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-gateway/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-tpm/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-0da2a5b229473ee3",
       "type": "library",
+      "bom-ref": "pkg:cargo/jsonwebtoken",
       "name": "jsonwebtoken",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/jsonwebtoken",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-gateway/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-gateway/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-7954dc0081fee872",
       "type": "library",
+      "bom-ref": "pkg:cargo/ml-dsa",
       "name": "ml-dsa",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": "",
-          "nistQuantumSecurityLevel": 3
-        }
-      },
+      "purl": "pkg:cargo/ml-dsa",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-crypto/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 100.0,
-      "x-quantawatch-pqc-status": "pqc_ready"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-14e324c19119c197",
       "type": "library",
+      "bom-ref": "pkg:cargo/ml-kem",
       "name": "ml-kem",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": "",
-          "nistQuantumSecurityLevel": 3
-        }
-      },
+      "purl": "pkg:cargo/ml-kem",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-crypto/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 100.0,
-      "x-quantawatch-pqc-status": "pqc_ready"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "pqc_ready"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "100"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-27a6bb85b4ad317c",
       "type": "library",
+      "bom-ref": "pkg:cargo/p256",
       "name": "p256",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/p256",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-tpm/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-tpm/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-f5a76106c526c854",
       "type": "library",
+      "bom-ref": "pkg:cargo/rustls",
       "name": "rustls",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/rustls",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-gateway/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-gateway/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-store/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-96120bd118138356",
       "type": "library",
+      "bom-ref": "pkg:cargo/sha2",
       "name": "sha2",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/sha2",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "crates/qw-gateway/Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-gateway/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-tpm/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     },
     {
-      "bomRef": "comp-52bd0e415da50e5c",
       "type": "library",
+      "bom-ref": "pkg:cargo/sha3",
       "name": "sha3",
-      "cryptoProperties": {
-        "assetType": "related-crypto-material",
-        "algorithmProperties": {
-          "primitive": "unknown",
-          "parameterSetIdentifier": ""
-        }
-      },
+      "purl": "pkg:cargo/sha3",
       "evidence": {
-        "scannerId": "dependency",
-        "scanTimestamp": "1970-01-01T00:00:00Z",
-        "source": "Cargo.toml",
-        "confidence": 0.9
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-crypto/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
       },
-      "x-quantawatch-posture-score": 60.0,
-      "x-quantawatch-pqc-status": "classical_secure"
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
     }
   ],
-  "services": [],
-  "x-quantawatch-posture": {
-    "overallScore": 92.0,
-    "totalAssets": 10,
-    "byStatus": {
-      "classical_secure": 8,
-      "pqc_ready": 2
+  "dependencies": [
+    {
+      "ref": "pkg:cargo/argon2",
+      "provides": [
+        "crypto/algorithm/argon2id"
+      ]
     },
-    "byCategory": [
-      {
-        "category": "TLS & Protocols",
-        "score": 100.0,
-        "assetCount": 0
-      },
-      {
-        "category": "Certificates",
-        "score": 100.0,
-        "assetCount": 0
-      },
-      {
-        "category": "Dependencies",
-        "score": 68.0,
-        "assetCount": 10
-      },
-      {
-        "category": "Keys & Code",
-        "score": 100.0,
-        "assetCount": 0
-      }
-    ],
-    "byProvider": [],
-    "calculatedAt": "1970-01-01T00:00:00Z"
-  }
+    {
+      "ref": "pkg:cargo/chacha20poly1305",
+      "provides": [
+        "crypto/algorithm/chacha20-poly1305"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/hmac",
+      "provides": [
+        "crypto/algorithm/hmac-sha256"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/jsonwebtoken",
+      "provides": [
+        "crypto/algorithm/ed25519",
+        "crypto/algorithm/hmac-sha256",
+        "crypto/algorithm/sha256withecdsa",
+        "crypto/algorithm/sha256withrsa"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/ml-dsa",
+      "provides": [
+        "crypto/algorithm/ml-dsa-44",
+        "crypto/algorithm/ml-dsa-65",
+        "crypto/algorithm/ml-dsa-87"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/ml-kem",
+      "provides": [
+        "crypto/algorithm/ml-kem-1024",
+        "crypto/algorithm/ml-kem-512",
+        "crypto/algorithm/ml-kem-768"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/p256",
+      "provides": [
+        "crypto/algorithm/ecdh-p256",
+        "crypto/algorithm/ecdsa-p256"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/rustls",
+      "provides": [
+        "crypto/algorithm/aes-128-gcm",
+        "crypto/algorithm/aes-256-gcm",
+        "crypto/algorithm/chacha20-poly1305",
+        "crypto/algorithm/ecdh-p256",
+        "crypto/algorithm/ecdsa-p256",
+        "crypto/algorithm/ed25519",
+        "crypto/algorithm/rsassa-pss",
+        "crypto/algorithm/sha-256",
+        "crypto/algorithm/sha-384",
+        "crypto/algorithm/x25519"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/sha2",
+      "provides": [
+        "crypto/algorithm/sha-256",
+        "crypto/algorithm/sha-384",
+        "crypto/algorithm/sha-512"
+      ]
+    },
+    {
+      "ref": "pkg:cargo/sha3",
+      "provides": [
+        "crypto/algorithm/sha3-256",
+        "crypto/algorithm/sha3-512"
+      ]
+    }
+  ],
+  "properties": [
+    {
+      "name": "quantawatch:posture:overallScore",
+      "value": "92"
+    },
+    {
+      "name": "quantawatch:posture:totalAssets",
+      "value": "10"
+    },
+    {
+      "name": "quantawatch:posture:calculatedAt",
+      "value": "1970-01-01T00:00:00+00:00"
+    },
+    {
+      "name": "quantawatch:posture:status:classical_secure",
+      "value": "8"
+    },
+    {
+      "name": "quantawatch:posture:status:pqc_ready",
+      "value": "2"
+    },
+    {
+      "name": "quantawatch:posture:category:TLS & Protocols:score",
+      "value": "100"
+    },
+    {
+      "name": "quantawatch:posture:category:TLS & Protocols:assetCount",
+      "value": "0"
+    },
+    {
+      "name": "quantawatch:posture:category:Certificates:score",
+      "value": "100"
+    },
+    {
+      "name": "quantawatch:posture:category:Certificates:assetCount",
+      "value": "0"
+    },
+    {
+      "name": "quantawatch:posture:category:Dependencies:score",
+      "value": "68"
+    },
+    {
+      "name": "quantawatch:posture:category:Dependencies:assetCount",
+      "value": "10"
+    },
+    {
+      "name": "quantawatch:posture:category:Keys & Code:score",
+      "value": "100"
+    },
+    {
+      "name": "quantawatch:posture:category:Keys & Code:assetCount",
+      "value": "0"
+    }
+  ]
 }

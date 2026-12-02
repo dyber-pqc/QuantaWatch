@@ -364,6 +364,14 @@ fn admin_routes() -> Router<AppState> {
             get(crate::admin::cbom::list_components),
         )
         .route("/api/cbom/services", get(crate::admin::cbom::list_services))
+        // CBOM interop: import external CBOMs/SBOMs, diff two CBOMs.
+        .route("/api/cbom/import", post(crate::admin::cbom::import_cbom))
+        .route("/api/cbom/imports", get(crate::admin::cbom::list_imports))
+        .route(
+            "/api/cbom/imports/{id}",
+            axum::routing::delete(crate::admin::cbom::delete_import),
+        )
+        .route("/api/cbom/diff", post(crate::admin::cbom::diff_cbom))
         // Scanning
         .route("/api/scans", get(crate::admin::scans::list_scans))
         .route("/api/scans", post(crate::admin::scans::trigger_scan))
