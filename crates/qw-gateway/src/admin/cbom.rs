@@ -26,9 +26,60 @@ pub fn build_cbom(state: &AppState) -> CryptoBom {
 /// gateway's attestation key. The quote's `bomDigest` covers the whole
 /// document except the `x-quantawatch-attestation` member itself.
 pub fn build_cbom_for(state: &AppState, tenant: &str) -> CryptoBom {
-    let mut bom = build_unattested(state, tenant);
+    build_cbom_with(state, tenant, false)
+}
+
+/// [`build_cbom_for`], optionally facts only (no judgement annotations). The
+/// attestation covers exactly the document returned.
+pub fn build_cbom_with(state: &AppState, tenant: &str, facts_only: bool) -> CryptoBom {
+    let mut bom = build_unattested_with(state, tenant, facts_only);
     bom.attestation = Some(attest(state, &bom));
     bom
+}
+
+/// The tenant's CBOM with judgements: see [`build_unattested_with`].
+pub fn build_unattested(state: &AppState, tenant: &str) -> CryptoBom {
+    build_unattested_with(state, tenant, false)
+}
+
+/// What the tenant's sources assessed, for the CBOM's `compositions`: the
+/// latest run of every scanner against every target (a failed or partially
+/// failed latest run makes its scope `incomplete`), the configured cloud
+/// connectors (their API listings enumerate the account: `complete`),
+/// enrolled host agents, the built-in PKI (it knows every certificate it
+/// issued) and in-path AI-provider traffic (observation only sees the
+/// connections that happened: `incomplete`).
+fn record_coverage(b: &mut CbomBuilder, state: &AppState, tenant: &str, providers: bool) {
+    use qw_cbom::coverage::scope_of_scanner;
+    use qw_cbom::Aggregate;
+    let cov = b.coverage_mut();
+    let mut latest: std::collections::BTreeMap<(String, String), bool> = Default::default();
+    // Newest first: the first record per (scanner, target) is the latest.
+    for s in state.store.list_scans(tenant, 100_000) {
+        latest
+            .entry((s.scanner_id.clone(), s.target_id.clone()))
+            .or_insert(matches!(s.status, qw_scanner::ScanStatus::Completed));
+    }
+    for ((scanner, _), ok) in latest {
+        cov.record_run(scope_of_scanner(&scanner), ok);
+    }
+    for c in &state.config.connectors {
+        let scopes: &[&str] = match c.connector_type.as_str() {
+            "kubernetes" | "k8s" => &["cloud"],
+            "aws" | "azure" | "gcp" => &["cloud", "kms"],
+            _ => &[],
+        };
+        for s in scopes {
+            cov.assess(s, Aggregate::Complete);
+        }
+    }
+    if !state.store.list_endpoints(tenant).is_empty() {
+        cov.assess("host-agent", Aggregate::Complete);
+    }
+    cov.assess("pki", Aggregate::Complete);
+    if providers {
+        cov.assess("passive", Aggregate::Incomplete);
+    }
 }
 
 /// The tenant's full cryptographic inventory, correlated: every stored scan
@@ -38,15 +89,51 @@ pub fn build_cbom_for(state: &AppState, tenant: &str) -> CryptoBom {
 /// issued by the built-in PQC CA, live AI-provider TLS, and imported
 /// CBOMs/SBOMs. The same certificate or key reached through several of these
 /// is one component (keyed by fingerprint) listing every occurrence.
-pub fn build_unattested(state: &AppState, tenant: &str) -> CryptoBom {
+///
+/// Facts carry their context: each asset's owner / application / criticality
+/// / environment from the `assets:` config (`unassigned` when none claims
+/// it), and the document's coverage. Unless `facts_only`, the tenant's
+/// `crypto_policy` (else the built-in default) and its migration program add
+/// dated lifecycle judgements as `annotations`, attributed to the tenant.
+pub fn build_unattested_with(state: &AppState, tenant: &str, facts_only: bool) -> CryptoBom {
     let mut builder = CbomBuilder::new();
     let providers: Vec<_> = state
         .provider_crypto
         .iter()
         .map(|e| e.value().clone())
         .collect();
+    let findings = state.store.all_findings(tenant);
+    let declared = crate::admin::migration::declared_assets(state);
+    builder.set_declared_assets(declared.clone());
+    record_coverage(&mut builder, state, tenant, !providers.is_empty());
+    if !facts_only {
+        let policy = state.config.crypto_policy.clone();
+        let own_policy = !(policy.forbidden.is_empty()
+            && policy.deprecated.is_empty()
+            && policy.target.is_empty());
+        builder.set_crypto_policy(policy);
+        if own_policy {
+            // The tenant's own policy is the tenant's judgement.
+            builder.set_judgement_annotator(qw_cbom::Annotator::organization(tenant));
+        }
+        // Scheduled replacements (HNDL exposure only reorders items within a
+        // wave, so it is not needed for the dates).
+        let program = qw_cbom::build_migration_program(
+            &findings,
+            |f| {
+                qw_cbom::migration_program::hints_for(
+                    &declared,
+                    &std::collections::HashMap::new(),
+                    f,
+                )
+            },
+            &state.store.migration_settings(tenant),
+            chrono::Utc::now(),
+        );
+        builder.set_planned_replacements(qw_cbom::PlannedReplacement::from_program(&program));
+    }
     builder.ingest_provider_info(&providers);
-    builder.ingest_finding_records(&state.store.all_findings(tenant));
+    builder.ingest_finding_records(&findings);
     ingest_assets(&mut builder, &state.store.list_assets(tenant));
     ingest_endpoints(&mut builder, &state.store.list_endpoints(tenant));
     ingest_pki_certificates(&mut builder, &state.store.list_certificates(tenant));
@@ -74,6 +161,10 @@ pub fn build_unattested(state: &AppState, tenant: &str) -> CryptoBom {
     let mut posture = qw_cbom::interop::summarize_components(&bom.components);
     posture.by_provider = PostureEngine::summarize(&[], &providers).by_provider;
     bom.posture = posture;
+    if facts_only {
+        // Imported documents may carry their producers' judgements too.
+        bom = bom.into_facts_only();
+    }
     bom
 }
 
@@ -480,10 +571,17 @@ pub async fn tpm_quote(
 pub struct CbomQuery {
     /// `cyclonedx`: strict CycloneDX 1.6 without the attestation envelope.
     pub format: Option<String>,
+    /// `1` / `true`: facts only — no policy judgements (lifecycle
+    /// annotations), for publishing an inventory others will judge.
+    pub facts: Option<String>,
 }
 
 fn wants_strict(q: &CbomQuery) -> bool {
     matches!(q.format.as_deref(), Some("cyclonedx" | "strict"))
+}
+
+fn wants_facts(q: &CbomQuery) -> bool {
+    matches!(q.facts.as_deref(), Some("1" | "true" | "yes"))
 }
 
 pub async fn get_cbom(
@@ -493,9 +591,9 @@ pub async fn get_cbom(
 ) -> impl IntoResponse {
     let tenant = tenant_of(&ctx);
     if wants_strict(&q) {
-        return Json(build_unattested(&state, &tenant).to_cyclonedx_value());
+        return Json(build_unattested_with(&state, &tenant, wants_facts(&q)).to_cyclonedx_value());
     }
-    Json(json!(build_cbom_for(&state, &tenant)))
+    Json(json!(build_cbom_with(&state, &tenant, wants_facts(&q))))
 }
 
 /// Return just the signed attestation quote over the current CBOM.
@@ -514,10 +612,13 @@ pub async fn download_cbom(
     Query(q): Query<CbomQuery>,
 ) -> impl IntoResponse {
     let tenant = tenant_of(&ctx);
+    let facts = wants_facts(&q);
     let body = if wants_strict(&q) {
-        serde_json::to_string_pretty(&build_unattested(&state, &tenant).to_cyclonedx_value())
+        serde_json::to_string_pretty(
+            &build_unattested_with(&state, &tenant, facts).to_cyclonedx_value(),
+        )
     } else {
-        serde_json::to_string_pretty(&build_cbom_for(&state, &tenant))
+        serde_json::to_string_pretty(&build_cbom_with(&state, &tenant, facts))
     };
     match body {
         Ok(body) => (

@@ -67,6 +67,14 @@ pub struct Sighting {
     pub pqc_status: Option<PqcStatus>,
     /// Posture score the source assessed, if any.
     pub posture_score: Option<f64>,
+    /// `bom-ref` of the interface the asset was used through at `location`:
+    /// the protocol configuration a cipher-suite algorithm was negotiated in,
+    /// the certificate a signature algorithm / public key belongs to, the key
+    /// an algorithm parameterizes, the service a protocol serves. Recorded in
+    /// the occurrence's `additionalContext` as `usedBy=<bom-ref>`, so every
+    /// observed use names the specific interface rather than appearing once
+    /// globally.
+    pub used_by: Option<String>,
 }
 
 impl Sighting {
@@ -87,7 +95,15 @@ impl Sighting {
             confidence: confidence.clamp(0.0, 1.0),
             pqc_status: None,
             posture_score: None,
+            used_by: None,
         }
+    }
+
+    /// This sighting, as a use through the interface `bom_ref`.
+    pub fn via(&self, bom_ref: &str) -> Sighting {
+        let mut s = self.clone();
+        s.used_by = Some(bom_ref.to_string());
+        s
     }
 
     fn occurrence(&self) -> Option<Occurrence> {
@@ -99,7 +115,13 @@ impl Sighting {
             line: self.line,
             offset: None,
             symbol: self.symbol.clone(),
-            additional_context: Some(format!("source={}; scanner={}", self.source, self.scanner)),
+            additional_context: Some(match &self.used_by {
+                Some(u) => format!(
+                    "source={}; scanner={}; usedBy={u}",
+                    self.source, self.scanner
+                ),
+                None => format!("source={}; scanner={}", self.source, self.scanner),
+            }),
         })
     }
 
@@ -262,44 +284,45 @@ impl Inventory {
     }
 
     /// An algorithm, by name / alias / OID. `sighting` is where it was seen
-    /// in use; `None` for one only inferred (e.g. a library capability).
+    /// in use (provenance `observed`); `None` records the algorithm with no
+    /// evidence at all — prefer [`Inventory::infer_algorithm`] for one only
+    /// implied by a library, so the document says where the inference came
+    /// from.
     pub fn add_algorithm(&mut self, name: &str, sighting: Option<&Sighting>) -> String {
-        let info = catalog::lookup(name);
-        let display = info
-            .map(|i| i.name.to_string())
-            .unwrap_or_else(|| name.trim().to_string());
-        let pqc = info.map(|i| i.pqc).unwrap_or(PqcStatus::Unknown);
-        let props = match info {
-            Some(i) => algorithm_properties(i),
-            None => AlgorithmProperties {
-                primitive: "unknown".into(),
-                execution_environment: Some("unknown".into()),
-                implementation_platform: Some("unknown".into()),
-                certification_level: vec!["unknown".into()],
-                crypto_functions: vec!["unknown".into()],
-                ..Default::default()
-            },
-        };
-        let comp = CryptoComponent {
-            bom_ref: format!("crypto/algorithm/{}", slug(&display)),
-            component_type: "cryptographic-asset".into(),
-            name: display,
-            version: None,
-            description: None,
-            purl: None,
-            crypto_properties: Some(CryptoProperties {
-                asset_type: "algorithm".into(),
-                algorithm_properties: Some(props),
-                oid: info.and_then(|i| i.oid).map(str::to_string),
-                ..Default::default()
-            }),
-            evidence: sighting.map(|s| evidence_for(s, "name", None)),
-            // The algorithm's own readiness, not the sighting's: a TLS finding
-            // scores the whole connection, not each primitive in it.
-            posture_score: PostureEngine::score_pqc_status(&pqc),
-            pqc_status: pqc,
-            properties: source_props(sighting),
-        };
+        let mut comp = algorithm_component(name);
+        comp.evidence = sighting.map(|s| evidence_for(s, "name", None));
+        comp.properties = source_props(sighting);
+        if sighting.is_some() {
+            comp.properties
+                .push(Property::new(PROP_PROVENANCE, PROVENANCE_OBSERVED));
+        }
+        self.upsert(comp)
+    }
+
+    /// An algorithm implied by a library's catalogued capabilities (see
+    /// [`catalog::library_algorithms`]), never seen in use. It carries
+    /// provenance `inferred-from-library:<library bom-ref>` and identity
+    /// evidence at [`INFERRED_CONFIDENCE`] — below any observed sighting — and
+    /// no occurrences: the library's occurrences say where it is. When the
+    /// same algorithm is also observed, the observed evidence and occurrences
+    /// merge in and both provenances are listed.
+    pub fn infer_algorithm(&mut self, name: &str, library_ref: &str) -> String {
+        let mut comp = algorithm_component(name);
+        let why = format!("{PROVENANCE_INFERRED_PREFIX}{library_ref}");
+        comp.evidence = Some(ComponentEvidence {
+            identity: vec![IdentityEvidence {
+                field: "name".into(),
+                confidence: Some(INFERRED_CONFIDENCE),
+                concluded_value: None,
+                methods: vec![IdentityMethod {
+                    technique: "other".into(),
+                    confidence: INFERRED_CONFIDENCE,
+                    value: Some(why.clone()),
+                }],
+            }],
+            occurrences: Vec::new(),
+        });
+        comp.properties = vec![Property::new(PROP_PROVENANCE, why)];
         self.upsert(comp)
     }
 
@@ -320,12 +343,14 @@ impl Inventory {
             ),
         };
 
-        // Signature algorithm: in use wherever the certificate is.
+        // Signature algorithm and public key: in use wherever the certificate
+        // is, through the certificate.
+        let via_cert = s.via(&cert_ref);
         let sig_ref = f
             .signature_algorithm
             .as_deref()
             .filter(|a| !a.trim().is_empty())
-            .map(|a| self.add_algorithm(a, Some(s)));
+            .map(|a| self.add_algorithm(a, Some(&via_cert)));
 
         // Subject public key: its own component, keyed by SPKI so the same key
         // found bare (Key Vault, keystore) correlates with the certificate.
@@ -353,7 +378,7 @@ impl Inventory {
                 format: Some("SubjectPublicKeyInfo".into()),
                 ..Default::default()
             };
-            Some(self.add_key(&key, s))
+            Some(self.add_key(&key, &via_cert))
         } else {
             None
         };
@@ -431,7 +456,7 @@ impl Inventory {
                 let name = catalog::key_algorithm(a, k.size)
                     .map(|i| i.name.to_string())
                     .unwrap_or_else(|| a.to_string());
-                self.add_algorithm(&name, Some(s))
+                self.add_algorithm(&name, Some(&s.via(&key_ref)))
             });
         let alg_pqc = alg_ref
             .as_deref()
@@ -451,7 +476,7 @@ impl Inventory {
                 related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
                     material_type: k.material_type.clone(),
                     id: k.id.clone(),
-                    state: k.state.clone(),
+                    state: k.state.as_deref().and_then(normalize_key_state),
                     algorithm_ref: alg_ref.clone(),
                     creation_date: k.created,
                     expiration_date: k.expires,
@@ -492,20 +517,18 @@ impl Inventory {
             "" => "unknown".to_string(),
             _ => "other".to_string(),
         };
+        // Resolve every suite and algorithm to its identity first, without
+        // inserting anything: the protocol's own identity depends on them, and
+        // each algorithm's occurrence must name the protocol it was used in.
         let mut suites = Vec::new();
-        let mut alg_refs: BTreeSet<String> = BTreeSet::new();
+        let mut suite_algs: Vec<String> = Vec::new();
         for raw in p.cipher_suites.iter().filter(|c| !c.trim().is_empty()) {
             match catalog::decompose_tls_suite(raw).filter(|_| ptype == "tls") {
                 Some(d) => {
-                    let refs: Vec<String> = d
-                        .algorithms
-                        .iter()
-                        .map(|a| self.add_algorithm(a, Some(s)))
-                        .collect();
-                    alg_refs.extend(refs.iter().cloned());
+                    suite_algs.extend(d.algorithms.iter().map(|a| a.to_string()));
                     suites.push(CipherSuite {
                         name: Some(d.name),
-                        algorithms: refs,
+                        algorithms: d.algorithms.iter().map(|a| algorithm_ref(a)).collect(),
                         identifiers: d
                             .identifier
                             .map(|i| vec![i.to_string()])
@@ -513,20 +536,23 @@ impl Inventory {
                     });
                 }
                 None => {
-                    let r = self.add_algorithm(raw, Some(s));
-                    alg_refs.insert(r.clone());
+                    suite_algs.push(raw.to_string());
                     suites.push(CipherSuite {
                         name: Some(raw.trim().to_string()),
-                        algorithms: vec![r],
+                        algorithms: vec![algorithm_ref(raw)],
                         identifiers: Vec::new(),
                     });
                 }
             }
         }
+        let extra_algs: Vec<&String> = p
+            .algorithms
+            .iter()
+            .filter(|a| !a.trim().is_empty())
+            .collect();
         let mut extra = Vec::new();
-        for a in p.algorithms.iter().filter(|a| !a.trim().is_empty()) {
-            let r = self.add_algorithm(a, Some(s));
-            alg_refs.insert(r.clone());
+        for a in &extra_algs {
+            let r = algorithm_ref(a);
             if !extra.contains(&r) {
                 extra.push(r);
             }
@@ -549,6 +575,12 @@ impl Inventory {
             Some(v) => format!("{} {v}", ptype.to_uppercase()),
             None => ptype.to_uppercase(),
         };
+        // Now record each algorithm as used *through this protocol* here.
+        let via_proto = s.via(&bom_ref);
+        let mut alg_refs: BTreeSet<String> = BTreeSet::new();
+        for a in suite_algs.iter().chain(extra_algs.iter().copied()) {
+            alg_refs.insert(self.add_algorithm(a, Some(&via_proto)));
+        }
         let alg_pqc = catalog::worst_status(
             alg_refs
                 .iter()
@@ -618,14 +650,29 @@ impl Inventory {
         };
         let r = self.upsert(comp);
         for a in catalog::library_algorithms(&l.name) {
-            let ar = self.add_algorithm(a, None);
+            let ar = self.infer_algorithm(a, &r);
             self.provide(&r, &ar);
         }
         r
     }
 
-    /// The components (sorted by `bom-ref`) and the dependency graph.
-    pub fn into_parts(self) -> (Vec<CryptoComponent>, Vec<Dependency>) {
+    /// The components (sorted by `bom-ref`) and the dependency graph. Each
+    /// algorithm a library `provides` also names that library in a
+    /// `quantawatch:providedBy` property, so the algorithm -> implementation
+    /// link reads in both directions.
+    pub fn into_parts(mut self) -> (Vec<CryptoComponent>, Vec<Dependency>) {
+        for (lib, algs) in &self.provides {
+            if !self.components.contains_key(lib) {
+                continue;
+            }
+            for a in algs {
+                if let Some(c) = self.components.get_mut(a) {
+                    c.properties
+                        .push(Property::new(PROP_PROVIDED_BY, lib.clone()));
+                    tidy(c);
+                }
+            }
+        }
         let mut refs: BTreeSet<String> = BTreeSet::new();
         refs.extend(self.depends_on.keys().cloned());
         refs.extend(self.provides.keys().cloned());
@@ -665,6 +712,91 @@ impl Inventory {
         }
         inv
     }
+}
+
+/// Provenance value of an asset a source saw in use.
+pub const PROVENANCE_OBSERVED: &str = "observed";
+/// Provenance prefix of an algorithm only implied by a library.
+pub const PROVENANCE_INFERRED_PREFIX: &str = "inferred-from-library:";
+/// Identity confidence of an inferred algorithm: below the lowest confidence
+/// a real sighting gets (0.4 for a low-confidence finding).
+pub const INFERRED_CONFIDENCE: f64 = 0.3;
+
+/// The `bom-ref` an algorithm name resolves to, without inserting it.
+pub fn algorithm_ref(name: &str) -> String {
+    let display = catalog::lookup(name)
+        .map(|i| i.name.to_string())
+        .unwrap_or_else(|| name.trim().to_string());
+    format!("crypto/algorithm/{}", slug(&display))
+}
+
+/// A bare algorithm component (no evidence, no properties).
+fn algorithm_component(name: &str) -> CryptoComponent {
+    let info = catalog::lookup(name);
+    let display = info
+        .map(|i| i.name.to_string())
+        .unwrap_or_else(|| name.trim().to_string());
+    let pqc = info.map(|i| i.pqc).unwrap_or(PqcStatus::Unknown);
+    let props = match info {
+        Some(i) => algorithm_properties(i),
+        None => AlgorithmProperties {
+            primitive: "unknown".into(),
+            execution_environment: Some("unknown".into()),
+            implementation_platform: Some("unknown".into()),
+            certification_level: vec!["unknown".into()],
+            crypto_functions: vec!["unknown".into()],
+            ..Default::default()
+        },
+    };
+    CryptoComponent {
+        bom_ref: format!("crypto/algorithm/{}", slug(&display)),
+        component_type: "cryptographic-asset".into(),
+        name: display,
+        version: None,
+        description: None,
+        purl: None,
+        crypto_properties: Some(CryptoProperties {
+            asset_type: "algorithm".into(),
+            algorithm_properties: Some(props),
+            oid: info.and_then(|i| i.oid).map(str::to_string),
+            ..Default::default()
+        }),
+        evidence: None,
+        // The algorithm's own readiness, not the sighting's: a TLS finding
+        // scores the whole connection, not each primitive in it.
+        posture_score: PostureEngine::score_pqc_status(&pqc),
+        pqc_status: pqc,
+        properties: Vec::new(),
+    }
+}
+
+/// Map a provider's key-state spelling (AWS KMS `Enabled`, Key Vault
+/// `enabled: false`, ...) onto the CycloneDX 1.6 `state` enum. Anything that
+/// does not map is dropped rather than emitted invalid.
+pub fn normalize_key_state(state: &str) -> Option<String> {
+    let s: String = state
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let v = match s.as_str() {
+        "active" | "enabled" | "inuse" | "true" => "active",
+        "preactivation" | "pending" | "pendingimport" | "creating" | "notyetvalid" => {
+            "pre-activation"
+        }
+        "suspended" | "disabled" | "false" => "suspended",
+        "deactivated"
+        | "inactive"
+        | "expired"
+        | "pendingdeletion"
+        | "pendingreplicadeletion"
+        | "revoked" => "deactivated",
+        "compromised" => "compromised",
+        "destroyed" | "deleted" => "destroyed",
+        _ => return None,
+    };
+    Some(v.to_string())
 }
 
 fn algorithm_properties(i: &AlgorithmInfo) -> AlgorithmProperties {
@@ -900,6 +1032,9 @@ fn tidy(c: &mut CryptoComponent) {
     }
     c.properties.sort();
     c.properties.dedup();
+    // Single-valued lifecycle / ownership properties that two sources (or two
+    // merged documents) disagree on resolve to one value.
+    crate::semantics::resolve_conflicts(&mut c.properties);
 }
 
 fn round3(v: f64) -> f64 {
@@ -1175,6 +1310,76 @@ mod tests {
             vec!["crypto/algorithm/aes-256-gcm", "crypto/algorithm/sha-384"]
         );
         assert_eq!(pp.crypto_ref_array, vec!["crypto/algorithm/x25519mlkem768"]);
+    }
+
+    #[test]
+    fn every_use_names_its_interface_and_inference_is_labelled() {
+        let mut inv = Inventory::new();
+        let facts = |inst: &str| ProtocolFacts {
+            protocol_type: "tls".into(),
+            version: Some("1.3".into()),
+            cipher_suites: vec!["TLS_AES_128_GCM_SHA256".into()],
+            algorithms: vec!["X25519".into()],
+            instance: Some(inst.into()),
+        };
+        let p1 = inv.add_protocol(&facts("a"), &tls("a:443"));
+        let p2 = inv.add_protocol(&facts("b"), &tls("b:443"));
+        let lib = inv.add_library(
+            &LibraryFacts {
+                name: "ring".into(),
+                ecosystem: Some("cargo".into()),
+                ..Default::default()
+            },
+            &Sighting::new(
+                "dependency-manifest",
+                "dependency",
+                "Cargo.toml",
+                "manifest-analysis",
+                0.7,
+            ),
+        );
+        let (comps, _) = inv.into_parts();
+        let x = comps
+            .iter()
+            .find(|c| c.bom_ref == "crypto/algorithm/x25519")
+            .unwrap();
+        let used_by: BTreeSet<String> = x
+            .occurrences()
+            .iter()
+            .filter_map(|o| o.additional_context.as_deref())
+            .filter_map(|c| c.split("usedBy=").nth(1))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(used_by, [p1, p2].into_iter().collect());
+        // Observed and (via ring) inferred: both provenances, and the provider.
+        let prov: Vec<&str> = x
+            .properties
+            .iter()
+            .filter(|p| p.name == PROP_PROVENANCE)
+            .map(|p| p.value.as_str())
+            .collect();
+        assert!(prov.contains(&PROVENANCE_OBSERVED));
+        assert!(prov.contains(&format!("{PROVENANCE_INFERRED_PREFIX}{lib}").as_str()));
+        assert!(x
+            .properties
+            .iter()
+            .any(|p| p.name == PROP_PROVIDED_BY && p.value == lib));
+        // Only inferred: no occurrences, lower confidence.
+        let only = comps
+            .iter()
+            .find(|c| c.bom_ref == "crypto/algorithm/chacha20-poly1305")
+            .unwrap();
+        assert!(only.occurrences().is_empty());
+        assert_eq!(
+            only.evidence.as_ref().unwrap().identity[0].confidence,
+            Some(INFERRED_CONFIDENCE)
+        );
+        assert_eq!(normalize_key_state("Enabled").as_deref(), Some("active"));
+        assert_eq!(
+            normalize_key_state("PendingDeletion").as_deref(),
+            Some("deactivated")
+        );
+        assert_eq!(normalize_key_state("weird"), None);
     }
 
     #[test]

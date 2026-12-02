@@ -4,6 +4,7 @@ pub mod business;
 pub mod catalog;
 pub mod compliance;
 pub mod correlate;
+pub mod coverage;
 pub mod deterministic;
 pub mod diff;
 pub mod federal_inventory;
@@ -15,6 +16,7 @@ pub mod migration_program;
 pub mod model;
 pub mod posture;
 pub mod remediation;
+pub mod semantics;
 pub mod soc2;
 
 pub use agility::{
@@ -27,6 +29,7 @@ pub use compliance::{
     ComplianceEngine, ComplianceReport, ComplianceStatus, FrameworkSummary, MigrationItem,
 };
 pub use correlate::{CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts, Sighting};
+pub use coverage::{Aggregate, Coverage};
 pub use deterministic::{dedupe_scan_results, make_deterministic};
 pub use diff::{diff as diff_cboms, diff_documents, CbomDiff};
 pub use federal_inventory::{
@@ -50,3 +53,4 @@ pub use remediation::{
     plan_all, plan_migration, plan_to_markdown, MigrationPatch, MigrationPlan, MigrationPriority,
     MigrationStrategy,
 };
+pub use semantics::{default_policy, PlannedReplacement};

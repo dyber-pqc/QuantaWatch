@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::catalog;
 use crate::correlate::{normalize_fp, CertFacts, KeyFacts, LibraryFacts, ProtocolFacts, Sighting};
+use crate::coverage::{Aggregate, Coverage};
 use crate::model::*;
 use crate::{CbomBuilder, PostureEngine};
 
@@ -115,8 +116,16 @@ pub fn import_document(doc: &Value, label: &str) -> Result<Imported, String> {
 /// Merge several CBOMs into one: identities correlate across documents,
 /// dependencies union, posture is recomputed over the merged components, and
 /// each input's provenance is kept in `metadata.properties`.
+///
+/// Coverage merges per scope ([`Coverage::merge`]): a scope the inputs
+/// assessed differently — or only some of them assessed — becomes
+/// `incomplete`. Judgement annotations are carried as made (dated and
+/// attributed); the merge adds none of its own.
 pub fn merge(boms: &[CryptoBom], fingerprint: &str) -> CryptoBom {
     let mut b = CbomBuilder::new();
+    b.set_coverage(Coverage::merge(
+        &boms.iter().map(Coverage::from_bom).collect::<Vec<_>>(),
+    ));
     for bom in boms {
         b.ingest_bom(bom);
         for p in &bom.metadata.properties {
@@ -249,6 +258,10 @@ fn import_quantawatch(
         .filter(|c| c.component_type == "cryptographic-asset")
         .count();
     let libs = bom.components.len() - crypto;
+    // The document's own coverage claims stay; the import itself is a scope
+    // QuantaWatch did not assess.
+    b.set_coverage(Coverage::from_bom(&bom));
+    b.coverage_mut().assess(&source, Aggregate::NotSpecified);
     b.ingest_bom(&bom);
     Ok(ImportReport {
         label: label.to_string(),

@@ -435,6 +435,10 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
         "issuer",
         "not_after",
         "public_key_algorithm",
+        // Library identity (image / binary / dependency scanners), so the
+        // CBOM can name the library that implements an algorithm.
+        "component",
+        "version",
     ] {
         if let Some(v) = f.metadata.get(key) {
             ev.push(format!("{key}: {v}"));

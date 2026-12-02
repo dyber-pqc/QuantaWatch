@@ -61,6 +61,35 @@ already account for. They do not require post-quantum migration.
 - **SQLite** (bundled via `rusqlite`, C) provides storage, not cryptography, and
   is intentionally not in the crypto inventory.
 
+## Reading the self-CBOM: facts, judgements, coverage
+
+The document keeps what was **observed** apart from what a **policy concludes**:
+
+- **Facts** sit on the components. An algorithm a library is only known to
+  *provide* says so: `quantawatch:provenance = inferred-from-library:<library>`,
+  identity confidence 0.3, no occurrences (the library's occurrences say where
+  it is), plus `quantawatch:providedBy` naming the library; an algorithm seen in
+  use is `observed`, and each occurrence's `additionalContext` names the
+  interface it was used through (`usedBy=<protocol / certificate / key / service
+  bom-ref>`). Ownership is context (`quantawatch:owner`, `application`,
+  `criticality`, `environment`); the self-CBOM has no `assets:` config, so it
+  reads `unassigned` / `unknown` rather than saying nothing.
+- **Judgements** are CycloneDX `annotations`: dated, attributed to the
+  "QuantaWatch policy evaluation" service, naming their subjects, with JSON
+  text (`"type": "quantawatch:lifecycle/v1"`: `lifecycle` active / deprecated /
+  forbidden / replacement-planned, `replaceWith`, `replaceBy`, and the policy's
+  name, content digest and deadline). `qw cbom export --facts-only` omits them.
+  Under `--deterministic` their timestamp is pinned like every other.
+- **Coverage** is CycloneDX `compositions`, one per discovery scope
+  (`composition/scope/<scope>`). Only dependency manifests were assessed for
+  this file, so `dependencies` is `complete` (every manifest scanned without
+  error; detection is bounded by the dependency scanner's catalogue of crypto
+  packages) and every other scope is `unknown` with no assemblies — listed in
+  `metadata.properties` as `quantawatch:coverage:notAssessedScopes` and
+  `...:notAssessedCategories`. An absent certificate or key therefore reads as
+  *not assessed*, not as *absent*. `composition/library-capabilities`
+  (`incomplete`) marks the libraries' `provides` lists as catalogue-derived.
+
 ## Verifying the self-CBOM
 
 Regenerate it and confirm it is byte-identical to the published copy — this is

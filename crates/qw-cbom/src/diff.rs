@@ -86,6 +86,26 @@ pub struct CbomDiff {
     /// Added quantum-vulnerable / weak assets plus changed assets whose PQC
     /// status worsened. Non-zero fails `--fail-on regression`.
     pub regressions: usize,
+    /// Judgement changes (lifecycle annotations), kept apart from the fact
+    /// changes above: per (annotator, subject), the latest judgement before
+    /// and after. An annotation's date alone never counts as a change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judgements: Vec<JudgementChange>,
+    /// Coverage changes per discovery scope (`complete` / `incomplete` /
+    /// `unknown` / `not-assessed` ...): an asset that disappeared because
+    /// its scope was not assessed this time shows up here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<FieldChange>,
+}
+
+/// One subject's judgement by one annotator, before and after.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgementChange {
+    pub subject: String,
+    pub annotator: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 impl CbomDiff {
@@ -95,6 +115,8 @@ impl CbomDiff {
             && self.changed.is_empty()
             && self.dependencies_added.is_empty()
             && self.dependencies_removed.is_empty()
+            && self.judgements.is_empty()
+            && self.coverage.is_empty()
     }
 }
 
@@ -182,7 +204,52 @@ fn component_fields(c: &CryptoComponent) -> BTreeMap<String, String> {
     if !sources.is_empty() {
         m.insert("sources".into(), sources.join(", "));
     }
+    // Context facts: who owns it, how it is known, what implements it.
+    for (field, prop) in [
+        ("owner", PROP_OWNER),
+        ("application", PROP_APPLICATION),
+        ("criticality", PROP_CRITICALITY),
+        ("environment", PROP_ENVIRONMENT),
+        ("provenance", PROP_PROVENANCE),
+        ("providedBy", PROP_PROVIDED_BY),
+    ] {
+        if let Some(v) = crate::semantics::prop_values(&c.properties, prop) {
+            m.insert(field.into(), v);
+        }
+    }
     m
+}
+
+fn judgement_changes(base: &CryptoBom, head: &CryptoBom) -> Vec<JudgementChange> {
+    let a = crate::semantics::judgements_by_subject(base);
+    let b = crate::semantics::judgements_by_subject(head);
+    let keys: BTreeSet<&(String, String)> = a.keys().chain(b.keys()).collect();
+    keys.into_iter()
+        .filter_map(|k| {
+            let before = a.get(k).map(|j| j.brief());
+            let after = b.get(k).map(|j| j.brief());
+            (before != after).then(|| JudgementChange {
+                annotator: k.0.clone(),
+                subject: k.1.clone(),
+                before,
+                after,
+            })
+        })
+        .collect()
+}
+
+fn coverage_changes(base: &CryptoBom, head: &CryptoBom) -> Vec<FieldChange> {
+    let a = crate::coverage::summary(base);
+    let b = crate::coverage::summary(head);
+    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    keys.into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| FieldChange {
+            field: k.clone(),
+            before: a.get(k).cloned(),
+            after: b.get(k).cloned(),
+        })
+        .collect()
 }
 
 fn locations(c: &CryptoComponent) -> BTreeSet<String> {
@@ -230,6 +297,8 @@ pub fn diff(base: &CryptoBom, head: &CryptoBom) -> CbomDiff {
         dependencies_removed: Vec::new(),
         posture: posture_delta(&base.posture, &head.posture),
         regressions: 0,
+        judgements: judgement_changes(base, head),
+        coverage: coverage_changes(base, head),
     };
     for (r, c) in &b {
         if !a.contains_key(r) {
@@ -310,6 +379,12 @@ pub fn diff_documents(base: &Value, head: &Value) -> Result<CbomDiff, String> {
 /// Drop the `import:base` / `import:head` sources the normalization added, so
 /// they do not show up as a change on every asset.
 fn strip_import_provenance(mut b: CryptoBom) -> CryptoBom {
+    b.compositions.retain(|c| {
+        !matches!(
+            c.bom_ref.as_deref(),
+            Some("composition/scope/import:base" | "composition/scope/import:head")
+        )
+    });
     for c in b.components.iter_mut() {
         c.properties.retain(|p| {
             !(p.name == PROP_SOURCE && (p.value == "import:base" || p.value == "import:head"))
@@ -427,6 +502,31 @@ pub fn to_markdown(d: &CbomDiff) -> String {
         for e in &d.dependencies_removed {
             s.push_str(&format!("- - {e}\n"));
         }
+        s.push('\n');
+    }
+    if !d.coverage.is_empty() {
+        s.push_str("### Coverage\n\n| scope | before | after |\n|---|---|---|\n");
+        for c in &d.coverage {
+            s.push_str(&format!(
+                "| {} | {} | {} |\n",
+                c.field,
+                c.before.as_deref().unwrap_or("-"),
+                c.after.as_deref().unwrap_or("-")
+            ));
+        }
+        s.push('\n');
+    }
+    if !d.judgements.is_empty() {
+        s.push_str("### Judgements (policy annotations, not facts)\n\n");
+        for j in &d.judgements {
+            s.push_str(&format!(
+                "- `{}` by {}: {} -> {}\n",
+                j.subject,
+                j.annotator,
+                j.before.as_deref().unwrap_or("-"),
+                j.after.as_deref().unwrap_or("-")
+            ));
+        }
     }
     s
 }
@@ -533,6 +633,67 @@ mod tests {
             .changes
             .iter()
             .any(|f| f.field == "pqcStatus" && f.after.as_deref() == Some("classical_weak")));
+    }
+
+    #[test]
+    fn judgement_owner_and_coverage_changes_are_reported_separately() {
+        let build = |policy: crate::CryptoPolicy, owner: Option<&str>, deps_assessed: bool| {
+            let mut b = CbomBuilder::new();
+            b.inventory_mut()
+                .add_algorithm("ECDSA-P256", Some(&tls("a:443")));
+            b.set_crypto_policy(policy);
+            if let Some(o) = owner {
+                b.set_declared_assets(vec![crate::migration_program::DeclaredAsset {
+                    address: "a:443".into(),
+                    owner: Some(o.into()),
+                    ..Default::default()
+                }]);
+            }
+            if deps_assessed {
+                b.coverage_mut().record_run("dependencies", true);
+            }
+            b.build("t")
+        };
+        let base = build(crate::default_policy(), None, true);
+        let mut strict = crate::default_policy();
+        strict.name = "strict".into();
+        strict.forbidden.push("ECDSA".into());
+        let head = build(strict, Some("edge-team"), false);
+
+        let d = diff(&base, &head);
+        // Fact change: the owner.
+        let alg = d
+            .changed
+            .iter()
+            .find(|c| c.asset.bom_ref == "crypto/algorithm/ecdsa-p256")
+            .unwrap();
+        let owner = alg.changes.iter().find(|f| f.field == "owner").unwrap();
+        assert_eq!(owner.before.as_deref(), Some("unassigned"));
+        assert_eq!(owner.after.as_deref(), Some("edge-team"));
+        assert!(alg.changes.iter().all(|f| !f.field.contains("lifecycle")));
+        // Judgement change, apart from the facts.
+        let j = d
+            .judgements
+            .iter()
+            .find(|j| j.subject == "crypto/algorithm/ecdsa-p256")
+            .unwrap();
+        assert!(j.before.as_deref().unwrap().starts_with("deprecated"));
+        assert!(j.after.as_deref().unwrap().starts_with("forbidden"));
+        // Coverage change.
+        let cov = d
+            .coverage
+            .iter()
+            .find(|c| c.field == "dependencies")
+            .unwrap();
+        assert_eq!(cov.before.as_deref(), Some("complete"));
+        assert_eq!(cov.after.as_deref(), Some("not-assessed"));
+        let md = to_markdown(&d);
+        assert!(md.contains("### Judgements"));
+        assert!(md.contains("### Coverage"));
+
+        // Re-judging the same facts under the same policy later is no change.
+        let again = build(crate::default_policy(), None, true);
+        assert!(diff(&base, &again).judgements.is_empty());
     }
 
     #[test]

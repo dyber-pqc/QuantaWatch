@@ -87,9 +87,26 @@ pub fn make_deterministic(bom: &mut CryptoBom) {
     }
     bom.dependencies
         .sort_by(|a, b| a.reference.cmp(&b.reference));
+    for s in bom.services.iter_mut() {
+        s.properties.sort();
+        s.properties.dedup();
+    }
+    for c in bom.compositions.iter_mut() {
+        c.assemblies.sort();
+        c.dependencies.sort();
+    }
+    // Compositions keep their document order (scope vocabulary order); it is
+    // already deterministic and reads better than alphabetical.
 
-    // 2. Pinned timestamps.
+    // 2. Pinned timestamps — including each judgement annotation's date, so
+    //    the same judgements give the same bytes.
     bom.metadata.timestamp = ts;
+    for a in bom.annotations.iter_mut() {
+        a.timestamp = ts;
+        a.subjects.sort();
+    }
+    bom.annotations.sort();
+    bom.annotations.dedup();
     // The posture summary carries its own wall-clock stamp.
     bom.posture.calculated_at = ts;
 
@@ -163,6 +180,8 @@ mod tests {
         let summary = PostureEngine::summarize(&results, &[]);
         let mut b = CbomBuilder::new();
         b.ingest_scan_results(&results);
+        // With judgements: their annotation timestamps must pin too.
+        b.set_crypto_policy(crate::default_policy());
         b.build_with_posture("test", summary)
     }
 
@@ -267,6 +286,8 @@ mod tests {
         make_deterministic(&mut bom);
         assert_eq!(bom.metadata.timestamp, epoch());
         assert_eq!(bom.posture.calculated_at, epoch());
+        assert!(!bom.annotations.is_empty());
+        assert!(bom.annotations.iter().all(|a| a.timestamp == epoch()));
         // bom-ref is content-derived (the asset identity), not a random UUID.
         let lib = bom
             .components

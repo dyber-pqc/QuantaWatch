@@ -282,6 +282,11 @@ enum CbomAction {
         /// CBOM you commit, so CI can detect drift by diffing it.
         #[arg(long)]
         deterministic: bool,
+        /// Facts only: omit the lifecycle judgements (dated policy
+        /// annotations: deprecated / forbidden / replace-with / replace-by),
+        /// so each consumer can add its own under its own crypto policy.
+        #[arg(long)]
+        facts_only: bool,
     },
     /// Normalize an external CycloneDX CBOM/SBOM or SPDX 2.x JSON SBOM (e.g.
     /// IBM cbomkit output) into a QuantaWatch CBOM, with provenance
@@ -853,6 +858,7 @@ async fn async_main() -> Result<()> {
                 deps_only,
                 recursive,
                 deterministic,
+                facts_only,
             } => {
                 // Dedupe before scoring so the posture summary describes exactly
                 // the components the document lists (a library used by ten
@@ -861,6 +867,11 @@ async fn async_main() -> Result<()> {
                 let results = qw_cbom::dedupe_scan_results(&raw);
                 let summary = qw_cbom::PostureEngine::summarize(&results, &[]);
                 let mut builder = qw_cbom::CbomBuilder::new();
+                if !facts_only {
+                    // Judged under the built-in policy, attributed to the
+                    // "QuantaWatch policy evaluation" service.
+                    builder.set_crypto_policy(qw_cbom::default_policy());
+                }
                 // The builder correlates rather than drops: every manifest a
                 // library appears in becomes one of its occurrences.
                 builder.ingest_scan_results(&raw);
