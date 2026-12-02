@@ -6,19 +6,42 @@ use crate::correlate::{
     meta, normalize_location, slug, CertFacts, Inventory, KeyFacts, LibraryFacts, ProtocolFacts,
     Sighting,
 };
+use crate::coverage::{is_coverage_property, Coverage};
+use crate::governance::CryptoPolicy;
+use crate::migration_program::DeclaredAsset;
 use crate::model::*;
 use crate::posture::PostureEngine;
+use crate::semantics::{
+    annotate_ownership, default_policy, evaluate_lifecycle, judgement_annotations,
+    mark_live_keys_active, PlannedReplacement, POLICY_EVALUATION_SERVICE,
+};
 
 /// Builds a CycloneDX 1.6 CBOM from scan findings, live provider telemetry,
 /// stored finding records and imported BOMs. Every input becomes a
 /// [`Sighting`] of an asset in a correlating [`Inventory`], so the same asset
 /// seen through several sources is one component with several occurrences.
+///
+/// On build, every asset also gets its context facts — its owner from the
+/// declared `assets:` (`unassigned` when none claims it) — and the document
+/// declares which scopes were assessed and how completely (see
+/// [`crate::coverage`]). Judgements are separate: only when a policy is set
+/// ([`CbomBuilder::set_crypto_policy`]) does the build add dated, attributed
+/// lifecycle `annotations` (see [`crate::semantics`]); judgements carried by
+/// ingested documents are kept as they were made.
 pub struct CbomBuilder {
     inventory: Inventory,
     services: Vec<CryptoService>,
     /// (service bom-ref, protocol bom-ref)
     service_deps: Vec<(String, String)>,
     metadata_properties: Vec<Property>,
+    coverage: Coverage,
+    /// Policy to judge lifecycle under; `None` = facts only.
+    policy: Option<CryptoPolicy>,
+    annotator: Annotator,
+    planned: Vec<PlannedReplacement>,
+    declared: Vec<DeclaredAsset>,
+    /// Annotations carried over from ingested documents.
+    annotations: Vec<Annotation>,
 }
 
 impl CbomBuilder {
@@ -28,6 +51,12 @@ impl CbomBuilder {
             services: Vec::new(),
             service_deps: Vec::new(),
             metadata_properties: Vec::new(),
+            coverage: Coverage::new(),
+            policy: None,
+            annotator: Annotator::service(POLICY_EVALUATION_SERVICE),
+            planned: Vec::new(),
+            declared: Vec::new(),
+            annotations: Vec::new(),
         }
     }
 
@@ -37,6 +66,44 @@ impl CbomBuilder {
         &mut self.inventory
     }
 
+    /// The coverage record (for callers that know what ran: connectors,
+    /// agents, stored scan history).
+    pub fn coverage_mut(&mut self) -> &mut Coverage {
+        &mut self.coverage
+    }
+
+    /// Replace the coverage record (e.g. with [`Coverage::merge`]).
+    pub fn set_coverage(&mut self, coverage: Coverage) {
+        self.coverage = coverage;
+    }
+
+    /// Judge every algorithm, certificate, protocol and key under this policy
+    /// and record the verdicts as lifecycle annotations. An empty policy
+    /// (nothing forbidden, deprecated or targeted) means the built-in
+    /// default. Without a policy the build adds no judgements (facts only).
+    pub fn set_crypto_policy(&mut self, policy: CryptoPolicy) {
+        let empty =
+            policy.forbidden.is_empty() && policy.deprecated.is_empty() && policy.target.is_empty();
+        self.policy = Some(if empty { default_policy() } else { policy });
+    }
+
+    /// Who the lifecycle judgements are attributed to (default: the
+    /// "QuantaWatch policy evaluation" service). A tenant's own policy is
+    /// attributed to the tenant organization.
+    pub fn set_judgement_annotator(&mut self, annotator: Annotator) {
+        self.annotator = annotator;
+    }
+
+    /// Replacements the migration program has scheduled.
+    pub fn set_planned_replacements(&mut self, planned: Vec<PlannedReplacement>) {
+        self.planned = planned;
+    }
+
+    /// Declared `assets:` (business context) to resolve owners against.
+    pub fn set_declared_assets(&mut self, declared: Vec<DeclaredAsset>) {
+        self.declared = declared;
+    }
+
     /// Add a document-level `metadata.properties` entry (e.g. import provenance).
     pub fn add_metadata_property(&mut self, name: &str, value: &str) {
         self.metadata_properties.push(Property::new(name, value));
@@ -44,7 +111,10 @@ impl CbomBuilder {
 
     /// Ingest scan results. Findings are *correlated*, not dropped: a library
     /// declared in ten manifests is one component with ten occurrences.
+    /// Each result is also a run of its scanner's scope in the coverage
+    /// record.
     pub fn ingest_scan_results(&mut self, results: &[ScanResult]) {
+        self.coverage.record_scan_results(results);
         for result in results {
             for finding in &result.findings {
                 self.ingest_finding(finding, &result.scanner_id);
@@ -74,6 +144,34 @@ impl CbomBuilder {
                     purl: f.metadata.get("purl").cloned(),
                 };
                 Some(inv.add_library(&facts, &s))
+            }
+            // A crypto library found inside a container image or binary
+            // (OpenSSL, BoringSSL, Go's crypto, ...): a library component, not
+            // an algorithm, providing its catalogued algorithms plus the
+            // hybrid group it negotiates by default, if any.
+            CryptoAssetType::CryptoLibrary if is_artifact_library(source_type) => {
+                let (name, version) = artifact_library_identity(f);
+                let s = Sighting {
+                    source: if source_type == "binary" {
+                        "binary".into()
+                    } else {
+                        "container-image".into()
+                    },
+                    technique: "binary-analysis".into(),
+                    ..s
+                };
+                let facts = LibraryFacts {
+                    name,
+                    version,
+                    ecosystem: None,
+                    purl: f.metadata.get("purl").cloned(),
+                };
+                let r = inv.add_library(&facts, &s);
+                if let Some(a) = f.asset.algorithm.as_deref().filter(|a| !a.is_empty()) {
+                    let ar = inv.infer_algorithm(a, &r);
+                    inv.provide(&r, &ar);
+                }
+                Some(r)
             }
             CryptoAssetType::CryptoLibrary | CryptoAssetType::HashFunction => {
                 let name = f
@@ -182,6 +280,8 @@ impl CbomBuilder {
             );
             s.pqc_status = Some(provider.pqc_status);
             s.posture_score = Some(score);
+            let bom_ref = format!("service/{}", slug(&provider.provider_name));
+            // The protocol is used through this service at its endpoint.
             let proto = self.inventory.add_protocol(
                 &ProtocolFacts {
                     protocol_type: "tls".into(),
@@ -190,9 +290,8 @@ impl CbomBuilder {
                     algorithms: Vec::new(),
                     instance: None,
                 },
-                &s,
+                &s.via(&bom_ref),
             );
-            let bom_ref = format!("service/{}", slug(&provider.provider_name));
             self.service_deps.push((bom_ref.clone(), proto));
             self.services.push(CryptoService {
                 bom_ref,
@@ -203,6 +302,7 @@ impl CbomBuilder {
                 cipher_suite: Some(provider.cipher_suite.clone()),
                 pqc_status: provider.pqc_status,
                 posture_score: score,
+                properties: vec![Property::new(PROP_SOURCE, "ai-provider-traffic")],
             });
         }
     }
@@ -226,6 +326,9 @@ impl CbomBuilder {
                 self.services.push(s.clone());
             }
         }
+        // Judgements are dated and attributed, so another party's stay
+        // valid statements: keep them as made.
+        self.annotations.extend(bom.annotations.iter().cloned());
     }
 
     /// Build the final CBOM document with an empty posture summary.
@@ -240,7 +343,7 @@ impl CbomBuilder {
         gateway_fingerprint: &str,
         posture: PostureSummary,
     ) -> CryptoBom {
-        let (components, mut dependencies) = self.inventory.into_parts();
+        let (mut components, mut dependencies) = self.inventory.into_parts();
         for (svc, proto) in self.service_deps {
             match dependencies.iter_mut().find(|d| d.reference == svc) {
                 Some(d) if !d.depends_on.contains(&proto) => d.depends_on.push(proto),
@@ -270,6 +373,35 @@ impl CbomBuilder {
             .collect();
         dependencies.sort_by(|a, b| a.reference.cmp(&b.reference));
 
+        // Facts: evident key state, ownership context, what was assessed.
+        let mut services = self.services;
+        mark_live_keys_active(&mut components);
+        annotate_ownership(&mut components, &mut services, &self.declared);
+        // Judgements: dated, attributed annotations, apart from the facts.
+        let now = Utc::now();
+        let mut annotations = self.annotations;
+        if let Some(policy) = &self.policy {
+            let judged = evaluate_lifecycle(&components, &dependencies, policy, &self.planned);
+            annotations.extend(judgement_annotations(judged, &self.annotator, now));
+        }
+        let known_refs: std::collections::HashSet<&str> = components
+            .iter()
+            .map(|c| c.bom_ref.as_str())
+            .chain(services.iter().map(|s| s.bom_ref.as_str()))
+            .collect();
+        annotations.retain(|a| a.subjects.iter().any(|s| known_refs.contains(s.as_str())));
+        for a in annotations.iter_mut() {
+            a.subjects.retain(|s| known_refs.contains(s.as_str()));
+        }
+        annotations.sort();
+        annotations.dedup();
+        let compositions = self
+            .coverage
+            .compositions(&components, &services, &dependencies);
+        let mut metadata_properties = self.metadata_properties;
+        metadata_properties.retain(|p| !is_coverage_property(&p.name));
+        metadata_properties.extend(self.coverage.metadata_properties(&components, &services));
+
         CryptoBom {
             schema: CYCLONEDX_SCHEMA.to_string(),
             bom_format: "CycloneDX".to_string(),
@@ -296,11 +428,13 @@ impl CbomBuilder {
                         )],
                     }],
                 },
-                properties: self.metadata_properties,
+                properties: metadata_properties,
             },
             components,
-            services: self.services,
+            services,
             dependencies,
+            compositions,
+            annotations,
             posture,
             attestation: None,
         }
@@ -435,6 +569,37 @@ pub fn ecosystem_from_manifest(path: &str) -> Option<String> {
     Some(eco.to_string())
 }
 
+/// A library finding from the image / binary scanners.
+fn is_artifact_library(source_type: &str) -> bool {
+    matches!(source_type, "container_image" | "binary")
+}
+
+/// (name, version) of a library found in an image or binary: the scanner's
+/// `component` / `version` metadata, else parsed from the title
+/// (`Crypto library without PQC support: OpenSSL 3.0.13` -> `OpenSSL`,
+/// `3.0.13`), which is all a stored record keeps.
+fn artifact_library_identity(f: &Finding) -> (String, Option<String>) {
+    let version = f
+        .metadata
+        .get(meta::VERSION)
+        .cloned()
+        .filter(|v| !v.is_empty());
+    if let Some(c) = f.metadata.get("component").filter(|c| !c.is_empty()) {
+        return (c.clone(), version);
+    }
+    let title = f.asset.name.as_str();
+    let title = title.rsplit_once(": ").map(|(_, t)| t).unwrap_or(title);
+    let title = title.split(" (").next().unwrap_or(title).trim();
+    // Lowercase, like the scanner's component ids ("openssl"), so a record
+    // and a live finding of one library correlate.
+    match title.rsplit_once(' ') {
+        Some((name, v)) if v.starts_with(|c: char| c.is_ascii_digit()) => {
+            (name.trim().to_lowercase(), version.or(Some(v.to_string())))
+        }
+        _ => (title.to_lowercase(), version),
+    }
+}
+
 /// `Weak algorithm: DES` -> `DES`.
 fn algorithm_from_title(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).trim().to_string()
@@ -450,6 +615,8 @@ const RECORD_META_KEYS: &[&str] = &[
     meta::PUBLIC_KEY_ALGORITHM,
     meta::KEY_EXCHANGE_GROUP,
     meta::SOURCE,
+    meta::VERSION,
+    "component",
     "tls_version",
 ];
 
@@ -472,6 +639,8 @@ fn finding_from_record(r: &FindingRecord) -> Finding {
     }
     let source_type = match (&r.asset_type, scanner.as_str()) {
         (CryptoAssetType::CryptoLibrary, "dependency") => "dependency_file",
+        (CryptoAssetType::CryptoLibrary, "image") => "container_image",
+        (CryptoAssetType::CryptoLibrary, "binary") => "binary",
         (_, "code") => "code",
         (_, "ssh") => "ssh_endpoint",
         (_, "certificate") => "file",
@@ -737,6 +906,44 @@ mod tests {
         let back: CryptoBom = serde_json::from_value(json).unwrap();
         assert_eq!(back.services[0].tls_version.as_deref(), Some("TLS 1.3"));
         assert_eq!(back.services[0].pqc_status, PqcStatus::ClassicalSecure);
+    }
+
+    #[test]
+    fn image_library_records_become_libraries_that_provide_algorithms() {
+        let rec = FindingRecord {
+            id: "r2".into(),
+            scan_id: "s".into(),
+            category: qw_scanner::FindingCategory::PqcReady,
+            severity: qw_scanner::FindingSeverity::Info,
+            title: "PQC hybrid key exchange by default: OpenSSL 3.5.0".into(),
+            description: "d".into(),
+            asset_type: CryptoAssetType::CryptoLibrary,
+            algorithm: Some("X25519MLKEM768".into()),
+            pqc_status: PqcStatus::Hybrid,
+            location: "registry/app:1!/usr/lib/libssl.so.3".into(),
+            remediation: None,
+            created_at: Utc::now(),
+            confidence: Confidence::High,
+            evidence: vec!["Probe: image scanner".into()],
+            status: Default::default(),
+            note: None,
+        };
+        let mut b = CbomBuilder::new();
+        b.ingest_finding_records(&[rec]);
+        let bom = b.build("t");
+        let lib = bom.component("pkg:generic/openssl").expect("library");
+        assert_eq!(lib.component_type, "library");
+        assert_eq!(lib.version.as_deref(), Some("3.5.0"));
+        assert_eq!(lib.sources(), vec!["container-image"]);
+        let dep = bom
+            .dependencies
+            .iter()
+            .find(|d| d.reference == "pkg:generic/openssl")
+            .unwrap();
+        assert!(dep
+            .provides
+            .contains(&"crypto/algorithm/x25519mlkem768".to_string()));
+        assert!(bom.component("crypto/algorithm/openssl-3-5-0").is_none());
     }
 
     #[test]

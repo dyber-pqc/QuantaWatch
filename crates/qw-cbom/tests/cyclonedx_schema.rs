@@ -172,8 +172,39 @@ pub fn rich_bom() -> CryptoBom {
         ("public_key_algorithm", "RSA"),
         ("public_key_bits", "2048"),
     ];
+    // A second interface negotiating classical X25519.
+    let mut legacy = finding(
+        CryptoAssetType::TlsConnection,
+        "TLS connection to legacy.example.com",
+        Some("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+        "endpoint",
+        "legacy.example.com:443",
+        None,
+        "tls",
+        PqcStatus::ClassicalSecure,
+        &[
+            ("tls_version", "TLS 1.2"),
+            ("cipher_suite", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+            ("key_exchange_group", "X25519"),
+        ],
+    );
+    legacy.asset.protocol_version = Some("TLS 1.2".into());
+    // A crypto library found inside a container image.
+    let image_lib = finding(
+        CryptoAssetType::CryptoLibrary,
+        "PQC hybrid key exchange by default: OpenSSL 3.5.0",
+        Some("X25519MLKEM768"),
+        "container_image",
+        "registry.example/app:1.0!/usr/lib/libssl.so.3",
+        None,
+        "image",
+        PqcStatus::Hybrid,
+        &[("component", "openssl"), ("version", "3.5.0")],
+    );
     let findings = vec![
         tls,
+        legacy,
+        image_lib,
         finding(
             CryptoAssetType::Certificate,
             "Certificate for CN=api.example.com, O=Example",
@@ -279,7 +310,7 @@ pub fn rich_bom() -> CryptoBom {
         ),
     ];
     let results = vec![ScanResult {
-        scanner_id: "mixed".into(),
+        scanner_id: "tls".into(),
         target_id: "t".into(),
         started_at: Utc::now(),
         completed_at: Utc::now(),
@@ -316,12 +347,182 @@ pub fn rich_bom() -> CryptoBom {
             size: Some(2048),
             spki_sha256: Some(spki.clone()),
             id: Some("https://vault.example/keys/api".into()),
-            state: Some("active".into()),
+            state: Some("Enabled".into()),
             ..Default::default()
         },
         &kv,
     );
+    // Context facts: who owns what.
+    b.set_declared_assets(vec![migration_program::DeclaredAsset {
+        id: "payments-api".into(),
+        address: "api.example.com:443".into(),
+        environment: "production".into(),
+        application: Some("payments-api".into()),
+        criticality: Some("critical".into()),
+        owner: Some("payments-team".into()),
+        ..Default::default()
+    }]);
+    // Judgements: the default policy, plus one scheduled replacement.
+    b.set_crypto_policy(default_policy());
+    b.set_planned_replacements(vec![PlannedReplacement {
+        location: "api.example.com:443".into(),
+        current_algorithm: "RSA-SHA256".into(),
+        target_algorithm: "ML-DSA-65".into(),
+        wave: Some("w5-leaf-certs".into()),
+        replace_by: chrono::NaiveDate::from_ymd_opt(2030, 12, 31),
+    }]);
+    // Coverage beyond the scan results: a key-vault listing and the image scan.
+    b.coverage_mut().assess("kms", Aggregate::Complete);
+    b.coverage_mut().record_run("images", false);
     b.build_with_posture("fp-test", posture)
+}
+
+#[test]
+fn rich_cbom_answers_interface_lifecycle_owner_and_coverage_questions() {
+    let bom = rich_bom();
+    let doc = bom.to_cyclonedx_value();
+
+    // 1. Which interfaces use X25519? Every occurrence names its interface.
+    let x = bom.component("crypto/algorithm/x25519").expect("X25519");
+    let uses: Vec<&str> = x
+        .occurrences()
+        .iter()
+        .filter_map(|o| o.additional_context.as_deref())
+        .filter_map(|c| c.split("usedBy=").nth(1))
+        .collect();
+    assert!(!uses.is_empty());
+    assert!(uses.iter().all(|u| u.starts_with("crypto/protocol/")));
+    assert!(x
+        .occurrences()
+        .iter()
+        .any(|o| o.location == "legacy.example.com:443"));
+    // ...and algorithms only implied by a library say so, at lower confidence.
+    let inferred = bom.component("crypto/algorithm/chacha20-poly1305").unwrap();
+    assert!(inferred
+        .properties
+        .iter()
+        .any(|p| p.name == PROP_PROVENANCE && p.value == "inferred-from-library:pkg:cargo/ring"));
+    assert!(inferred.occurrences().is_empty());
+    assert!(
+        inferred.evidence.as_ref().unwrap().identity[0]
+            .confidence
+            .unwrap()
+            < 0.4
+    );
+
+    // 3. Provider: the image's OpenSSL is a library that provides algorithms.
+    let openssl = bom.component("pkg:generic/openssl").expect("image library");
+    assert_eq!(openssl.component_type, "library");
+    assert_eq!(openssl.version.as_deref(), Some("3.5.0"));
+    let mlkem = bom.component("crypto/algorithm/x25519mlkem768").unwrap();
+    assert!(mlkem
+        .properties
+        .iter()
+        .any(|p| p.name == PROP_PROVIDED_BY && p.value == "pkg:generic/openssl"));
+    // Owner: declared assets resolve; everything else says unassigned.
+    let cert = bom
+        .component(&format!("crypto/certificate/sha256:{}", "3c".repeat(32)))
+        .unwrap();
+    let owner = |c: &CryptoComponent| semantics::prop(&c.properties, PROP_OWNER).map(String::from);
+    assert_eq!(owner(cert).as_deref(), Some("payments-team"));
+    assert_eq!(owner(openssl).as_deref(), Some("unassigned"));
+    assert!(bom
+        .services
+        .iter()
+        .all(|s| s.properties.iter().any(|p| p.name == PROP_OWNER)));
+
+    // 2. Lifecycle: judgements are annotations, not component properties.
+    assert!(bom
+        .components
+        .iter()
+        .all(|c| c.properties.iter().all(|p| !p.name.contains("lifecycle"))));
+    let judged = semantics::judgements_by_subject(&bom);
+    let of = |r: &str| {
+        judged
+            .iter()
+            .find(|((_, s), _)| s == r)
+            .map(|(_, j)| j.clone())
+            .unwrap()
+    };
+    let cj = of(&cert.bom_ref);
+    assert_eq!(cj.lifecycle, "replacement-planned");
+    assert_eq!(cj.replace_with.as_deref(), Some("ML-DSA-65"));
+    assert_eq!(cj.replace_by.as_deref(), Some("2030-12-31"));
+    assert_eq!(cj.migration_wave.as_deref(), Some("w5-leaf-certs"));
+    assert_eq!(of("crypto/algorithm/md5").lifecycle, "forbidden");
+    assert_eq!(of("crypto/algorithm/ml-kem-768").lifecycle, "active");
+    // Key state is a fact, in the CycloneDX field, normalized to its enum.
+    let key = bom
+        .component(&format!("crypto/key/sha256:{}", "5d".repeat(32)))
+        .unwrap();
+    let rcm = key
+        .crypto_properties
+        .as_ref()
+        .unwrap()
+        .related_crypto_material_properties
+        .as_ref()
+        .unwrap();
+    assert_eq!(rcm.state.as_deref(), Some("active"));
+    assert!(doc["annotations"].as_array().unwrap().iter().all(|a| {
+        a["timestamp"].is_string()
+            && a["annotator"]["service"]["name"] == "QuantaWatch policy evaluation"
+    }));
+
+    // 4. Coverage: one composition per scope.
+    let comp = |s: &str| {
+        bom.compositions
+            .iter()
+            .find(|c| c.bom_ref.as_deref() == Some(&format!("composition/scope/{s}")))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(comp("tls").aggregate, "complete");
+    assert!(comp("tls")
+        .assemblies
+        .iter()
+        .any(|r| r.starts_with("crypto/protocol/tls-1.2/")));
+    assert_eq!(comp("kms").aggregate, "complete");
+    assert_eq!(comp("images").aggregate, "incomplete");
+    assert_eq!(comp("keystores").aggregate, "unknown");
+    assert!(comp("keystores").assemblies.is_empty());
+    let meta = |n: &str| {
+        bom.metadata
+            .properties
+            .iter()
+            .find(|p| p.name == n)
+            .map(|p| p.value.clone())
+            .unwrap()
+    };
+    assert!(meta("quantawatch:coverage:notAssessedScopes").contains("keystores"));
+    assert!(!meta("quantawatch:coverage:notAssessedCategories").contains("key-storage"));
+    assert_valid(&doc);
+
+    // Facts only: no judgements, still valid.
+    let facts = bom.clone().into_facts_only();
+    assert!(facts.annotations.is_empty());
+    assert_valid(&facts.to_cyclonedx_value());
+}
+
+#[test]
+fn merged_coverage_and_judgements_validate() {
+    // A deps-only inventory merged with a full one: the scopes only one of
+    // them assessed become incomplete.
+    let mut deps = CbomBuilder::new();
+    deps.coverage_mut().record_run("dependencies", true);
+    let deps = deps.build("cli");
+    let merged = merge_cboms(&[rich_bom(), deps], "gw");
+    let agg = |s: &str| {
+        merged
+            .compositions
+            .iter()
+            .find(|c| c.bom_ref.as_deref() == Some(&format!("composition/scope/{s}")))
+            .map(|c| c.aggregate.clone())
+            .unwrap()
+    };
+    assert_eq!(agg("tls"), "incomplete");
+    assert_eq!(agg("keystores"), "unknown");
+    assert!(!merged.annotations.is_empty(), "judgements carried as made");
+    assert_valid(&merged.to_cyclonedx_value());
 }
 
 #[test]

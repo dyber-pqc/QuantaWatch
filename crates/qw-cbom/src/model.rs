@@ -33,6 +33,33 @@ pub const PROP_POSTURE_SCORE: &str = "quantawatch:postureScore";
 /// e.g. `tls-endpoint`, `kubernetes-secret`, `aws-acm`, `import:cbomkit`.
 pub const PROP_SOURCE: &str = "quantawatch:source";
 
+// ---------------------------------------------------------------------------
+// Facts the CycloneDX 1.6 component model has no field for: provenance,
+// implementation, ownership context. Documented in [`crate::semantics`]
+// (judgements such as lifecycle are *not* properties: they are dated
+// `annotations`) and [`crate::coverage`] (document-level completeness).
+// ---------------------------------------------------------------------------
+
+/// Per-component property (repeated): how the asset is known —
+/// `observed` (a scanner / connector / agent saw it in use) or
+/// `inferred-from-library:<library bom-ref>` (only implied by a library's
+/// catalogued capabilities; never seen in use).
+pub const PROP_PROVENANCE: &str = "quantawatch:provenance";
+/// Per-algorithm property (repeated): `bom-ref` of a library component that
+/// provides (implements) the algorithm — the reverse of that library's
+/// `dependencies[].provides` edge.
+pub const PROP_PROVIDED_BY: &str = "quantawatch:providedBy";
+/// Who operates the deployed asset (from the `assets:` business context), or
+/// `unassigned`. Repeated when the asset is shared.
+pub const PROP_OWNER: &str = "quantawatch:owner";
+/// Application / service the asset serves, or `unassigned`. Repeated when shared.
+pub const PROP_APPLICATION: &str = "quantawatch:application";
+/// Business criticality of the most critical application the asset serves:
+/// `critical` | `high` | `medium` | `low` | `unknown`.
+pub const PROP_CRITICALITY: &str = "quantawatch:criticality";
+/// Deployment environment (e.g. `production`), or `unknown`. Repeated when shared.
+pub const PROP_ENVIRONMENT: &str = "quantawatch:environment";
+
 fn default_schema() -> String {
     CYCLONEDX_SCHEMA.to_string()
 }
@@ -57,6 +84,18 @@ pub struct CryptoBom {
     /// algorithms (`provides`), service -> protocol.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<Dependency>,
+    /// What was assessed and how completely (CycloneDX `compositions`): one
+    /// entry per discovery scope, so an absent asset reads as "not assessed"
+    /// or "assessed, none found" rather than as silence. See
+    /// [`crate::coverage`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compositions: Vec<Composition>,
+    /// Judgements about the inventory (CycloneDX `annotations`): dated,
+    /// attributed verdicts such as an asset's lifecycle under a crypto policy,
+    /// kept apart from the observed facts in `components`. See
+    /// [`crate::semantics`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<Annotation>,
     /// Posture summary, serialized as the document's `quantawatch:posture:*`
     /// properties.
     #[serde(
@@ -88,6 +127,14 @@ impl CryptoBom {
             o.remove("x-quantawatch-attestation");
         }
         v
+    }
+
+    /// Drop every judgement (`annotations`), leaving only observed facts and
+    /// their context: what a supplier publishes so each consuming
+    /// organization can add its own dated judgements.
+    pub fn into_facts_only(mut self) -> Self {
+        self.annotations.clear();
+        self
     }
 }
 /// A signed attestation quote over the CBOM, binding the inventory to the
@@ -333,7 +380,7 @@ pub struct ToolInfo {
     pub properties: Vec<Property>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrganizationalEntity {
     pub name: String,
 }
@@ -709,6 +756,79 @@ pub struct Dependency {
     pub provides: Vec<String>,
 }
 
+/// CycloneDX `compositions[]` entry: how complete the inventory of the
+/// listed `assemblies` (components found) and the `dependencies` relationships
+/// of the listed refs is.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Composition {
+    #[serde(rename = "bom-ref", default, skip_serializing_if = "Option::is_none")]
+    pub bom_ref: Option<String>,
+    /// `complete` | `incomplete` | `incomplete_*` | `unknown` | `not_specified`.
+    pub aggregate: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assemblies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
+}
+
+/// CycloneDX `annotations[]` entry: a dated statement by an annotator about
+/// the `subjects` (bom-refs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Annotation {
+    #[serde(rename = "bom-ref", default, skip_serializing_if = "Option::is_none")]
+    pub bom_ref: Option<String>,
+    pub subjects: Vec<String>,
+    pub annotator: Annotator,
+    pub timestamp: DateTime<Utc>,
+    pub text: String,
+}
+
+/// CycloneDX annotator: exactly one of an organization or a service (the two
+/// forms QuantaWatch emits).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Annotator {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<OrganizationalEntity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<AnnotatorService>,
+}
+
+/// The minimal CycloneDX service that made an annotation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AnnotatorService {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+impl Annotator {
+    pub fn organization(name: &str) -> Self {
+        Annotator {
+            organization: Some(OrganizationalEntity { name: name.into() }),
+            service: None,
+        }
+    }
+
+    pub fn service(name: &str) -> Self {
+        Annotator {
+            organization: None,
+            service: Some(AnnotatorService {
+                name: name.into(),
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            }),
+        }
+    }
+
+    /// The annotator's display name.
+    pub fn name(&self) -> &str {
+        self.organization
+            .as_ref()
+            .map(|o| o.name.as_str())
+            .or_else(|| self.service.as_ref().map(|s| s.name.as_str()))
+            .unwrap_or("unknown")
+    }
+}
+
 /// A live endpoint service (AI provider API). Its TLS facts serialize as
 /// `quantawatch:*` properties; the negotiated protocol is a separate
 /// `protocol` component the service depends on.
@@ -723,6 +843,19 @@ pub struct CryptoService {
     pub cipher_suite: Option<String>,
     pub pqc_status: PqcStatus,
     pub posture_score: f64,
+    /// Additional `quantawatch:*` properties (discovery source, owner, ...).
+    pub properties: Vec<Property>,
+}
+
+impl CryptoService {
+    /// Discovery sources (`quantawatch:source`) that saw this service.
+    pub fn sources(&self) -> Vec<&str> {
+        self.properties
+            .iter()
+            .filter(|p| p.name == PROP_SOURCE)
+            .map(|p| p.value.as_str())
+            .collect()
+    }
 }
 
 const PROP_TLS_VERSION: &str = "quantawatch:tlsVersion";
@@ -752,6 +885,7 @@ impl From<CryptoService> for WireService {
         }
         properties.push(Property::new(PROP_PQC_STATUS, s.pqc_status.to_string()));
         properties.push(Property::new(PROP_POSTURE_SCORE, fmt_num(s.posture_score)));
+        properties.extend(s.properties);
         WireService {
             bom_ref: s.bom_ref,
             name: s.name,
@@ -764,7 +898,7 @@ impl From<CryptoService> for WireService {
 
 impl From<WireService> for CryptoService {
     fn from(w: WireService) -> Self {
-        let (ext, _) = split_ext(
+        let (ext, rest) = split_ext(
             w.properties,
             &[
                 PROP_TLS_VERSION,
@@ -789,6 +923,7 @@ impl From<WireService> for CryptoService {
                 .get(PROP_POSTURE_SCORE)
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0),
+            properties: rest,
         }
     }
 }

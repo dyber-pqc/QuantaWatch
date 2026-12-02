@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:0487fb93-3c09-52fb-8082-4fe3f921b279",
+  "serialNumber": "urn:uuid:d9e69616-dbde-5e3c-8267-f929f6d34507",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -29,7 +29,25 @@
           ]
         }
       ]
-    }
+    },
+    "properties": [
+      {
+        "name": "quantawatch:coverage:assessedScopes",
+        "value": "dependencies"
+      },
+      {
+        "name": "quantawatch:coverage:notAssessedScopes",
+        "value": "tls,ssh,passive,certificate-files,pki,code,images,binaries,keystores,kms,cloud,data-at-rest,host-agent"
+      },
+      {
+        "name": "quantawatch:coverage:assessedCategories",
+        "value": "software-libraries"
+      },
+      {
+        "name": "quantawatch:coverage:notAssessedCategories",
+        "value": "network-protocols,certificates,source-code,key-storage,data-at-rest"
+      }
+    ]
   },
   "components": [
     {
@@ -57,6 +75,21 @@
         },
         "oid": "2.16.840.1.101.3.4.1.6"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -65,6 +98,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -93,6 +150,21 @@
         },
         "oid": "2.16.840.1.101.3.4.1.46"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -101,6 +173,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -124,6 +220,21 @@
           "nistQuantumSecurityLevel": 1
         }
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/argon2"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -132,6 +243,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/argon2"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/argon2"
         }
       ]
     },
@@ -159,6 +294,26 @@
         },
         "oid": "1.2.840.113549.1.9.16.3.18"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/chacha20poly1305"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -167,6 +322,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/chacha20poly1305"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/chacha20poly1305"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -193,6 +380,26 @@
         },
         "oid": "1.3.132.1.12"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/p256"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -201,6 +408,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/p256"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/p256"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -227,6 +466,21 @@
         },
         "oid": "1.3.132.1.12"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/p384"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -235,6 +489,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/p384"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/p384"
         }
       ]
     },
@@ -262,6 +540,26 @@
         },
         "oid": "1.2.840.10045.2.1"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/p256"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -270,6 +568,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/p256"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/p256"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -297,6 +627,21 @@
         },
         "oid": "1.2.840.10045.2.1"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/p384"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -305,6 +650,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/p384"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/p384"
         }
       ]
     },
@@ -332,6 +701,26 @@
         },
         "oid": "1.3.101.112"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -340,6 +729,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/jsonwebtoken"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -365,6 +786,26 @@
         },
         "oid": "1.2.840.113549.2.9"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/hmac"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -373,6 +814,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/hmac"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/hmac"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/jsonwebtoken"
         }
       ]
     },
@@ -400,6 +873,21 @@
         },
         "oid": "2.16.840.1.101.3.4.3.17"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-dsa"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -408,6 +896,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-dsa"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-dsa"
         }
       ]
     },
@@ -435,6 +947,21 @@
         },
         "oid": "2.16.840.1.101.3.4.3.18"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-dsa"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -443,6 +970,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-dsa"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-dsa"
         }
       ]
     },
@@ -470,6 +1021,21 @@
         },
         "oid": "2.16.840.1.101.3.4.3.19"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-dsa"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -478,6 +1044,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-dsa"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-dsa"
         }
       ]
     },
@@ -505,6 +1095,21 @@
         },
         "oid": "2.16.840.1.101.3.4.4.3"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-kem"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -513,6 +1118,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-kem"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-kem"
         }
       ]
     },
@@ -540,6 +1169,21 @@
         },
         "oid": "2.16.840.1.101.3.4.4.1"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-kem"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -548,6 +1192,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-kem"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-kem"
         }
       ]
     },
@@ -575,6 +1243,21 @@
         },
         "oid": "2.16.840.1.101.3.4.4.2"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ml-kem"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -583,6 +1266,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "100"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ml-kem"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ml-kem"
         }
       ]
     },
@@ -609,6 +1316,21 @@
         },
         "oid": "1.2.840.113549.1.1.10"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -617,6 +1339,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -642,6 +1388,26 @@
         },
         "oid": "2.16.840.1.101.3.4.2.1"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/sha2"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -650,6 +1416,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/sha2"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/sha2"
         }
       ]
     },
@@ -675,6 +1473,26 @@
         },
         "oid": "2.16.840.1.101.3.4.2.2"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/sha2"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -683,6 +1501,38 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/sha2"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/sha2"
         }
       ]
     },
@@ -708,6 +1558,21 @@
         },
         "oid": "2.16.840.1.101.3.4.2.3"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/sha2"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -716,6 +1581,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/sha2"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/sha2"
         }
       ]
     },
@@ -741,6 +1630,21 @@
         },
         "oid": "1.2.840.10045.4.3.2"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -749,6 +1653,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/jsonwebtoken"
         }
       ]
     },
@@ -775,6 +1703,21 @@
         },
         "oid": "1.2.840.113549.1.1.11"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -783,6 +1726,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/jsonwebtoken"
         }
       ]
     },
@@ -808,6 +1775,21 @@
         },
         "oid": "2.16.840.1.101.3.4.2.8"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/sha3"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -816,6 +1798,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/sha3"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/sha3"
         }
       ]
     },
@@ -841,6 +1847,21 @@
         },
         "oid": "2.16.840.1.101.3.4.2.10"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/sha3"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -849,6 +1870,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/sha3"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/sha3"
         }
       ]
     },
@@ -875,6 +1920,21 @@
         },
         "oid": "1.3.101.110"
       },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/rustls"
+              }
+            ]
+          }
+        ]
+      },
       "properties": [
         {
           "name": "quantawatch:pqcStatus",
@@ -883,6 +1943,30 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/rustls"
         }
       ]
     },
@@ -920,6 +2004,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -961,6 +2061,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1008,6 +2124,22 @@
           "value": "60"
         },
         {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
           "name": "quantawatch:source",
           "value": "dependency-manifest"
         }
@@ -1047,6 +2179,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1094,6 +2242,22 @@
           "value": "100"
         },
         {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
           "name": "quantawatch:source",
           "value": "dependency-manifest"
         }
@@ -1139,6 +2303,22 @@
           "value": "100"
         },
         {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
           "name": "quantawatch:source",
           "value": "dependency-manifest"
         }
@@ -1178,6 +2358,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1223,6 +2419,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1272,6 +2484,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1327,6 +2555,22 @@
           "value": "60"
         },
         {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
           "name": "quantawatch:source",
           "value": "dependency-manifest"
         }
@@ -1370,6 +2614,22 @@
         {
           "name": "quantawatch:postureScore",
           "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
         },
         {
           "name": "quantawatch:source",
@@ -1465,6 +2725,157 @@
         "crypto/algorithm/sha3-256",
         "crypto/algorithm/sha3-512"
       ]
+    }
+  ],
+  "compositions": [
+    {
+      "bom-ref": "composition/scope/tls",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/ssh",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/passive",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/certificate-files",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/pki",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/dependencies",
+      "aggregate": "complete",
+      "assemblies": [
+        "pkg:cargo/argon2",
+        "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/hmac",
+        "pkg:cargo/jsonwebtoken",
+        "pkg:cargo/ml-dsa",
+        "pkg:cargo/ml-kem",
+        "pkg:cargo/p256",
+        "pkg:cargo/p384",
+        "pkg:cargo/rustls",
+        "pkg:cargo/sha2",
+        "pkg:cargo/sha3"
+      ]
+    },
+    {
+      "bom-ref": "composition/scope/code",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/images",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/binaries",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/keystores",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/kms",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/cloud",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/data-at-rest",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/scope/host-agent",
+      "aggregate": "unknown"
+    },
+    {
+      "bom-ref": "composition/library-capabilities",
+      "aggregate": "incomplete",
+      "dependencies": [
+        "pkg:cargo/argon2",
+        "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/hmac",
+        "pkg:cargo/jsonwebtoken",
+        "pkg:cargo/ml-dsa",
+        "pkg:cargo/ml-kem",
+        "pkg:cargo/p256",
+        "pkg:cargo/p384",
+        "pkg:cargo/rustls",
+        "pkg:cargo/sha2",
+        "pkg:cargo/sha3"
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "subjects": [
+        "crypto/algorithm/aes-128-gcm",
+        "crypto/algorithm/aes-256-gcm",
+        "crypto/algorithm/argon2id",
+        "crypto/algorithm/chacha20-poly1305",
+        "crypto/algorithm/hmac-sha256",
+        "crypto/algorithm/ml-dsa-44",
+        "crypto/algorithm/ml-dsa-65",
+        "crypto/algorithm/ml-dsa-87",
+        "crypto/algorithm/ml-kem-1024",
+        "crypto/algorithm/ml-kem-512",
+        "crypto/algorithm/ml-kem-768",
+        "crypto/algorithm/sha-256",
+        "crypto/algorithm/sha-384",
+        "crypto/algorithm/sha-512",
+        "crypto/algorithm/sha3-256",
+        "crypto/algorithm/sha3-512"
+      ],
+      "annotator": {
+        "service": {
+          "name": "QuantaWatch policy evaluation",
+          "version": "0.1.8"
+        }
+      },
+      "timestamp": "1970-01-01T00:00:00Z",
+      "text": "{\"type\":\"quantawatch:lifecycle/v1\",\"summary\":\"Permitted under policy quantawatch-default\",\"lifecycle\":\"active\",\"policyStatus\":\"compliant\",\"policy\":{\"name\":\"quantawatch-default\",\"version\":\"50151333eead6c5b\",\"deadline\":\"2035-01-01\"}}"
+    },
+    {
+      "subjects": [
+        "crypto/algorithm/ecdh-p256",
+        "crypto/algorithm/ecdh-p384",
+        "crypto/algorithm/x25519"
+      ],
+      "annotator": {
+        "service": {
+          "name": "QuantaWatch policy evaluation",
+          "version": "0.1.8"
+        }
+      },
+      "timestamp": "1970-01-01T00:00:00Z",
+      "text": "{\"type\":\"quantawatch:lifecycle/v1\",\"summary\":\"Deprecated under policy quantawatch-default; replace with X25519MLKEM768 by 2035-01-01\",\"lifecycle\":\"deprecated\",\"policyStatus\":\"deprecated\",\"policy\":{\"name\":\"quantawatch-default\",\"version\":\"50151333eead6c5b\",\"deadline\":\"2035-01-01\"},\"replaceWith\":\"X25519MLKEM768\",\"replaceBy\":\"2035-01-01\"}"
+    },
+    {
+      "subjects": [
+        "crypto/algorithm/ecdsa-p256",
+        "crypto/algorithm/ecdsa-p384",
+        "crypto/algorithm/ed25519",
+        "crypto/algorithm/rsassa-pss",
+        "crypto/algorithm/sha256withecdsa",
+        "crypto/algorithm/sha256withrsa"
+      ],
+      "annotator": {
+        "service": {
+          "name": "QuantaWatch policy evaluation",
+          "version": "0.1.8"
+        }
+      },
+      "timestamp": "1970-01-01T00:00:00Z",
+      "text": "{\"type\":\"quantawatch:lifecycle/v1\",\"summary\":\"Deprecated under policy quantawatch-default; replace with ML-DSA-65 by 2035-01-01\",\"lifecycle\":\"deprecated\",\"policyStatus\":\"deprecated\",\"policy\":{\"name\":\"quantawatch-default\",\"version\":\"50151333eead6c5b\",\"deadline\":\"2035-01-01\"},\"replaceWith\":\"ML-DSA-65\",\"replaceBy\":\"2035-01-01\"}"
     }
   ],
   "properties": [
