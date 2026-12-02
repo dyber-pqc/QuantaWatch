@@ -22,3 +22,6 @@ serde_json.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 hex.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+chrono.workspace = true
+serde.workspace = true

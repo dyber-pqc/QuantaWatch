@@ -92,7 +92,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - **Signed CBOM + attestation** &mdash; export a CycloneDX CBOM with an ML-DSA-65
   attestation quote binding the inventory to a signing key, optionally bound to
   a real **TPM 2.0 quote** of the host's boot measurements
-  (`attestation.provider: tpm2`).
+  (`attestation.provider: tpm2`). `qw tpm-enroll` certifies the TPM's
+  attestation key: the endorsement-key certificate is checked against the TPM
+  vendor's CA, and credential activation proves the key is in that TPM.
 - **Signed evidence packs** and a **board report** for auditors.
 - **SLOs as code** &mdash; `GET /api/slos?gate=1` returns HTTP 422 when a
   policy objective is breached, so a CI job fails on posture regressions.
@@ -201,7 +203,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-store`](crates/qw-store/) | Tenant-scoped persistence: embedded SQLite, or shared PostgreSQL / FortressQL for multiple replicas |
 | [`qw-graph`](crates/qw-graph/) | Quantum attack-path engine: crypto security graph + HNDL kill-chains |
 | [`qw-pki`](crates/qw-pki/) | Local hybrid CA: Ed25519 X.509 leaf + ML-DSA-65 binding |
-| [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm) and offline quote verifier |
+| [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm), offline quote verifier, EK certificate chain check and credential activation |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
 | [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`, `verify-evidence`, `verify-attestation` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
@@ -253,6 +255,12 @@ cargo run -p qw-cli -- verify ./audit/audit.jsonl --public-key ./keys/gateway_pu
 # tpm2 provider, also the TPM 2.0 quote (AK, nonce, PCR digest, ECDSA signature)
 # and that its AK matches the one named in the signed measurements
 cargo run -p qw-cli -- verify-attestation ./cbom.json
+
+# TPM attestation key certification (tpm2 provider): check the TPM's EK
+# certificate against vendor CAs, prove the AK is in that TPM, and keep the
+# record; then require every CBOM quote to come from that AK
+cargo run -p qw-cli -- tpm-enroll --gateway https://gateway:9091 --ek-roots ./tpm-vendor-cas/
+cargo run -p qw-cli -- verify-attestation ./cbom.json --enrollment tpm-enrollment.json
 
 # Signed evidence pack
 cargo run -p qw-cli -- verify-evidence ./evidence.json
@@ -352,15 +360,28 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Attestation: real TPM 2.0, not yet EK-certified.** With
+- **Attestation: real TPM 2.0 with EK certification, with limits.** With
   `attestation.provider: tpm2` the CBOM quote is ML-DSA-65 signed **and**
   bound to a genuine TPM 2.0 quote of PCRs 0-7 (Windows TBS or Linux
-  `/dev/tpmrm0`), verified offline by `qw verify-attestation`. The attestation
-  key is a restricted, TPM-resident key in the endorsement hierarchy, but it is
-  not yet certified against the TPM vendor's endorsement-key certificate, so
-  verifiers pin its fingerprint on first use. AWS Nitro / SEV-SNP / TDX
-  reports are not wired in. The default provider is still software
-  (`software-ml-dsa-65`), and every provider reports its actual type.
+  `/dev/tpmrm0`), verified offline by `qw verify-attestation`. `qw tpm-enroll`
+  certifies the attestation key: the EK certificate must chain to a TPM vendor
+  CA you supply, and credential activation proves the key is in that TPM.
+  CI runs that end to end against swtpm. Limits:
+  - It covers the standard RSA 2048 and ECC P-256 EKs. High-range EKs, such as
+    swtpm's P-384 one, are not supported.
+  - No vendor CA bundle ships with QuantaWatch; use e.g. Microsoft's
+    `TrustedTpm.cab`.
+  - Firmware TPMs often keep no EK certificate in the TPM; pass `--ek-cert`.
+  - On Windows, TPM Base Services blocks credential activation for ordinary
+    accounts, so the gateway must run elevated or as a LocalSystem service.
+    Reading the EK certificates of a real Infineon SLB 9672 has been verified;
+    activation on hardware has not yet been run.
+  - PCR values are signed and reported, but not compared against reference
+    measurements.
+
+  Without enrollment, verifiers pin the AK fingerprint on first use. AWS Nitro,
+  SEV-SNP and TDX reports are not wired in. The default provider is still
+  software (`software-ml-dsa-65`), and every provider reports its actual type.
 - **Detection is pattern + heuristic based by default; the bundled classifier
   is small.** The regex / heuristic detectors catch known phrasings,
   obfuscation, and paraphrased overrides. A trained classifier ships with

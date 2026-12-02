@@ -17,9 +17,11 @@
 //! CBOM quote (`qualifyingData = SHA-256(quote payload)`), so a CBOM
 //! attestation is both post-quantum signed and anchored in hardware.
 //!
-//! What this does **not** do yet: certify the AK against the TPM's
-//! endorsement-key certificate (credential activation with a verifier). Until
-//! then a verifier should pin the AK fingerprint on first use.
+//! [`ek`] certifies the AK: the TPM's endorsement-key (EK) certificate is
+//! checked against TPM vendor CAs, and credential activation
+//! (`TPM2_MakeCredential` / `TPM2_ActivateCredential`) proves the AK is
+//! resident in that same TPM. The result is a [`TpmEnrollment`] a verifier
+//! keeps and checks quotes against.
 //!
 //! The marshalling follows the TCG TPM 2.0 Library spec, Part 2 (structures)
 //! and Part 3 (commands); only the handful of structures needed are
@@ -29,19 +31,42 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod client;
+pub mod ek;
 
-pub use client::{produce_quote, Tpm};
+pub use client::{activate_credential, produce_quote, read_endorsement, Tpm};
+pub use ek::{
+    begin_enrollment, finish_enrollment, verify_ek_certificate, ActivationChallenge,
+    ActivationResponse, EkCertVerdict, EkEntry, EkInfo, EkKind, EkTrustStore, TpmEnrollment,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TpmError {
     #[error("TPM device unavailable: {0}")]
     Unavailable(String),
-    #[error("TPM command {command} failed: response code 0x{code:08x}")]
+    #[error("TPM command {command} failed: response code 0x{code:08x}{}", blocked_hint(*code))]
     Command { command: &'static str, code: u32 },
     #[error("malformed TPM structure: {0}")]
     Malformed(String),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// TBS_E_COMMAND_BLOCKED: Windows TPM Base Services refused the command.
+pub const TBS_COMMAND_BLOCKED: u32 = 0x8028_0400;
+
+fn blocked_hint(code: u32) -> &'static str {
+    if code == TBS_COMMAND_BLOCKED {
+        " (blocked by Windows TPM Base Services for this account: run as an administrator or as a service under LocalSystem)"
+    } else {
+        ""
+    }
+}
+
+impl TpmError {
+    /// The OS refused to pass the command to the TPM (Windows TBS policy).
+    pub fn is_blocked(&self) -> bool {
+        matches!(self, TpmError::Command { code, .. } if *code == TBS_COMMAND_BLOCKED)
+    }
 }
 
 // ---- TPM 2.0 constants (Part 2) ----

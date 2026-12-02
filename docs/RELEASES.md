@@ -169,8 +169,46 @@ digest, and that the AK is the one named in the ML-DSA-signed measurements
 (so the hardware quote cannot be stripped or swapped for another TPM's). The
 AK lives in the endorsement hierarchy, so it is stable across reboots: record
 the printed **TPM AK fingerprint** once and compare it on every later
-verification. (Certifying the AK against the TPM vendor's endorsement-key
-certificate is the remaining step.)
+verification, or certify it once as described next.
+
+### Certifying the AK against the TPM's EK certificate
+
+A pinned fingerprint only says "the same TPM as last time". To establish that
+the AK is in a **genuine TPM from a known vendor**, enroll it once:
+
+```bash
+qw tpm-enroll --gateway https://<gateway>:9091 --ek-roots ./tpm-vendor-cas/ \
+  -o tpm-enrollment.json          # admin API token: --token or QW_API_TOKEN
+qw verify-attestation cbom.json --enrollment tpm-enrollment.json
+```
+
+`tpm-enroll` does two things:
+
+1. **Checks the EK certificate.** It reads the TPM manufacturer's EK
+   certificate from TPM NV, verifies its chain to a root CA in `--ek-roots`,
+   and checks that the certified key is the EK this TPM derives.
+2. **Runs credential activation.** It encrypts a random secret to that EK,
+   bound to the AK's name (`TPM2_MakeCredential`). Only a TPM that holds both
+   keys can recover it (`TPM2_ActivateCredential`).
+
+The record it writes holds the AK fingerprint and the verified EK certificate
+details. With `--enrollment`, verification fails unless the quote came from
+that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
+
+- **Vendor CAs.** QuantaWatch does not bundle TPM vendor CAs; you decide what
+  to trust. `--ek-roots` takes a file or a directory of DER or PEM
+  certificates. Self-signed ones are trust anchors and the rest are
+  intermediates. The extracted `RootCA` and `IntermediateCA` folders of
+  Microsoft's `TrustedTpm.cab` work as-is.
+- **Firmware TPMs.** Intel PTT and AMD fTPM often keep no EK certificate in
+  NV; Windows downloads it from the vendor. Export it on the machine (as
+  administrator: `Get-TpmEndorsementKeyInfo`) and pass `--ek-cert <file>`.
+- **Windows.** TPM Base Services blocks `TPM2_ActivateCredential` for ordinary
+  accounts (`0x80280400`). Run the gateway elevated or as a service under
+  LocalSystem when enrolling.
+- **Supported EKs.** The standard RSA 2048 and ECC P-256 EKs (TCG templates
+  L-1 / L-2) are supported. High-range EKs (for example swtpm's ECC P-384) are
+  not.
 
 ## Maintainer: crates.io and npm publishing
 

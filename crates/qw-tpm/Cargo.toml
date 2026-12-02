@@ -4,11 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Minimal TPM 2.0 quote client and offline quote verifier for QuantaWatch attestation"
+description = "Minimal TPM 2.0 quote client, EK certificate verification and credential activation for QuantaWatch attestation"
 
 [dependencies]
 serde = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"] }
 sha2 = "0.10"
+hmac = "0.12"
+aes = "0.8"
+rsa = { version = "0.9", default-features = false, features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+x509-parser = { version = "0.16", features = ["verify"] }
+
+[dev-dependencies]
+rcgen = "0.13"
+p256 = { version = "0.13", features = ["pkcs8", "ecdh"] }

@@ -343,6 +343,16 @@ fn admin_routes() -> Router<AppState> {
             get(crate::admin::cbom::get_attestation),
         )
         .route("/api/cbom/download", get(crate::admin::cbom::download_cbom))
+        // TPM AK certification (provider tpm2): EK certificates + credential
+        // activation for `qw tpm-enroll`.
+        .route(
+            "/api/cbom/tpm/endorsement",
+            get(crate::admin::cbom::get_tpm_endorsement),
+        )
+        .route(
+            "/api/cbom/tpm/activate",
+            post(crate::admin::cbom::activate_tpm_credential),
+        )
         .route(
             "/api/cbom/components",
             get(crate::admin::cbom::list_components),

@@ -25,7 +25,9 @@ resilience:
 #   tpm2          - REAL hardware root of trust: the machine's TPM 2.0 signs a
 #                   quote of PCRs 0-7 bound to the ML-DSA-65 CBOM quote (Windows
 #                   via TBS, Linux via /dev/tpmrm0). Verify offline with
-#                   `qw verify-attestation`; pin the reported TPM AK fingerprint.
+#                   `qw verify-attestation`; certify the TPM AK against the TPM
+#                   vendor's EK certificate once with `qw tpm-enroll` (on
+#                   Windows the gateway must run elevated for that step).
 #                   Falls back to software (with a warning) if no TPM is usable.
 #   nitro | sev-snp | tdx - reserved for other hardware backends
 #                   (fall back to software until wired)

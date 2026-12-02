@@ -270,9 +270,12 @@ jobs:
           ls -la agent-reports
           QW_AGENT_REPORTS="$PWD/agent-reports" cargo test -p qw-gateway classifies_real_agent_reports -- --nocapture
 
-  # TPM 2.0 attestation against a software TPM (swtpm): create the endorsement
-  # AK, quote PCRs 0-7, read PCRs, verify offline - the same wire protocol a
-  # physical TPM speaks via /dev/tpmrm0 or Windows TBS.
+  # TPM 2.0 attestation against a software TPM (swtpm), provisioned the way a
+  # TPM manufacturer provisions hardware: an RSA EK certificate in NV signed by
+  # a CA (root + intermediate). Create the endorsement AK, quote PCRs 0-7,
+  # verify offline; then certify the AK - EK certificate chain + credential
+  # activation - through qw-tpm, the gateway admin API and `qw tpm-enroll`.
+  # Same wire protocol a physical TPM speaks via /dev/tpmrm0 or Windows TBS.
   tpm-attestation:
     name: TPM 2.0 attestation (swtpm)
     runs-on: ubuntu-latest
@@ -293,19 +296,25 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Start swtpm
+      - name: Start swtpm with EK certificates
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq swtpm >/dev/null
-          mkdir -p "$RUNNER_TEMP/tpm"
-          swtpm socket --tpm2 --tpmstate dir="$RUNNER_TEMP/tpm" \
-            --server type=tcp,port=2321 --ctrl type=tcp,port=2322 \
-            --flags not-need-init,startup-clear --daemon
+          sudo apt-get update -qq && sudo apt-get install -y -qq swtpm swtpm-tools >/dev/null
+          mkdir -p "$RUNNER_TEMP/tpm" "$RUNNER_TEMP/ek-roots"
+          swtpm_setup --create-config-files skip-if-exist
+          swtpm_setup --tpm2 --tpmstate "$RUNNER_TEMP/tpm"             --create-ek-cert --create-platform-cert --lock-nvram
+          ca="${XDG_CONFIG_HOME:-$HOME/.config}/var/lib/swtpm-localca"
+          cp "$ca/swtpm-localca-rootca-cert.pem" "$ca/issuercert.pem" "$RUNNER_TEMP/ek-roots/"
+          swtpm socket --tpm2 --tpmstate dir="$RUNNER_TEMP/tpm"             --server type=tcp,port=2321 --ctrl type=tcp,port=2322             --flags not-need-init,startup-clear --daemon
           sleep 1
 
-      - name: Quote and verify against swtpm
+      - name: Quote, certify and verify against swtpm
         env:
           QW_TEST_TPM: swtpm:127.0.0.1:2321
-        run: cargo test -p qw-tpm -- --nocapture
+          QW_TEST_EK_ROOTS: ${{ runner.temp }}/ek-roots
+        run: |
+          cargo test -p qw-tpm -- --nocapture --test-threads=1
+          cargo test -p qw-gateway --test integration_test tpm_enrollment -- --nocapture
+          cargo run -q -p qw-cli -- tpm-enroll --device "$QW_TEST_TPM"             --ek-roots "$QW_TEST_EK_ROOTS" -o "$RUNNER_TEMP/tpm-enrollment.json"
 
   dashboard-build:
     name: Dashboard Build

@@ -359,3 +359,93 @@ async fn bundled_ml_model_blocks_paraphrased_injection() {
         "benign prompt blocked: {body}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// TPM AK certification endpoints (`qw tpm-enroll`)
+// ---------------------------------------------------------------------------
+
+async fn admin_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(v) => {
+            req = req.header("content-type", "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// Without the tpm2 provider there is nothing to enroll.
+#[tokio::test]
+async fn tpm_enrollment_endpoints_need_the_tpm2_provider() {
+    let app = build_admin_router(test_state().await);
+    let (status, body) = admin_json(&app, "GET", "/api/cbom/tpm/endorsement", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("tpm2"));
+}
+
+/// Against a real or simulated TPM (QW_TEST_TPM, e.g. swtpm:127.0.0.1:2321):
+/// the gateway reports its AK and EKs, answers a challenge made for its AK,
+/// and refuses one made for another key.
+#[tokio::test]
+async fn tpm_enrollment_endpoints_activate_credentials() {
+    let Ok(device) = std::env::var("QW_TEST_TPM") else {
+        return;
+    };
+    let state = test_state_with(|c| {
+        c.attestation.provider = "tpm2".into();
+        c.attestation.tpm_device = device.clone();
+    })
+    .await;
+    let app = build_admin_router(state);
+    let (status, info) = admin_json(&app, "GET", "/api/cbom/tpm/endorsement", None).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let info: qw_tpm::EkInfo = serde_json::from_value(info).unwrap();
+    assert_eq!(info.hierarchy, "endorsement");
+    let ak = hex::decode(&info.ak_public).unwrap();
+
+    for entry in &info.endorsement_keys {
+        let ek = qw_tpm::ek::EkPublic::parse(&hex::decode(&entry.public).unwrap()).unwrap();
+        for (name, should_open) in [
+            (qw_tpm::object_name(&ak), true),
+            (qw_tpm::object_name(b"some other key"), false),
+        ] {
+            let secret = qw_tpm::sha256(b"gateway activation test");
+            let (blob, enc) = qw_tpm::ek::make_credential(&ek, &name, &secret).unwrap();
+            let challenge = qw_tpm::ActivationChallenge {
+                ek_kind: entry.kind,
+                credential_blob: hex::encode(blob),
+                encrypted_secret: hex::encode(enc),
+            };
+            let (status, body) = admin_json(
+                &app,
+                "POST",
+                "/api/cbom/tpm/activate",
+                Some(serde_json::to_value(&challenge).unwrap()),
+            )
+            .await;
+            if should_open {
+                assert_eq!(status, StatusCode::OK, "{} EK: {body}", entry.kind);
+                assert_eq!(body["secret"], hex::encode(secret));
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{} EK: {body}",
+                    entry.kind
+                );
+            }
+        }
+    }
+}

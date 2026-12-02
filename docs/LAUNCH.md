@@ -34,9 +34,11 @@ publish.
 - [x] **Attestation is labelled honestly** in code and UI. Every provider
       reports its actual type: `software-ml-dsa-65` by default, or
       `tpm2-ml-dsa-65` when a real TPM 2.0 quote is attached (AK pinned by
-      fingerprint, not yet EK-certified). Nitro / SEV-SNP / TDX are not claimed.
+      fingerprint, or certified against the TPM's EK certificate with
+      `qw tpm-enroll`). Nitro / SEV-SNP / TDX are not claimed.
 - [ ] **Re-read the README "Honest status" section** and confirm every limitation
-      still holds (TPM AK not EK-certified, no bundled ML model, cloud coverage
+      still holds (EK certification: no bundled vendor CAs, Windows needs an
+      elevated gateway, high-range EKs unsupported; small bundled ML model; cloud coverage
       gaps, unsigned Windows artifacts, crates / npm pending registry tokens).
 
 ## 3. Auditability artifacts

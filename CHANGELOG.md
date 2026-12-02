@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added since 0.1.8 — TPM attestation key certification
+
+- **EK certificate chain + credential activation.** `qw tpm-enroll` certifies
+  the `tpm2` provider's attestation key. It reads the TPM's EK certificates
+  from NV (RSA 2048 `0x01C00002`, ECC P-256 `0x01C0000A`) and verifies the
+  chain against the TPM vendor CA certificates you supply (a file or
+  directory, e.g. Microsoft's `TrustedTpm.cab` extracted). It checks that the
+  certified key is the EK this TPM derives, then runs
+  `TPM2_MakeCredential` / `TPM2_ActivateCredential` to prove the AK is in that
+  TPM. It works over the gateway admin API (`GET /api/cbom/tpm/endorsement`,
+  `POST /api/cbom/tpm/activate`) or directly on a local TPM (`--device`), and
+  writes an enrollment record. `qw verify-attestation --enrollment` then
+  requires the CBOM's TPM quote to come from that certified AK.
+- CI provisions swtpm with an EK certificate under a root and intermediate
+  CA, and runs the enrollment through `qw-tpm`, the gateway API and the CLI.
+- Windows: a TPM Base Services refusal (`0x80280400`) is reported as such, with
+  the fix (run elevated, or as a LocalSystem service).
+
 ### Cryptographic Posture Management
 
 - **Scanners** — TLS endpoints, X.509 certificates, dependency manifests
@@ -42,8 +60,8 @@ per-release changes are listed below.
 
 - **Attestation** — pluggable provider: `software` (self-signed),
   `synthetic-tpm` (demonstrates a hardware-style AK → platform-CA certificate
-  chain) and `tpm2` (real TPM 2.0 quote over the signed CBOM; the AK is pinned
-  by fingerprint, not yet chained to the TPM vendor's EK certificate).
+  chain) and `tpm2` (real TPM 2.0 quote over the signed CBOM; `qw tpm-enroll`
+  certifies the AK against the TPM vendor's EK certificate).
 - **Signed evidence packs** and a board report; independent CLI verifiers
   (`qw verify-evidence`, `qw verify-attestation`).
 - **SLOs as code** with a CI gate; alerting; Prometheus `/metrics`; SIEM export
@@ -61,7 +79,7 @@ per-release changes are listed below.
   PostgreSQL / FortressQL store for multiple replicas.
 - Docker, Helm chart, and Terraform deployment artifacts.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
-  `verify-evidence`, `verify-attestation`, `version`.
+  `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
 ## [0.1.8] - 2026-12-01
 

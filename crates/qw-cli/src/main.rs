@@ -89,6 +89,39 @@ enum Commands {
     VerifyAttestation {
         /// Path to the CBOM JSON (from /api/cbom or /api/cbom/download)
         path: PathBuf,
+        /// TPM enrollment record from `qw tpm-enroll`: require the TPM quote to
+        /// come from that certified attestation key
+        #[arg(long)]
+        enrollment: Option<PathBuf>,
+    },
+    /// Certify a gateway's TPM attestation key: verify the TPM's endorsement-key
+    /// (EK) certificate against TPM vendor CAs, then prove with credential
+    /// activation that the AK lives in that TPM. Writes an enrollment record
+    /// for `qw verify-attestation --enrollment`.
+    TpmEnroll {
+        /// Gateway admin API base URL (e.g. https://gateway:9091), for a
+        /// gateway running with attestation.provider: tpm2
+        #[arg(long)]
+        gateway: Option<String>,
+        /// Or enroll a local TPM directly: auto, tbs, /dev/tpmrm0, swtpm:HOST:PORT
+        #[arg(long)]
+        device: Option<String>,
+        /// TPM vendor CA certificates (file or directory, DER or PEM), e.g. the
+        /// extracted RootCA and IntermediateCA folders of Microsoft's TrustedTpm.cab
+        #[arg(long)]
+        ek_roots: PathBuf,
+        /// EK certificate to use when the TPM holds none in NV (firmware TPMs)
+        #[arg(long)]
+        ek_cert: Option<PathBuf>,
+        /// Admin API token (or set QW_API_TOKEN)
+        #[arg(long)]
+        token: Option<String>,
+        /// Accept a self-signed gateway TLS certificate
+        #[arg(long)]
+        insecure: bool,
+        /// Where to write the enrollment record
+        #[arg(short, long, default_value = "tpm-enrollment.json")]
+        output: PathBuf,
     },
     /// Sign a file with ML-DSA-65 (post-quantum). Signs the file's SHA3-256
     /// digest; writes a hex signature and prints the signer's public key.
@@ -219,6 +252,149 @@ fn load_audit_export(
             .collect();
         Ok((entries, Vec::new()))
     }
+}
+
+/// `qw tpm-enroll`: certify a TPM attestation key against the TPM's EK
+/// certificate, over the gateway admin API or directly on a local TPM.
+async fn tpm_enroll(
+    gateway: Option<String>,
+    device: Option<String>,
+    ek_roots: PathBuf,
+    ek_cert: Option<PathBuf>,
+    token: Option<String>,
+    insecure: bool,
+    output: PathBuf,
+) -> Result<()> {
+    println!("QuantaWatch TPM Enrollment");
+    println!("==========================");
+    let store = qw_tpm::EkTrustStore::load(&ek_roots).map_err(|e| anyhow::anyhow!(e))?;
+    println!(
+        "  Trust store:   {} root CA(s), {} intermediate CA(s) from {}",
+        store.roots.len(),
+        store.intermediates.len(),
+        ek_roots.display()
+    );
+    let ek_cert = match &ek_cert {
+        Some(p) => Some(
+            qw_tpm::ek::certs_from_bytes(&std::fs::read(p)?)
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("{}: no certificate found", p.display()))?,
+        ),
+        None => None,
+    };
+
+    // The machine under enrollment: a gateway (admin API) or a local TPM.
+    let token = token.or_else(|| std::env::var("QW_API_TOKEN").ok());
+    let remote = match (&gateway, &device) {
+        (Some(url), None) => Some((
+            reqwest::Client::builder()
+                .danger_accept_invalid_certs(insecure)
+                .build()?,
+            url.trim_end_matches('/').to_string(),
+        )),
+        (None, Some(_)) => None,
+        _ => anyhow::bail!("pass exactly one of --gateway URL or --device SPEC"),
+    };
+    async fn api<T: serde::de::DeserializeOwned>(
+        req: reqwest::RequestBuilder,
+        token: &Option<String>,
+    ) -> Result<T> {
+        let req = match token {
+            Some(t) => req.bearer_auth(t),
+            None => req,
+        };
+        let resp = req.send().await?;
+        let status = resp.status();
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!(
+                "{status}: {}",
+                body["error"].as_str().unwrap_or("request failed")
+            );
+        }
+        Ok(serde_json::from_value(body)?)
+    }
+
+    let (info, source): (qw_tpm::EkInfo, String) = match (&remote, &device) {
+        (Some((client, base)), _) => (
+            api(
+                client.get(format!("{base}/api/cbom/tpm/endorsement")),
+                &token,
+            )
+            .await?,
+            base.clone(),
+        ),
+        (None, Some(dev)) => (
+            qw_tpm::read_endorsement(dev).map_err(|e| anyhow::anyhow!("{e}"))?,
+            dev.clone(),
+        ),
+        _ => unreachable!(),
+    };
+    println!("  Machine:       {source} (TPM via {})", info.device);
+    println!(
+        "  TPM vendor:    {}",
+        info.manufacturer.as_deref().unwrap_or("unknown")
+    );
+    let ak_fp = hex::encode(qw_tpm::sha256(
+        &hex::decode(&info.ak_public).map_err(|_| anyhow::anyhow!("bad akPublic"))?,
+    ));
+    println!("  AK:            {ak_fp} ({} hierarchy)", info.hierarchy);
+    for ek in &info.endorsement_keys {
+        let desc = match &ek.certificate {
+            Some(c) => qw_tpm::ek::describe_certificate(&hex::decode(c).unwrap_or_default()),
+            None => "no certificate in TPM NV".into(),
+        };
+        println!("  {:<15}{desc}", format!("{} EK:", ek.kind));
+    }
+
+    let (challenge, pending) = qw_tpm::begin_enrollment(&info, &store, ek_cert.as_deref(), &source)
+        .map_err(|e| anyhow::anyhow!("EK certificate check failed: {e}"))?;
+    println!(
+        "  EK cert:       VALID ({} EK) — chain: {}",
+        challenge.ek_kind,
+        pending.ek_certificate().chain.join(" -> ")
+    );
+    let response: qw_tpm::ActivationResponse = match (&remote, &device) {
+        (Some((client, base)), _) => {
+            api(
+                client
+                    .post(format!("{base}/api/cbom/tpm/activate"))
+                    .json(&challenge),
+                &token,
+            )
+            .await?
+        }
+        (None, Some(dev)) => qw_tpm::ActivationResponse {
+            secret: hex::encode(
+                qw_tpm::activate_credential(dev, &challenge)
+                    .map_err(|e| anyhow::anyhow!("credential activation: {e}"))?,
+            ),
+        },
+        _ => unreachable!(),
+    };
+    let mut record =
+        qw_tpm::finish_enrollment(pending, &response).map_err(|e| anyhow::anyhow!(e))?;
+    record.enrolled_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    std::fs::write(&output, serde_json::to_string_pretty(&record)? + "\n")?;
+    println!("  Activation:    OK — the AK is resident in the TPM that owns this EK");
+    println!();
+    println!(
+        "ENROLLED — AK {} is certified by a TPM EK certificate chaining to '{}'.",
+        record.ak_fingerprint,
+        record
+            .ek_certificate
+            .chain
+            .last()
+            .map(String::as_str)
+            .unwrap_or("?")
+    );
+    println!(
+        "Record written to {}; verify CBOMs with `qw verify-attestation <cbom.json> --enrollment {}`.",
+        output.display(),
+        output.display()
+    );
+    Ok(())
 }
 
 async fn async_main() -> Result<()> {
@@ -458,7 +634,31 @@ async fn async_main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Commands::VerifyAttestation { path } => {
+        Commands::TpmEnroll {
+            gateway,
+            device,
+            ek_roots,
+            ek_cert,
+            token,
+            insecure,
+            output,
+        } => {
+            tpm_enroll(gateway, device, ek_roots, ek_cert, token, insecure, output).await?;
+        }
+        Commands::VerifyAttestation { path, enrollment } => {
+            let enrollment: Option<qw_tpm::TpmEnrollment> = match &enrollment {
+                Some(p) => {
+                    let text = std::fs::read_to_string(p)?;
+                    let e: qw_tpm::TpmEnrollment =
+                        serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                            .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+                    if e.format != qw_tpm::ek::ENROLLMENT_FORMAT {
+                        anyhow::bail!("{}: not a QuantaWatch TPM enrollment record", p.display());
+                    }
+                    Some(e)
+                }
+                None => None,
+            };
             println!("QuantaWatch CBOM Attestation Verifier");
             println!("=====================================");
             let content = std::fs::read_to_string(&path)?;
@@ -552,6 +752,19 @@ async fn async_main() -> Result<()> {
                 (r, _) => r,
             };
             let tpm_ok = !matches!(tpm_result, Some(Err(_)));
+            // With an enrollment record, the quote must come from the AK that
+            // was certified against the TPM's EK certificate.
+            let enroll_result: Option<Result<(), String>> =
+                enrollment.as_ref().map(|e| match &tpm_result {
+                    Some(Ok(v)) if v.ak_fingerprint == e.ak_fingerprint => Ok(()),
+                    Some(Ok(v)) => Err(format!(
+                        "quote was made by TPM AK {} but the enrolled AK is {}",
+                        v.ak_fingerprint, e.ak_fingerprint
+                    )),
+                    Some(Err(_)) => Err("the TPM quote did not verify".into()),
+                    None => Err("the CBOM carries no TPM quote".into()),
+                });
+            let enroll_ok = !matches!(enroll_result, Some(Err(_)));
 
             println!(
                 "  Type:          {}",
@@ -609,13 +822,41 @@ async fn async_main() -> Result<()> {
                 }
                 Some(Err(e)) => println!("  TPM quote:     INVALID — {e}"),
             }
-            println!();
-            if digest_ok && sig_ok && chain_ok && tpm_ok {
-                if matches!(tpm_result, Some(Ok(_))) {
+            match (&enroll_result, &enrollment) {
+                (Some(Ok(())), Some(e)) => {
+                    let c = &e.ek_certificate;
                     println!(
-                        "VERIFIED — the CBOM is authentically attested (ML-DSA-65), unmodified, and \
-                         bound to a genuine TPM 2.0 quote. Pin the TPM AK fingerprint above."
+                        "  TPM AK cert:   CERTIFIED — enrolled {} via the {} EK; certificate chains to '{}'",
+                        e.enrolled_at,
+                        e.ek_kind,
+                        c.chain.last().map(String::as_str).unwrap_or("?")
                     );
+                    if let Some(m) = &c.tpm_model {
+                        println!(
+                            "  TPM model:     {m} ({})",
+                            c.tpm_manufacturer.as_deref().unwrap_or("?")
+                        );
+                    }
+                }
+                (Some(Err(err)), _) => println!("  TPM AK cert:   NOT ENROLLED — {err}"),
+                _ => {}
+            }
+            println!();
+            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok {
+                if matches!(tpm_result, Some(Ok(_))) {
+                    if enrollment.is_some() {
+                        println!(
+                            "VERIFIED — the CBOM is authentically attested (ML-DSA-65), unmodified, \
+                             and bound to a TPM 2.0 quote from an attestation key certified against \
+                             the TPM vendor's endorsement-key certificate."
+                        );
+                    } else {
+                        println!(
+                            "VERIFIED — the CBOM is authentically attested (ML-DSA-65), unmodified, \
+                             and bound to a genuine TPM 2.0 quote. Pin the TPM AK fingerprint above, \
+                             or certify it with `qw tpm-enroll` and pass --enrollment."
+                        );
+                    }
                     return Ok(());
                 }
                 let rooted = matches!(chain_result, Some(Ok(_)));

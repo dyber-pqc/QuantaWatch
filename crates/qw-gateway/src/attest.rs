@@ -15,8 +15,9 @@
 //!
 //! * [`Tpm2Attestor`] — a **real** TPM 2.0: the ML-DSA-65 quote is bound, as
 //!   the TPM nonce, to a `TPM2_Quote` of PCRs 0-7 signed by a restricted,
-//!   TPM-resident attestation key (see `qw_tpm`). Remaining step: certify that
-//!   AK against the TPM's endorsement-key certificate.
+//!   TPM-resident attestation key (see `qw_tpm`). `qw tpm-enroll` certifies
+//!   that AK: the TPM's endorsement-key certificate is checked against the TPM
+//!   vendor's CA, and credential activation proves the AK is in that TPM.
 //!
 //! The synthetic provider builds an AK chain with an in-process platform CA
 //! (a faithful *model* of the flow, honestly labelled `synthetic-tpm-*`).
@@ -50,6 +51,18 @@ pub trait Attestor: Send + Sync {
     /// A hardware quote bound to `nonce` (= SHA-256 of the signed quote
     /// payload). Only the `tpm2` provider produces one.
     fn hardware_quote(&self, _nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
+        None
+    }
+    /// The TPM's AK, endorsement keys and EK certificates, so a verifier can
+    /// certify the AK (`qw tpm-enroll`). Only the `tpm2` provider has them.
+    fn tpm_endorsement(&self) -> Option<Result<qw_tpm::EkInfo, String>> {
+        None
+    }
+    /// Answer a verifier's credential-activation challenge with the TPM.
+    fn tpm_activate(
+        &self,
+        _challenge: &qw_tpm::ActivationChallenge,
+    ) -> Option<Result<Vec<u8>, String>> {
         None
     }
 }
@@ -128,6 +141,17 @@ impl Attestor for Tpm2Attestor {
              certificate, so pin its fingerprint on first use.",
             self.hierarchy
         )
+    }
+    fn tpm_endorsement(&self) -> Option<Result<qw_tpm::EkInfo, String>> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        Some(qw_tpm::read_endorsement(&self.device).map_err(|e| e.to_string()))
+    }
+    fn tpm_activate(
+        &self,
+        challenge: &qw_tpm::ActivationChallenge,
+    ) -> Option<Result<Vec<u8>, String>> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        Some(qw_tpm::activate_credential(&self.device, challenge).map_err(|e| e.to_string()))
     }
     fn hardware_quote(&self, nonce: &[u8]) -> Option<qw_tpm::TpmQuote> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());

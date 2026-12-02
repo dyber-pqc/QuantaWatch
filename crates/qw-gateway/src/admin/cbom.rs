@@ -87,6 +87,54 @@ fn attest(state: &AppState, bom: &CryptoBom) -> Attestation {
     }
 }
 
+const NOT_TPM2: &str = "TPM enrollment needs attestation.provider: tpm2";
+
+/// The TPM's AK, endorsement keys and EK certificates (provider `tpm2`), the
+/// first step of `qw tpm-enroll`.
+pub async fn get_tpm_endorsement(State(state): State<AppState>) -> axum::response::Response {
+    let attestor = state.attestor.clone();
+    match tokio::task::spawn_blocking(move || attestor.tpm_endorsement()).await {
+        Ok(Some(Ok(info))) => Json(json!(info)).into_response(),
+        Ok(Some(Err(e))) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": NOT_TPM2 }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Answer a credential-activation challenge with the TPM: the TPM returns the
+/// secret only if the challenge was made for its EK *and* this gateway's AK.
+pub async fn activate_tpm_credential(
+    State(state): State<AppState>,
+    Json(challenge): Json<qw_tpm::ActivationChallenge>,
+) -> axum::response::Response {
+    let attestor = state.attestor.clone();
+    match tokio::task::spawn_blocking(move || attestor.tpm_activate(&challenge)).await {
+        Ok(Some(Ok(secret))) => Json(json!(qw_tpm::ActivationResponse {
+            secret: hex::encode(secret)
+        }))
+        .into_response(),
+        Ok(Some(Err(e))) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": NOT_TPM2 }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn get_cbom(State(state): State<AppState>) -> impl IntoResponse {
     Json(json!(build_cbom(&state)))
 }

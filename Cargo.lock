@@ -5254,6 +5254,7 @@ name = "qw-cli"
 version = "0.1.8"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "hex",
  "qw-audit",
@@ -5262,6 +5263,8 @@ dependencies = [
  "qw-scanner",
  "qw-store",
  "qw-tpm",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -5493,11 +5496,17 @@ dependencies = [
 name = "qw-tpm"
 version = "0.1.8"
 dependencies = [
+ "aes",
  "hex",
+ "hmac",
  "p256",
+ "rand_core 0.6.4",
+ "rcgen",
+ "rsa",
  "serde",
  "sha2",
  "thiserror 2.0.18",
+ "x509-parser",
 ]
 
 [[package]]
