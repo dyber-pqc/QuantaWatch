@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added since 0.1.8 — CBOM profiles, context and assurance
+
+- **Unambiguous CBOM:** occurrences name the interface each algorithm is used
+  through; algorithms inferred from a library are marked as such; each
+  algorithm names its providing library; owner, application, criticality and
+  environment on every asset (`unassigned` when unknown); CycloneDX
+  `compositions` state what was and wasn't assessed.
+- **Facts vs. judgements:** policy verdicts are dated, attributed CycloneDX
+  `annotations`; `qw cbom export --facts-only` / `GET /api/cbom?facts=1`.
+- **Interface records and CBOM profiles:** per-interface records with the PKI
+  Consortium CBOM WG's PQC-migration questions; `qw cbom validate --profile`,
+  `qw cbom interfaces`, `qw cbom profiles`, `POST /api/cbom/validate`,
+  `GET /api/interfaces` and an Interfaces dashboard page. Rules follow the WG's
+  draft (`pkic/cbom@6938d23`, MIT); deleting any required fact fails exactly
+  one named rule.
+- **CMDB context:** ServiceNow connector and CSV/JSON import
+  (`/api/context/cmdb`).
+- **Module assurance:** new `qw-assurance` crate, `qw assurance` and
+  `/api/assurance` (FIPS 140 / CMVP, CAVP, Common Criteria, EUCC).
+
 ### Added since 0.1.8 — discovery, CBOM, migration and hardware
 
 - **Container image and binary discovery** (`qw scan image|binary`): crypto

@@ -82,6 +82,10 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   directory) to see the TLS versions, ciphers, key-exchange groups (including
   hybrid ML-KEM) and certificates actually negotiated on the wire, without
   probing anything.
+- **CMDB context** &mdash; a ServiceNow connector (or a CSV/JSON export from any
+  CMDB or architecture tool) fills in owner, application, business service,
+  environment and criticality for discovered assets, with provenance; anything
+  set in `assets:` config wins.
 - **Hardware facts** &mdash; a Redfish connector reads BMC and system firmware
   inventory; the host agent reports CPU crypto extensions, firmware, TPM and
   Secure Boot state (see *Hardware upgrade engine* below).
@@ -145,6 +149,25 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   secret, ACM, keystore, host agent) becomes one asset with every sighting
   listed. `qw cbom import | merge | diff` (and the matching API) ingest other
   tools' CBOMs and CycloneDX/SPDX SBOMs and fail CI on crypto regressions.
+- **Facts and judgements kept apart** &mdash; the CBOM records observed facts:
+  the interface each algorithm is used through, the library that provides it,
+  the asset's owner and context, and a CycloneDX `compositions` statement of
+  what was and wasn't assessed, so a missing item reads as "not assessed", not
+  "absent". Policy verdicts (deprecated, replace with ML-DSA-65 by a date,
+  migration wave) are dated, attributed CycloneDX `annotations`;
+  `--facts-only` exports a pure-fact CBOM a supplier can publish.
+- **Per-interface migration profile** &mdash; one record per interface (TLS,
+  SSH, PKCS#11, keys at rest, ...) answering the PKI Consortium CBOM Profiles
+  Working Group's questions: PQC capability per purpose, how to enable it,
+  what blocks it, peer constraints, module assurance and key generation. The
+  dashboard's Interfaces page and `qw cbom interfaces` show next step and who
+  acts (you, you then peers, supplier, hardware). `qw cbom validate --profile
+  baseline|pqc-migration` checks a CBOM rule by rule against the working
+  group's **draft** profiles and fails a named rule for each missing fact.
+- **Module assurance** &mdash; `qw assurance` and `GET /api/assurance` match the
+  crypto libraries and HSMs QuantaWatch finds to FIPS 140-2/140-3 (CMVP), CAVP,
+  Common Criteria and EUCC certificates, claiming validation only on an exact
+  version / FIPS-build / platform match.
 - **Signed CBOM + attestation** &mdash; the CBOM carries an ML-DSA-65
   attestation quote, optionally bound to a hardware root of trust:
   - a **TPM 2.0 quote** of the host's boot measurements (`tpm2`). `qw tpm-enroll`
@@ -266,9 +289,10 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-pki`](crates/qw-pki/) | Local hybrid CA: Ed25519 X.509 leaf + ML-DSA-65 binding |
 | [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm), offline quote verifier, EK certificate chain check (low- and high-range templates), credential activation and PCR reference values |
 | [`qw-tee`](crates/qw-tee/) | AWS Nitro Enclaves and AMD SEV-SNP evidence collection and offline verification against pinned vendor roots |
+| [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`), `posture`, `cbom` (export/import/merge/diff), `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`), `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -483,6 +507,18 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   v1.85, BMC firmware) come back unknown until you add facts or overrides.
   The agents' PowerShell 7 and macOS hardware paths haven't been run on real
   machines yet.
+- **CBOM profiles track a draft.** The PKI Consortium CBOM Profiles Working
+  Group's rules are unreleased drafts (we follow `pkic/cbom@6938d23`); our
+  profiles are implementations of those drafts, and our `pqc-migration`
+  profile also accepts deployment-stage records. In a real estate many
+  per-interface answers are still "unknown" (for example the implementing
+  library unless an `implementation:` tag names it), so tenant CBOMs often
+  won't conform yet. There's no JWS/JWT discovery source.
+- **Module assurance is a curated snapshot.** It holds 74 certificates across
+  31 module families (NIST CMVP has thousands); absence from it is not evidence
+  a module is unvalidated, and the scanners don't yet report FIPS-build signals,
+  so most real findings stay "candidate". The ServiceNow connector is tested
+  against a mock instance, not a live one.
 - **Migration program.** Burn-down history starts when snapshots begin (no
   backfill from older scans), and the interop canary is advisory: it is not
   yet a hard gate on a wave's entry criteria.
