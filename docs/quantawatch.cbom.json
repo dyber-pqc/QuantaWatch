@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:cf213d21-619f-5f84-a471-ef17e42fc0b0",
+  "serialNumber": "urn:uuid:97435824-7fc7-53e5-8ea2-89ce0d1e259c",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -20,7 +20,7 @@
             "name": "Dyber, Inc."
           },
           "name": "QuantaWatch",
-          "version": "0.1.10",
+          "version": "0.1.11",
           "properties": [
             {
               "name": "quantawatch:gatewayFingerprint",
@@ -2928,7 +2928,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.10"
+          "version": "0.1.11"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",
@@ -2943,7 +2943,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.10"
+          "version": "0.1.11"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",
@@ -2961,7 +2961,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.10"
+          "version": "0.1.11"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",

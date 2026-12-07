@@ -63,6 +63,75 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.11] - 2026-12-08
+
+### Added — model-signature verification
+
+- OpenSSF model-signing / Sigstore bundles are verified, not just read:
+  the DSSE signature (ECDSA P-256 / P-384 / P-521, Ed25519), the signer, and
+  every file of the model against the signed in-toto manifest (root digest,
+  per-file and per-shard SHA-256, missing files, files not covered by the
+  signature). Signers are trusted through a public key you supply
+  (`model_signing sign key`), a chain to a CA root you supply
+  (`sign certificate`), or Sigstore keyless: the Fulcio certificate chained
+  to the bundled public-good trusted root at the Rekor integrated time, the
+  Rekor v1 signed entry timestamp, the RFC 9162 inclusion proof and signed
+  checkpoint, and an entry body that names this payload, signature and
+  certificate. Optional identity and OIDC-issuer policy.
+- `qw verify-model <dir>` (exit 0 only when verified, `--json`); `qw aibom`
+  gains `--model-key`, `--model-ca`, `--sigstore-trusted-root`,
+  `--no-sigstore`, `--model-identity`, `--model-issuer`,
+  `--model-max-bytes`; the scanner reads the same settings from
+  `ai_model.verify`.
+- Model findings carry `signature_verified`
+  (`verified|failed|unverifiable|not_checked`), `signature_verification`,
+  `signature_method` and `signature_issuer`; a failed verification raises a
+  High finding. Not checked: the Fulcio SCT, RFC 3161 timestamps, Rekor v2
+  entries and revocation.
+- Tested against bundles produced by the `model_signing` 1.1.1 CLI (key and
+  certificate methods) and a real Sigstore keyless signature from
+  sigstore/model-transparency.
+
+### Added — Intel TDX attestation
+
+- `attestation.provider: tdx` binds the ML-DSA-65 CBOM quote to a TDX DCAP
+  quote (v4/v5) collected through Linux configfs-tsm, verified offline
+  against the pinned Intel SGX Provisioning Certification Root CA (SHA-256
+  `44a0196b...74d3`): PCK chain, QE report signature and attestation-key
+  binding, Intel's TD quoting-enclave identity, quote signature and the
+  REPORT_DATA binding. `qw verify-attestation` cross-checks the signed
+  `tdx-mrtd` / `tdx-rtmr*` measurements; `--tdx-chain` adds PCK CAs.
+- Intel TCB collateral (TCB Info, QE identity TCB levels) and CRLs are not
+  evaluated; verdicts report `tcb_status: not_evaluated`.
+- SEV-SNP collection falls back to configfs-tsm when `/dev/sev-guest` is
+  unavailable.
+
+### Added — module-assurance registers
+
+- An embedded index of the NIST CMVP (active, historical, revoked; FIPS
+  140-1/2/3), CMVP Modules In Process / Implementation Under Test, Common
+  Criteria (active and archived) and EUCC registers, retrieved 2026-12-07
+  (12,904 entries, ~405 KiB compressed), sits behind the curated library.
+- Lookups the curated library cannot answer return "listed", "listed
+  (historical / revoked)", "in process", "similar names only" or "not listed
+  as of <date>"; a register listing never counts as a validation claim.
+  `qw assurance --register <file>` and `assurance.register_path` load a newer
+  index; `tools/assurance/build_snapshot.py --register-out` rebuilds it.
+
+### Added — live integration tests
+
+- `Live integrations` workflow and `crates/qw-gateway/tests/live.rs`: the
+  Kubernetes connector runs against a real kind cluster on every push to
+  `main`; AWS (GitHub OIDC temporary credentials), Azure and GCP run against
+  real accounts, and SEV-SNP / TDX evidence is collected and verified on
+  self-hosted confidential-computing runners, once configured
+  (docs/LIVE-TESTING.md).
+
+### Packages
+
+- The TypeScript SDK is also published to GitHub Packages as
+  `@dyber-pqc/quantawatch-sdk`, using the workflow's own token.
+
 ## [0.1.10] - 2026-12-07
 
 ### Added — AWS temporary credentials
