@@ -22,42 +22,65 @@ Each flag is doing real work:
   content-derived identifiers, pinned timestamps, normalized paths). Without it
   the file changes on every run and can't be diffed, so it would rot silently.
 
-Because it is reproducible, **CI regenerates this file on every push and fails
-the build if it drifts** — the published inventory cannot go stale. The
-`serialNumber` is derived from the content, so it changes if and only if the
-inventory changes.
+Because it is reproducible, **CI regenerates `quantawatch.cbom.json` on every
+push and fails the build if it drifts**, so the machine-readable inventory
+can't go stale. The `serialNumber` is derived from the content, so it changes
+if and only if the inventory changes. The prose on this page is written by
+hand and is not drift-checked; when it and the CBOM disagree, the CBOM wins.
 
 ## Cryptographic dependencies
 
 | Library | Role | Quantum status |
 |---------|------|----------------|
 | **ml-dsa** (ML-DSA-65, FIPS 204) | Signatures: audit log, evidence packs, CBOM attestation, cert chains | **Post-quantum** |
-| **ml-kem** (ML-KEM-768, FIPS 203) | Key encapsulation for session keys | **Post-quantum** |
+| **ml-kem** (ML-KEM-768, FIPS 203) | Implemented and benchmarked in `qw-crypto`, but not yet used to protect any traffic (see below) | **Post-quantum** |
 | **sha3** (SHA3-256, FIPS 202) | Audit hash chain, Merkle tree, all digests | Quantum-resistant (symmetric) |
 | **sha2** (SHA-256) | Inbound webhook HMAC, misc digests | Quantum-resistant (symmetric) |
 | **hmac** | Webhook signature verification (X-Hub-Signature-256) | Quantum-resistant (symmetric) |
 | **argon2** (Argon2id) | Password hashing for admin/API auth | Quantum-resistant (symmetric) |
-| **rustls** (+ `ring`) | Classical TLS to LLM providers and scan targets | **Classical** — see below |
+| **rustls** (+ `aws-lc-rs`) | TLS to AI providers, the PQC overlay, HTTPS termination of the proxy and admin listeners, and the PostgreSQL link; offers the hybrid **X25519MLKEM768** group first | **Hybrid post-quantum** key exchange; classical certificates |
+| **rustls** (+ `ring`) | The scanners' TLS fingerprinting connections to scan targets | **Classical** — see below |
 | **jsonwebtoken** | OIDC/SSO JWT verification (RS256/ES256) | **Classical asymmetric** |
 
 Symmetric primitives (SHA-2/3, HMAC, Argon2) are quantum-resistant: Grover's
 algorithm only halves their effective strength, which the parameter sizes
 already account for. They do not require post-quantum migration.
 
+## Where the post-quantum key exchange comes from
+
+- **Hybrid TLS, through AWS-LC.** Connections to AI providers are pinned to
+  rustls on the `aws-lc-rs` provider, offering `X25519MLKEM768` first, then
+  X25519, P-256 and P-384 (`crates/qw-gateway/src/upstream_tls.rs`). A provider
+  that supports the hybrid group gets a post-quantum key exchange; one that
+  doesn't falls back to a classical group in the same handshake. The PQC
+  overlay, HTTPS termination and the PostgreSQL link use the same backend.
+  `aws-lc-rs` is C and assembly (AWS-LC), so the ML-KEM inside TLS is **not**
+  pure Rust. Only the RustCrypto signing and hashing (`ml-dsa`, `sha3`) and the
+  unused `ml-kem` crate are pure Rust.
+- **The `ml-kem` crate isn't in a data path yet.** `qw-crypto` generates an
+  ML-KEM-768 key pair per `SessionIdentity`, but nothing outside `qw-crypto`
+  creates a `SessionIdentity`, and nothing outside its benchmarks encapsulates
+  to that key. It's there for a future application-layer key exchange; today it
+  protects nothing.
+
 ## Known classical-crypto surface (we are transparent about this)
 
-- **Transport to upstreams is classical TLS.** QuantaWatch's outbound
-  connections (to LLM providers and to endpoints it scans) use `rustls` with the
-  `ring` backend — classical X25519/ECDHE key exchange. QuantaWatch signs its
-  *evidence* with post-quantum ML-DSA-65, but its own TLS is not yet hybrid-PQC.
-  This is the same finding the tool would raise against any service today.
+- **Scanner TLS is classical.** The fingerprinting scanners keep `ring` as the
+  process default, with classical X25519/ECDHE key exchange (the interop canary
+  uses `aws-lc-rs` to test the hybrid group). If no system root certificates
+  can be loaded, the AI-provider client falls back to reqwest's default TLS,
+  and whether that is post-quantum depends on the host.
+- **Certificates are classical.** Hybrid key exchange protects session keys
+  against harvest-now-decrypt-later; TLS certificates and their signatures are
+  still RSA/ECDSA everywhere, as across the public web today.
 - **OIDC JWTs are classically signed** (`jsonwebtoken`, RS256/ES256) — inherent
   to the identity providers we integrate with.
 
 ## Not captured by the manifest-level CBOM
 
-- **`ring`** (classical crypto, C/assembly) is a *transitive* dependency via
-  `rustls`, so it appears as `rustls` above rather than as its own component.
+- **`ring`** and **`aws-lc-rs`** (both C/assembly) are *transitive*
+  dependencies via `rustls`, so they appear as `rustls` above rather than as
+  components of their own.
 - **SQLite** (bundled via `rusqlite`, C) provides storage, not cryptography, and
   is intentionally not in the crypto inventory.
 

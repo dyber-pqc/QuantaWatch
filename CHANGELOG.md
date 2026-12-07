@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Security — verifiers pin the signer key
+
+- `qw verify-evidence` and `qw verify-attestation` take `--public-key`
+  (the gateway's `keys/gateway_public.key`, raw or hex) or `--fingerprint`
+  (its SHA3-256 fingerprint, `identity.fingerprint` from `GET /api/config`).
+  Both documents embed the key that signed them, so before this an evidence
+  pack or CBOM re-signed with someone else's key still printed "VERIFIED —
+  authentic". A pinned check now fails on any other key.
+- Both verifiers print the fingerprint of the key that actually signed, not
+  the one the document names, and fail when the two disagree.
+- Without a pin (and, for CBOMs, without TPM or TEE evidence) they now say
+  "VERIFIED (integrity only)" instead of claiming authenticity. Exit codes are
+  unchanged.
+- `docs/CRYPTOGRAPHY.md` no longer says ML-KEM-768 protects session keys (the
+  `ml-kem` crate is not in any data path yet) or that upstream TLS is
+  classical; it describes the hybrid `X25519MLKEM768` TLS through `aws-lc-rs`.
+
 ### Added since 0.1.8 — AI inventory, FPGAs and custom silicon
 
 - **AI-BOM.** New `ai_model` scanner (`qw scan model`, `qw aibom`,

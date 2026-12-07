@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 mod assurance;
 mod migration;
+mod pin;
 mod tee;
 
 #[derive(Parser)]
@@ -111,11 +112,29 @@ enum Commands {
     VerifyEvidence {
         /// Path to the evidence pack JSON
         path: PathBuf,
+        /// The gateway's ML-DSA-65 public key (keys/gateway_public.key, raw or
+        /// hex). Without it, or --fingerprint, the check proves only that the
+        /// file is unmodified, not who signed it
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+        /// The gateway's SHA3-256 key fingerprint (`identity.fingerprint` from
+        /// GET /api/config), as an alternative to --public-key
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
     /// Verify a CBOM's embedded ML-DSA-65 attestation quote
     VerifyAttestation {
         /// Path to the CBOM JSON (from /api/cbom or /api/cbom/download)
         path: PathBuf,
+        /// The gateway's ML-DSA-65 public key (keys/gateway_public.key, raw or
+        /// hex). Without it, or --fingerprint, the check proves only that the
+        /// file is unmodified, not who signed it
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+        /// The gateway's SHA3-256 key fingerprint (`identity.fingerprint` from
+        /// GET /api/config), as an alternative to --public-key
+        #[arg(long)]
+        fingerprint: Option<String>,
         /// TPM enrollment record from `qw tpm-enroll`: require the TPM quote to
         /// come from that certified attestation key, and compare its PCRs to
         /// the PCR baseline recorded at enrollment (drift fails verification
@@ -1223,7 +1242,12 @@ async fn async_main() -> Result<()> {
                 println!("    role: admin");
             }
         }
-        Commands::VerifyEvidence { path } => {
+        Commands::VerifyEvidence {
+            path,
+            public_key,
+            fingerprint,
+        } => {
+            let key_pin = pin::load(public_key.as_deref(), fingerprint.as_deref())?;
             println!("QuantaWatch Evidence Pack Verifier");
             println!("==================================");
             let content = std::fs::read_to_string(&path)?;
@@ -1247,6 +1271,14 @@ async fn async_main() -> Result<()> {
             let digest_ok = digest == claimed_digest;
             let sig_ok = qw_crypto::verify(&pubkey, digest.as_bytes(), &signature).unwrap_or(false);
 
+            // The fingerprint of the key that actually signed, not the one the
+            // pack claims. The signed body names the gateway's fingerprint, so
+            // a pack re-signed with another key disagrees with itself.
+            let signer_fp = qw_crypto::sha3_256_hex(&pubkey);
+            let named_fp = body["gatewayFingerprint"].as_str();
+            let named_ok = named_fp.is_none_or(|f| f.eq_ignore_ascii_case(&signer_fp));
+            let pin_result = pin::check(key_pin.as_ref(), &signer_fp);
+
             println!(
                 "  Tenant:        {}",
                 body["tenant"].as_str().unwrap_or("?")
@@ -1255,9 +1287,16 @@ async fn async_main() -> Result<()> {
                 "  Generated:     {}",
                 body["generatedAt"].as_str().unwrap_or("?")
             );
+            println!("  Signer (fp):   {signer_fp}");
+            if !named_ok {
+                println!(
+                    "  Named signer:  MISMATCH — the pack names gateway {} but was signed by another key",
+                    named_fp.unwrap_or("?")
+                );
+            }
             println!(
-                "  Signer (fp):   {}",
-                body["gatewayFingerprint"].as_str().unwrap_or("?")
+                "  Signer key:    {}",
+                pin::describe(&pin_result, key_pin.as_ref())
             );
             println!(
                 "  Algorithm:     {}",
@@ -1286,8 +1325,20 @@ async fn async_main() -> Result<()> {
                 }
             );
             println!();
-            if digest_ok && sig_ok {
-                println!("VERIFIED — this evidence pack is authentic and unmodified.");
+            if digest_ok && sig_ok && named_ok && pin_result.ok() {
+                if pin_result.pinned() {
+                    println!(
+                        "VERIFIED — this evidence pack is unmodified and was signed by the pinned \
+                         gateway key."
+                    );
+                } else {
+                    println!(
+                        "VERIFIED (integrity only) — this evidence pack is unmodified and \
+                         self-consistent, but its signer key was not pinned. Pass --public-key \
+                         (the gateway's keys/gateway_public.key) or --fingerprint (identity.fingerprint \
+                         from GET /api/config) to prove which gateway signed it."
+                    );
+                }
             } else {
                 println!(
                     "VERIFICATION FAILED — the pack has been tampered with or is not authentic."
@@ -1317,7 +1368,10 @@ async fn async_main() -> Result<()> {
             allow_pcr_drift,
             sev_vcek,
             sev_chain,
+            public_key,
+            fingerprint,
         } => {
+            let key_pin = pin::load(public_key.as_deref(), fingerprint.as_deref())?;
             let pcr_policy = match &pcr_policy {
                 Some(p) => Some((
                     p.display().to_string(),
@@ -1380,6 +1434,14 @@ async fn async_main() -> Result<()> {
                 .join(";");
             let quote = format!("{claimed_digest}|{nonce}|{measure_str}");
             let sig_ok = qw_crypto::verify(&pubkey, quote.as_bytes(), &signature).unwrap_or(false);
+
+            // Fingerprint of the key that actually signed the quote; the
+            // attestation's own `signerFingerprint` must agree with it, and a
+            // pin (--public-key / --fingerprint) must match it.
+            let signer_fp = qw_crypto::sha3_256_hex(&pubkey);
+            let named_fp = att["signerFingerprint"].as_str();
+            let named_ok = named_fp.is_none_or(|f| f.eq_ignore_ascii_case(&signer_fp));
+            let pin_result = pin::check(key_pin.as_ref(), &signer_fp);
 
             // If the attestation carries a certificate chain (hardware-rooted
             // providers), verify it chains the quote-signing key up to a
@@ -1494,9 +1556,16 @@ async fn async_main() -> Result<()> {
                 "  Algorithm:     {}",
                 att["algorithm"].as_str().unwrap_or("?")
             );
+            println!("  Signer (fp):   {signer_fp}");
+            if !named_ok {
+                println!(
+                    "  Named signer:  MISMATCH — the attestation names {} but was signed by another key",
+                    named_fp.unwrap_or("?")
+                );
+            }
             println!(
-                "  Signer (fp):   {}",
-                att["signerFingerprint"].as_str().unwrap_or("?")
+                "  Signer key:    {}",
+                pin::describe(&pin_result, key_pin.as_ref())
             );
             println!("  Measurements:  {measure_str}");
             println!();
@@ -1573,7 +1642,16 @@ async fn async_main() -> Result<()> {
                 verified_quote.is_some(),
             );
             println!();
-            if digest_ok && sig_ok && chain_ok && tpm_ok && enroll_ok && pcr_ok && tee_ok {
+            if digest_ok
+                && sig_ok
+                && named_ok
+                && pin_result.ok()
+                && chain_ok
+                && tpm_ok
+                && enroll_ok
+                && pcr_ok
+                && tee_ok
+            {
                 if let Some(Ok(v)) = &tee_result {
                     println!("{}", tee::verified_message(v));
                     return Ok(());
@@ -1598,13 +1676,24 @@ async fn async_main() -> Result<()> {
                     return Ok(());
                 }
                 let rooted = matches!(chain_result, Some(Ok(_)));
-                if rooted {
+                let chain_note = if rooted {
+                    ", and its quote key chains to the attestation root above"
+                } else {
+                    ""
+                };
+                if pin_result.pinned() {
                     println!(
-                        "VERIFIED — the CBOM is authentically attested, unmodified, and rooted in a \
-                         trusted attestation chain."
+                        "VERIFIED — the CBOM is unmodified and its attestation was signed \
+                         (ML-DSA-65) by the pinned key{chain_note}."
                     );
                 } else {
-                    println!("VERIFIED — the CBOM is authentically attested and unmodified.");
+                    println!(
+                        "VERIFIED (integrity only) — the CBOM is unmodified and its attestation is \
+                         self-consistent{chain_note}, but the signer key was not pinned and there \
+                         is no hardware evidence. Pass --public-key (the gateway's \
+                         keys/gateway_public.key) or --fingerprint (identity.fingerprint from \
+                         GET /api/config) to prove which gateway signed it."
+                    );
                 }
             } else {
                 println!("VERIFICATION FAILED.");

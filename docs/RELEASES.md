@@ -158,8 +158,16 @@ Verify both, offline, with the published CLI:
 
 ```bash
 curl -s https://<gateway>:9091/api/cbom > cbom.json
-qw verify-attestation cbom.json
+qw verify-attestation cbom.json --fingerprint <identity.fingerprint>
 ```
+
+The CBOM carries the public key that signed it, so a signature check alone
+proves only that the document is unmodified and self-consistent. Pin the
+gateway's key with `--fingerprint` (`identity.fingerprint` from
+`GET /api/config`, obtained over a channel you trust) or `--public-key`
+(`keys/gateway_public.key`); a CBOM signed by any other key then fails.
+Without a pin, and without hardware evidence, the verifier says
+"VERIFIED (integrity only)". `qw verify-evidence` takes the same two flags.
 
 The verifier checks the ML-DSA-65 signature, that the CBOM is unmodified, that
 the TPM quote is a genuine `TPMS_ATTEST` from a restricted, TPM-resident ECDSA

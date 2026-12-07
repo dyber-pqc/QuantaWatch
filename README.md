@@ -368,8 +368,10 @@ cargo run -p qw-cli -- verify ./audit/audit.jsonl --public-key ./keys/gateway_pu
 
 # CBOM attestation: re-hash the CBOM and check the ML-DSA-65 quote; with the
 # tpm2 provider, also the TPM 2.0 quote (AK, nonce, PCR digest, ECDSA signature)
-# and that its AK matches the one named in the signed measurements
-cargo run -p qw-cli -- verify-attestation ./cbom.json
+# and that its AK matches the one named in the signed measurements. Pin the
+# gateway's key (keys/gateway_public.key, or identity.fingerprint from
+# GET /api/config) to prove which gateway signed it, not just that it's intact
+cargo run -p qw-cli -- verify-attestation ./cbom.json --public-key ./keys/gateway_public.key
 
 # TPM attestation key certification (tpm2 provider): check the TPM's EK
 # certificate against vendor CAs, prove the AK is in that TPM, and keep the
@@ -385,8 +387,9 @@ cargo run -p qw-cli -- verify-attestation ./cbom.json --sev-vcek ./vcek.der
 # CBOM diff in CI: exit 1 when a weak or quantum-vulnerable asset appears
 cargo run -p qw-cli -- cbom diff base.cbom.json head.cbom.json --fail-on regression
 
-# Signed evidence pack
-cargo run -p qw-cli -- verify-evidence ./evidence.json
+# Signed evidence pack, pinned to the gateway's key (without --public-key or
+# --fingerprint the verifier reports "integrity only")
+cargo run -p qw-cli -- verify-evidence ./evidence.json --fingerprint <identity.fingerprint>
 
 # Any file signed with ML-DSA-65 (e.g. a release SHA256SUMS)
 cargo run -p qw-cli -- verify-file SHA256SUMS --signature SHA256SUMS.sig --public-key docs/release-signing-key.pub

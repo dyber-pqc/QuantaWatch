@@ -20,8 +20,8 @@ signs:
 | Signed artifact | Where | Verified with |
 |---|---|---|
 | Tamper-evident **audit hash-chain** | every audit entry + checkpoints | the identity's public key |
-| **CBOM attestation** quote | `GET /api/cbom/attestation` | published `public_key` in the response |
-| **Signed evidence packs** (compliance) | `GET /api/evidence` | `qw verify-evidence` |
+| **CBOM attestation** quote | `GET /api/cbom/attestation` | `qw verify-attestation --fingerprint <fp>` (the embedded key alone proves integrity, not origin) |
+| **Signed evidence packs** (compliance) | `GET /api/evidence` | `qw verify-evidence --fingerprint <fp>` |
 | **ML-DSA-65 binding** on issued certs | internal PKI (`pki.enabled`) | the identity's public key |
 
 The identity is summarized by its **fingerprint** — `SHA3-256(public key)`,

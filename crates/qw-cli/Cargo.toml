@@ -33,3 +33,4 @@ serde_yaml.workspace = true
 
 [dev-dependencies]
 qw-tee = { path = "../qw-tee", version = "0.1", features = ["testing"] }
+tempfile = "3"
