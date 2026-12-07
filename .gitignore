@@ -70,3 +70,6 @@ crash.log
 
 # Internal engineering notes mirrored from local memory — keep out of the public repo
 /docs/dev-notes/
+
+# Marketing site (quantawatch.app, Cloudflare Workers) - private, never in the public repo
+/website/
