@@ -169,7 +169,7 @@ fn hashing_budget_makes_it_unverifiable_not_verified() {
 fn certificate_bundle_verifies_against_the_supplied_root() {
     let dir = fixtures().join("model-cert");
     let p = Policy {
-        ca_roots: pem("ca-root.pem").1,
+        ca_roots: pem("ca-root.crt").1,
         ..Policy::default()
     };
     let v = run(&dir, &p);

@@ -92,7 +92,9 @@ async fn live_cloud_connectors() {
 async fn fetch_vcek(report: &sev::SnpReport) -> Vec<u8> {
     if let Ok(path) = std::env::var("QW_LIVE_SEV_VCEK") {
         let b = std::fs::read(&path).expect("QW_LIVE_SEV_VCEK readable");
-        return sev::certs_from_pem_or_der(&b).expect("VCEK parses").remove(0);
+        return sev::certs_from_pem_or_der(&b)
+            .expect("VCEK parses")
+            .remove(0);
     }
     let client = reqwest::Client::new();
     for product in ["Milan", "Genoa", "Turin"] {
@@ -124,11 +126,7 @@ async fn live_tee_evidence() {
         }
         "sev-snp" => {
             let (vmpl, report) = (0..=3)
-                .find_map(|vmpl| {
-                    collect::sev_snp_report(&rd, vmpl)
-                        .ok()
-                        .map(|r| (vmpl, r))
-                })
+                .find_map(|vmpl| collect::sev_snp_report(&rd, vmpl).ok().map(|r| (vmpl, r)))
                 .expect("SEV-SNP report at some VMPL");
             let parsed = sev::parse_report(&report).expect("report parses");
             let vcek = fetch_vcek(&parsed).await;

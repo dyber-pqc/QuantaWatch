@@ -4,7 +4,7 @@
   safetensors file, a config and a tokenizer) signed with the
   OpenSSF `model_signing` 1.1.1 CLI (`sign key` with P-256 and P-384 keys; `sign
   certificate` with a throwaway P-384 root -> intermediate -> P-256 leaf chain).
-  `key-*.pub` are the matching public keys and `ca-root.pem` the root. The
+  `key-*.pub` are the matching public keys and `ca-root.crt` the root. The
   private keys were discarded.
 * `keyless-v1.1.0/`: a Sigstore keyless (Fulcio + Rekor) model signature from
   the sigstore/model-transparency repository (`scripts/tests/v1.1.0-sigstore`,
