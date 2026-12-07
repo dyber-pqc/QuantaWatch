@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
+### Added — AWS temporary credentials
+
+- The AWS connector accepts temporary STS credentials: with
+  `AWS_SESSION_TOKEN` set alongside `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` (from `aws sts assume-role`, IAM Identity Center or
+  an instance role), every KMS, ACM, ACM PCA, ELBv2 and CloudFront request
+  carries `X-Amz-Security-Token` and signs it. An empty token counts as none.
+- SigV4 tests now pin exact signatures for the JSON, Query and REST request
+  shapes, with and without a session token, against botocore's signer.
+
 ### Cryptographic Posture Management
 
 - **Scanners** — TLS endpoints, X.509 certificates, dependency manifests

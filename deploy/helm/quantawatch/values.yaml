@@ -109,7 +109,8 @@ secretEnv:
   # QW_GATEWAY_SEED: ""
   # GITHUB_WEBHOOK_SECRET: ""   # per-integration inbound secret
   # OIDC_CLIENT_SECRET: ""
-  # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, AZURE_*, GCP_* as needed
+  # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (+ AWS_SESSION_TOKEN for
+  # temporary STS credentials), AZURE_*, GCP_* as needed
 
 # The full quantawatch.yaml. Rendered verbatim into a ConfigMap and mounted
 # at /app/quantawatch.yaml. Override with `--set-file config=path/to.yaml`

@@ -428,7 +428,9 @@ assets:
 # Agentless, API-first discovery connectors. Unlike a network probe, these pull
 # the inventory straight from a platform API — including certs that never appear
 # on a scannable endpoint (e.g. TLS secrets sitting in a cluster).
-#   aws / azure / gcp  -> KMS keys, ACM/Key Vault/Cloud KMS certs
+#   aws / azure / gcp  -> KMS keys, ACM/Key Vault/Cloud KMS certs (AWS reads
+#                         AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, plus
+#                         AWS_SESSION_TOKEN for temporary STS credentials)
 #   kubernetes         -> kubernetes.io/tls secrets (classified certs) + Ingress
 #                         TLS hosts (queued for the TLS scanner), plus
 #                         cert-manager Certificates / Issuers (tag

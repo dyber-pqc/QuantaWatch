@@ -70,6 +70,7 @@ fn sha256_hex(data: &[u8]) -> String {
 pub fn sigv4_authorization(
     access_key: &str,
     secret_key: &str,
+    session_token: Option<&str>,
     region: &str,
     service: &str,
     host: &str,
@@ -78,7 +79,8 @@ pub fn sigv4_authorization(
     body: &str,
 ) -> String {
     let canonical_headers = format!(
-        "content-type:application/x-amz-json-1.1\nhost:{host}\nx-amz-date:{amz_date}\nx-amz-target:{amz_target}\n"
+        "content-type:application/x-amz-json-1.1\nhost:{host}\nx-amz-date:{amz_date}\n{}x-amz-target:{amz_target}\n",
+        token_header(session_token)
     );
     sigv4_sign(
         access_key,
@@ -91,15 +93,21 @@ pub fn sigv4_authorization(
         "",
         body,
         &canonical_headers,
-        "content-type;host;x-amz-date;x-amz-target",
+        &signed_headers(
+            "content-type;host;x-amz-date",
+            session_token,
+            ";x-amz-target",
+        ),
     )
 }
 
 /// SigV4 for the AWS *Query* protocol (form-encoded POST, XML response) used
 /// by ELBv2, EC2, IAM... Shares the signing core with the JSON variant above.
+#[allow(clippy::too_many_arguments)] // SigV4 inputs are fixed by the AWS spec
 pub fn sigv4_query_authorization(
     access_key: &str,
     secret_key: &str,
+    session_token: Option<&str>,
     region: &str,
     service: &str,
     host: &str,
@@ -107,7 +115,8 @@ pub fn sigv4_query_authorization(
     body: &str,
 ) -> String {
     let canonical_headers = format!(
-        "content-type:application/x-www-form-urlencoded; charset=utf-8\nhost:{host}\nx-amz-date:{amz_date}\n"
+        "content-type:application/x-www-form-urlencoded; charset=utf-8\nhost:{host}\nx-amz-date:{amz_date}\n{}",
+        token_header(session_token)
     );
     sigv4_sign(
         access_key,
@@ -120,7 +129,7 @@ pub fn sigv4_query_authorization(
         "",
         body,
         &canonical_headers,
-        "content-type;host;x-amz-date",
+        &signed_headers("content-type;host;x-amz-date", session_token, ""),
     )
 }
 
@@ -145,6 +154,7 @@ fn canonical_query(params: &[(&str, &str)]) -> String {
 pub fn sigv4_get_authorization(
     access_key: &str,
     secret_key: &str,
+    session_token: Option<&str>,
     region: &str,
     service: &str,
     host: &str,
@@ -152,7 +162,10 @@ pub fn sigv4_get_authorization(
     params: &[(&str, &str)],
     amz_date: &str,
 ) -> String {
-    let canonical_headers = format!("host:{host}\nx-amz-date:{amz_date}\n");
+    let canonical_headers = format!(
+        "host:{host}\nx-amz-date:{amz_date}\n{}",
+        token_header(session_token)
+    );
     sigv4_sign(
         access_key,
         secret_key,
@@ -164,8 +177,73 @@ pub fn sigv4_get_authorization(
         &canonical_query(params),
         "",
         &canonical_headers,
-        "host;x-amz-date",
+        &signed_headers("host;x-amz-date", session_token, ""),
     )
+}
+
+/// The canonical `x-amz-security-token` header line for temporary (STS)
+/// credentials, or nothing. It sorts directly after `x-amz-date` in every
+/// request shape signed here, and is signed like the other headers.
+fn token_header(session_token: Option<&str>) -> String {
+    match session_token {
+        Some(t) => format!("x-amz-security-token:{}\n", t.trim()),
+        None => String::new(),
+    }
+}
+
+/// Signed-header list with `x-amz-security-token` inserted (when present)
+/// between the headers that sort before it and those that sort after it.
+fn signed_headers(before: &str, session_token: Option<&str>, after: &str) -> String {
+    let token = if session_token.is_some() {
+        ";x-amz-security-token"
+    } else {
+        ""
+    };
+    format!("{before}{token}{after}")
+}
+
+/// AWS credentials for the connector: a long-lived access key pair, or
+/// temporary STS credentials (access key, secret key and session token, as
+/// issued by `sts:AssumeRole`, IAM Identity Center or an instance role).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AwsCredentials {
+    pub access_key: String,
+    pub secret_key: String,
+    pub session_token: Option<String>,
+}
+
+impl AwsCredentials {
+    /// Read `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the optional
+    /// `AWS_SESSION_TOKEN` through `var` (the environment in production).
+    /// An empty session token counts as absent.
+    pub(crate) fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let access_key = var("AWS_ACCESS_KEY_ID").filter(|v| !v.trim().is_empty())?;
+        let secret_key = var("AWS_SECRET_ACCESS_KEY").filter(|v| !v.trim().is_empty())?;
+        let session_token = var("AWS_SESSION_TOKEN")
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        Some(Self {
+            access_key: access_key.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
+            session_token,
+        })
+    }
+
+    pub(crate) fn from_env() -> Option<Self> {
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    fn token(&self) -> Option<&str> {
+        self.session_token.as_deref()
+    }
+}
+
+/// Add `X-Amz-Security-Token` to a request signed with temporary credentials.
+fn with_token(req: reqwest::RequestBuilder, creds: &AwsCredentials) -> reqwest::RequestBuilder {
+    match creds.token() {
+        Some(t) => req.header("X-Amz-Security-Token", t),
+        None => req,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1001,8 +1079,7 @@ fn gcp_lb_rows(
 /// Signed AWS JSON POST to `service`.`target`; returns the parsed response.
 async fn aws_post(
     client: &reqwest::Client,
-    ak: &str,
-    sk: &str,
+    creds: &AwsCredentials,
     region: &str,
     service: &str,
     target: &str,
@@ -1010,9 +1087,18 @@ async fn aws_post(
 ) -> Option<serde_json::Value> {
     let host = format!("{service}.{region}.amazonaws.com");
     let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let auth = sigv4_authorization(ak, sk, region, service, &host, target, &amz_date, body);
-    let resp = client
-        .post(format!("https://{host}/"))
+    let auth = sigv4_authorization(
+        &creds.access_key,
+        &creds.secret_key,
+        creds.token(),
+        region,
+        service,
+        &host,
+        target,
+        &amz_date,
+        body,
+    );
+    let resp = with_token(client.post(format!("https://{host}/")), creds)
         .header("Content-Type", "application/x-amz-json-1.1")
         .header("X-Amz-Target", target)
         .header("X-Amz-Date", &amz_date)
@@ -1035,11 +1121,8 @@ async fn aws_post(
 /// Each sub-API is independent: a denied or failing call yields no rows for
 /// that service only.
 async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<AssetRow> {
-    let (Ok(ak), Ok(sk)) = (
-        std::env::var("AWS_ACCESS_KEY_ID"),
-        std::env::var("AWS_SECRET_ACCESS_KEY"),
-    ) else {
-        tracing::warn!(connector = %c.name, "AWS credentials not set (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY); skipping");
+    let Some(creds) = AwsCredentials::from_env() else {
+        tracing::warn!(connector = %c.name, "AWS credentials not set (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, plus AWS_SESSION_TOKEN for temporary credentials); skipping");
         return Vec::new();
     };
     let region = c
@@ -1053,8 +1136,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
     // --- KMS keys, enriched with DescribeKey key specs ---
     if let Some(json) = aws_post(
         client,
-        &ak,
-        &sk,
+        &creds,
         &region,
         "kms",
         "TrentService.ListKeys",
@@ -1075,8 +1157,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
             }
             let (spec, usage) = match aws_post(
                 client,
-                &ak,
-                &sk,
+                &creds,
                 &region,
                 "kms",
                 "TrentService.DescribeKey",
@@ -1121,8 +1202,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
     // --- ACM certificates, enriched with DescribeCertificate key algorithms ---
     if let Some(json) = aws_post(
         client,
-        &ak,
-        &sk,
+        &creds,
         &region,
         "acm",
         "CertificateManager.ListCertificates",
@@ -1147,8 +1227,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
             }
             let algo = match aws_post(
                 client,
-                &ak,
-                &sk,
+                &creds,
                 &region,
                 "acm",
                 "CertificateManager.DescribeCertificate",
@@ -1186,8 +1265,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
     // --- ACM Private CA (ACM-PCA): the CA key algorithms are high blast-radius ---
     if let Some(json) = aws_post(
         client,
-        &ak,
-        &sk,
+        &creds,
         &region,
         "acm-pca",
         "ACMPrivateCA.ListCertificateAuthorities",
@@ -1231,10 +1309,10 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
     }
 
     // --- ELBv2 (ALB / NLB) TLS listeners: where cloud traffic is decrypted ---
-    out.extend(discover_aws_elbv2(client, &ak, &sk, &region, c).await);
+    out.extend(discover_aws_elbv2(client, &creds, &region, c).await);
 
     // --- CloudFront distributions (global): viewer security policy + origins ---
-    out.extend(discover_aws_cloudfront(client, &ak, &sk, c).await);
+    out.extend(discover_aws_cloudfront(client, &creds, c).await);
 
     tracing::info!(connector = %c.name, discovered = out.len(), "AWS KMS/ACM/PCA/ELB/CloudFront connector");
     out
@@ -1242,17 +1320,24 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
 
 async fn aws_query(
     client: &reqwest::Client,
-    ak: &str,
-    sk: &str,
+    creds: &AwsCredentials,
     region: &str,
     service: &str,
     body: &str,
 ) -> Option<String> {
     let host = format!("{service}.{region}.amazonaws.com");
     let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let auth = sigv4_query_authorization(ak, sk, region, service, &host, &amz_date, body);
-    let resp = client
-        .post(format!("https://{host}/"))
+    let auth = sigv4_query_authorization(
+        &creds.access_key,
+        &creds.secret_key,
+        creds.token(),
+        region,
+        service,
+        &host,
+        &amz_date,
+        body,
+    );
+    let resp = with_token(client.post(format!("https://{host}/")), creds)
         .header(
             "Content-Type",
             "application/x-www-form-urlencoded; charset=utf-8",
@@ -1354,8 +1439,7 @@ pub fn elb_policy_pqc(policy: &str) -> (PqcStatus, &'static str) {
 /// ALB / NLB listeners terminating TLS, with their security policy.
 async fn discover_aws_elbv2(
     client: &reqwest::Client,
-    ak: &str,
-    sk: &str,
+    creds: &AwsCredentials,
     region: &str,
     c: &ConnectorConfig,
 ) -> Vec<AssetRow> {
@@ -1367,7 +1451,7 @@ async fn discover_aws_elbv2(
         if let Some(m) = &marker {
             body.push_str(&format!("&Marker={}", urlencode(m)));
         }
-        let Some(xml) = aws_query(client, ak, sk, region, "elasticloadbalancing", &body).await
+        let Some(xml) = aws_query(client, creds, region, "elasticloadbalancing", &body).await
         else {
             break;
         };
@@ -1391,7 +1475,7 @@ async fn discover_aws_elbv2(
             "Action=DescribeListeners&Version=2015-12-01&LoadBalancerArn={}",
             urlencode(&lb_arn)
         );
-        let Some(xml) = aws_query(client, ak, sk, region, "elasticloadbalancing", &body).await
+        let Some(xml) = aws_query(client, creds, region, "elasticloadbalancing", &body).await
         else {
             continue;
         };
@@ -1441,8 +1525,7 @@ fn elb_listener_rows(xml: &str, lb_name: &str, c: &ConnectorConfig) -> Vec<Asset
 #[allow(clippy::too_many_arguments)]
 async fn aws_rest_get(
     client: &reqwest::Client,
-    ak: &str,
-    sk: &str,
+    creds: &AwsCredentials,
     region: &str,
     service: &str,
     host: &str,
@@ -1450,15 +1533,24 @@ async fn aws_rest_get(
     params: &[(&str, &str)],
 ) -> Option<String> {
     let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let auth = sigv4_get_authorization(ak, sk, region, service, host, path, params, &amz_date);
+    let auth = sigv4_get_authorization(
+        &creds.access_key,
+        &creds.secret_key,
+        creds.token(),
+        region,
+        service,
+        host,
+        path,
+        params,
+        &amz_date,
+    );
     let query = canonical_query(params);
     let url = if query.is_empty() {
         format!("https://{host}{path}")
     } else {
         format!("https://{host}{path}?{query}")
     };
-    let resp = client
-        .get(url)
+    let resp = with_token(client.get(url), creds)
         .header("X-Amz-Date", &amz_date)
         .header("Authorization", auth)
         .send()
@@ -1541,8 +1633,7 @@ pub fn cloudfront_origin_pqc(
 /// CloudFront certificates must live); without it the rows are still emitted.
 async fn discover_aws_cloudfront(
     client: &reqwest::Client,
-    ak: &str,
-    sk: &str,
+    creds: &AwsCredentials,
     c: &ConnectorConfig,
 ) -> Vec<AssetRow> {
     let mut out = Vec::new();
@@ -1554,8 +1645,7 @@ async fn discover_aws_cloudfront(
         }
         let Some(xml) = aws_rest_get(
             client,
-            ak,
-            sk,
+            creds,
             "us-east-1",
             "cloudfront",
             "cloudfront.amazonaws.com",
@@ -1587,8 +1677,7 @@ async fn discover_aws_cloudfront(
         if !algos.contains_key(&arn) && algos.len() < 100 {
             let algo = aws_post(
                 client,
-                ak,
-                sk,
+                creds,
                 "us-east-1",
                 "acm",
                 "CertificateManager.DescribeCertificate",
@@ -2179,6 +2268,7 @@ mod tests {
         let a = sigv4_query_authorization(
             "AKIDEXAMPLE",
             "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
             "us-east-1",
             "elasticloadbalancing",
             "elasticloadbalancing.us-east-1.amazonaws.com",
@@ -2193,6 +2283,7 @@ mod tests {
         let b = sigv4_query_authorization(
             "AKIDEXAMPLE",
             "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
             "us-east-1",
             "elasticloadbalancing",
             "elasticloadbalancing.us-east-1.amazonaws.com",
@@ -2200,6 +2291,161 @@ mod tests {
             "Action=DescribeListeners&Version=2015-12-01",
         );
         assert_ne!(a, b);
+    }
+
+    // Example STS session token (AWS SigV4 test suite, post-sts-token).
+    const STS_TOKEN: &str = "AQoDYXdzEPT//////////wEXAMPLEtc764bNrC9SAPBSM22wDOk4x4HIZ8j4FZTwdQWLWsKWHGBuFqwAeMicRXmxfpSPfIeoIYRqTflfKD8YUuwthAx7mSEI/qkPpKPi/kMcGdQrmGdeehM4IC1NtBmUpp2wUE8phUZampKsburEDy0KPkyQDYwT7WZ0wq5VSXDvp75YU9HFvlRd8Tx6q6fE8YQcHNVXAkiY9q6d+xo0rKwT38xVqr7ZD0u0iPPkUL64lIZbqBAz+scqKmlzm8FDrypNC9Yjc8fPOLn9FX9KSYvKTr4rvx3iSIlTJabIQwj2ICCR/oLxBA==";
+    const AK: &str = "AKIDEXAMPLE";
+    const SK: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+
+    /// Every request shape, with and without temporary credentials, matches
+    /// botocore's SigV4 signer byte for byte (reference values generated with
+    /// botocore 1.44 at 2015-08-30T12:36:00Z; the no-token GET is also the
+    /// AWS test-suite `get-vanilla` vector).
+    #[test]
+    fn sigv4_matches_botocore_with_and_without_session_token() {
+        let json = |token| {
+            sigv4_authorization(
+                AK,
+                SK,
+                token,
+                "us-east-1",
+                "kms",
+                "kms.us-east-1.amazonaws.com",
+                "TrentService.ListKeys",
+                "20150830T123600Z",
+                "{}",
+            )
+        };
+        let query = |token| {
+            sigv4_query_authorization(
+                AK,
+                SK,
+                token,
+                "us-east-1",
+                "elasticloadbalancing",
+                "elasticloadbalancing.us-east-1.amazonaws.com",
+                "20150830T123600Z",
+                "Action=DescribeLoadBalancers&Version=2015-12-01",
+            )
+        };
+        let get = |token| {
+            sigv4_get_authorization(
+                AK,
+                SK,
+                token,
+                "us-east-1",
+                "service",
+                "example.amazonaws.com",
+                "/",
+                &[],
+                "20150830T123600Z",
+            )
+        };
+        assert_eq!(
+            json(None),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/kms/aws4_request, \
+             SignedHeaders=content-type;host;x-amz-date;x-amz-target, \
+             Signature=07499af8ab2ef3d35030bf049520b6c0de4a040bfc6c24cd89fc4dab8a531f56"
+        );
+        assert_eq!(
+            json(Some(STS_TOKEN)),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/kms/aws4_request, \
+             SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, \
+             Signature=d57327c3a5c3f5bfab1850d4974736239c67a5d3646262393575a44dce56fdc2"
+        );
+        assert_eq!(
+            query(None),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/elasticloadbalancing/aws4_request, \
+             SignedHeaders=content-type;host;x-amz-date, \
+             Signature=f2b825dc2705cbae7af699092854f77faa20c609116c8d089262bebceb589a75"
+        );
+        assert_eq!(
+            query(Some(STS_TOKEN)),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/elasticloadbalancing/aws4_request, \
+             SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, \
+             Signature=b24edae87ddefaa3b07ea84353bb31332d059275b1321c4a9f2f4e49226f6d2d"
+        );
+        assert_eq!(
+            get(None),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, \
+             SignedHeaders=host;x-amz-date, \
+             Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        );
+        assert_eq!(
+            get(Some(STS_TOKEN)),
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, \
+             SignedHeaders=host;x-amz-date;x-amz-security-token, \
+             Signature=c8db8b9676d526f735dac5330f17623554c6cad1e2980d321903e9a3884c051b"
+        );
+    }
+
+    #[test]
+    fn aws_credentials_read_optional_session_token() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let long_lived = AwsCredentials::from_vars(env(&[
+            ("AWS_ACCESS_KEY_ID", AK),
+            ("AWS_SECRET_ACCESS_KEY", SK),
+        ]))
+        .unwrap();
+        assert_eq!(long_lived.session_token, None);
+
+        let temporary = AwsCredentials::from_vars(env(&[
+            ("AWS_ACCESS_KEY_ID", "ASIAEXAMPLE"),
+            ("AWS_SECRET_ACCESS_KEY", SK),
+            ("AWS_SESSION_TOKEN", " token-value \n"),
+        ]))
+        .unwrap();
+        assert_eq!(temporary.access_key, "ASIAEXAMPLE");
+        assert_eq!(temporary.session_token.as_deref(), Some("token-value"));
+
+        // An empty token (e.g. an exported-but-unset variable) is no token.
+        let empty = AwsCredentials::from_vars(env(&[
+            ("AWS_ACCESS_KEY_ID", AK),
+            ("AWS_SECRET_ACCESS_KEY", SK),
+            ("AWS_SESSION_TOKEN", "  "),
+        ]))
+        .unwrap();
+        assert_eq!(empty.session_token, None);
+
+        // A token alone, or a key without its secret, is not usable.
+        assert!(AwsCredentials::from_vars(env(&[("AWS_SESSION_TOKEN", STS_TOKEN)])).is_none());
+        assert!(AwsCredentials::from_vars(env(&[("AWS_ACCESS_KEY_ID", AK)])).is_none());
+        assert!(AwsCredentials::from_vars(env(&[
+            ("AWS_ACCESS_KEY_ID", AK),
+            ("AWS_SECRET_ACCESS_KEY", "")
+        ]))
+        .is_none());
+    }
+
+    #[test]
+    fn temporary_credentials_send_the_security_token_header() {
+        let creds = AwsCredentials {
+            access_key: "ASIAEXAMPLE".into(),
+            secret_key: SK.into(),
+            session_token: Some("tok".into()),
+        };
+        let client = reqwest::Client::new();
+        let req = with_token(client.get("https://example.amazonaws.com/"), &creds)
+            .build()
+            .unwrap();
+        assert_eq!(req.headers()["x-amz-security-token"], "tok");
+
+        let long_lived = AwsCredentials {
+            session_token: None,
+            ..creds
+        };
+        let req = with_token(client.get("https://example.amazonaws.com/"), &long_lived)
+            .build()
+            .unwrap();
+        assert!(req.headers().get("x-amz-security-token").is_none());
     }
 
     #[test]
@@ -2276,6 +2522,7 @@ mod tests {
         let vanilla = sigv4_get_authorization(
             "AKIDEXAMPLE",
             "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
             "us-east-1",
             "service",
             "example.amazonaws.com",
@@ -2292,6 +2539,7 @@ mod tests {
         let ordered = sigv4_get_authorization(
             "AKIDEXAMPLE",
             "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            None,
             "us-east-1",
             "service",
             "example.amazonaws.com",

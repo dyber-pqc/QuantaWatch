@@ -87,7 +87,9 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   and origin protocol), Azure Key Vault and **Application Gateway** SSL
   policies, GCP Cloud KMS and **load-balancer SSL policies** (including Google's
   post-quantum key-exchange setting), and Kubernetes TLS secrets, discovered
-  from configured credentials.
+  from configured credentials. AWS accepts a long-lived key pair or temporary
+  STS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`), e.g. from `aws sts assume-role` or IAM Identity Center.
 - **Internal PKI** &mdash; HashiCorp **Vault PKI** (issuers, roles and their
   allowed key types, optionally issued certificates) and **cert-manager**
   (`Certificate`, `Issuer`, `ClusterIssuer`).
@@ -526,8 +528,9 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   Gateway), GCP (Cloud KMS, load-balancer SSL policies), Kubernetes,
   cert-manager and Redfish are fixture-tested; the Vault PKI connector was
   also run against a real Vault. AWS temporary credentials
-  (`AWS_SESSION_TOKEN`) aren't supported, and Application Gateway certificate
-  key algorithms aren't read.
+  (`AWS_SESSION_TOKEN`) are signed to match botocore but haven't been run
+  against a live account either, and Application Gateway certificate key
+  algorithms aren't read.
 - **Discovery depth has edges.** The image scanner doesn't read RPM databases
   (RHEL/UBI) or `node_modules`; code analysis resolves constants within one
   file only; JKS key entries are never decrypted. Passive TLS can't see
