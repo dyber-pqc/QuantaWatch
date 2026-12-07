@@ -5478,7 +5478,7 @@ dependencies = [
 
 [[package]]
 name = "qw-assurance"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "chrono",
  "regex",
@@ -5488,7 +5488,7 @@ dependencies = [
 
 [[package]]
 name = "qw-audit"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64",
  "chrono",
@@ -5505,7 +5505,7 @@ dependencies = [
 
 [[package]]
 name = "qw-cbom"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "chrono",
  "hex",
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "qw-cli"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5549,7 +5549,7 @@ dependencies = [
 
 [[package]]
 name = "qw-crypto"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argon2",
  "base64",
@@ -5576,7 +5576,7 @@ dependencies = [
 
 [[package]]
 name = "qw-desktop"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5597,7 +5597,7 @@ dependencies = [
 
 [[package]]
 name = "qw-gateway"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5655,7 +5655,7 @@ dependencies = [
 
 [[package]]
 name = "qw-graph"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "qw-scanner",
  "qw-store",
@@ -5665,7 +5665,7 @@ dependencies = [
 
 [[package]]
 name = "qw-hardware"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5677,7 +5677,7 @@ dependencies = [
 
 [[package]]
 name = "qw-integrations"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "base64",
@@ -5694,7 +5694,7 @@ dependencies = [
 
 [[package]]
 name = "qw-monitor"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "qw-pki"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64",
@@ -5723,7 +5723,7 @@ dependencies = [
 
 [[package]]
 name = "qw-policy"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cedar-policy",
  "glob",
@@ -5738,7 +5738,7 @@ dependencies = [
 
 [[package]]
 name = "qw-scanner"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5778,7 +5778,7 @@ dependencies = [
 
 [[package]]
 name = "qw-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64",
@@ -5805,7 +5805,7 @@ dependencies = [
 
 [[package]]
 name = "qw-tee"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ciborium",
  "hex",
@@ -5821,7 +5821,7 @@ dependencies = [
 
 [[package]]
 name = "qw-tpm"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes",
  "hex",

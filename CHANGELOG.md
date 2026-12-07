@@ -10,135 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
-### Security — verifiers pin the signer key
-
-- `qw verify-evidence` and `qw verify-attestation` take `--public-key`
-  (the gateway's `keys/gateway_public.key`, raw or hex) or `--fingerprint`
-  (its SHA3-256 fingerprint, `identity.fingerprint` from `GET /api/config`).
-  Both documents embed the key that signed them, so before this an evidence
-  pack or CBOM re-signed with someone else's key still printed "VERIFIED —
-  authentic". A pinned check now fails on any other key.
-- Both verifiers print the fingerprint of the key that actually signed, not
-  the one the document names, and fail when the two disagree.
-- Without a pin (and, for CBOMs, without TPM or TEE evidence) they now say
-  "VERIFIED (integrity only)" instead of claiming authenticity. Exit codes are
-  unchanged.
-- `docs/CRYPTOGRAPHY.md` no longer says ML-KEM-768 protects session keys (the
-  `ml-kem` crate is not in any data path yet) or that upstream TLS is
-  classical; it describes the hybrid `X25519MLKEM768` TLS through `aws-lc-rs`.
-
-### Added since 0.1.8 — AI inventory, FPGAs and custom silicon
-
-- **AI-BOM.** New `ai_model` scanner (`qw scan model`, `qw aibom`,
-  `scanner.ai_model`) inventories safetensors, GGUF, ONNX, pickle-based
-  PyTorch / joblib checkpoints, Keras archives, TFLite and SavedModel files as
-  CycloneDX 1.6 `machine-learning-model` components with a SHA-256 hash and a
-  model card. Pickle data is walked statically and flagged when loading it
-  would run code; Sigstore / OpenSSF model-signing bundles are read for the
-  signer and key algorithm, and a classical model signature depends on its
-  algorithm in the CBOM so it enters the PQC migration plan.
-- **AI endpoints.** New `ai_endpoint` scanner (`qw scan ai`,
-  `scanner.ai_endpoint`) identifies Ollama, OpenAI-compatible servers, TGI,
-  Triton, Qdrant, Weaviate, Chroma and MCP servers with read-only requests
-  and reports plaintext HTTP, missing authentication (MCP without auth is
-  critical) and, over HTTPS, the negotiated key-exchange group via the hybrid
-  canary. AI services appear as CycloneDX services.
-- **Post-quantum upstream TLS.** The gateway's connections to AI providers use
-  rustls / aws-lc-rs with `X25519MLKEM768` offered first, instead of the host
-  TLS library; each provider's negotiated group is measured during scans and
-  recorded in the CBOM (`ProviderCryptoInfo.keyExchangeGroup`).
-- **AI Inventory page** and `GET /api/ai/inventory` (`?format=aibom` downloads
-  the AI-only CycloneDX document).
-- **FPGAs.** The Linux agent reads the kernel FPGA manager and FPGA-vendor PCI
-  ids, the Windows agent reads PnP, and the Redfish connector reads
-  `Processors` (`ProcessorType: FPGA`, firmware, host-programmable slots).
-  New hardware rules cover bitstream authentication (classical in fixed logic
-  = replace; classical but updatable = ask the vendor; LMS/XMSS/ML-DSA = no
-  action), AES-128 bitstream encryption, classical crypto in reprogrammable
-  vs. fixed logic, and field reconfigurability as a crypto-agility lever. New
-  device class and `FPGA-1..4` procurement clauses.
-- **Custom silicon and RISC-V.** RISC-V hosts report the ISA string; Zkn /
-  Zks / Zvkn / Zvknhb are derived from it, with advisory rules for missing AES
-  and SHA-384/512 instructions. New rules for boot ROMs that can only verify
-  classical signatures (replace), PQC-capable boot ROMs, non-revocable fused
-  root keys, and PQC hardware without side-channel evaluation. New
-  `custom_silicon` class with `SOC-1..4` procurement clauses, and FPGA /
-  silicon fields in the dashboard's declare-a-device form.
-
-### Added since 0.1.8 — CBOM profiles, context and assurance
-
-- **Unambiguous CBOM:** occurrences name the interface each algorithm is used
-  through; algorithms inferred from a library are marked as such; each
-  algorithm names its providing library; owner, application, criticality and
-  environment on every asset (`unassigned` when unknown); CycloneDX
-  `compositions` state what was and wasn't assessed.
-- **Facts vs. judgements:** policy verdicts are dated, attributed CycloneDX
-  `annotations`; `qw cbom export --facts-only` / `GET /api/cbom?facts=1`.
-- **Interface records and CBOM profiles:** per-interface records with the PKI
-  Consortium CBOM WG's PQC-migration questions; `qw cbom validate --profile`,
-  `qw cbom interfaces`, `qw cbom profiles`, `POST /api/cbom/validate`,
-  `GET /api/interfaces` and an Interfaces dashboard page. Rules follow the WG's
-  draft (`pkic/cbom@6938d23`, MIT); deleting any required fact fails exactly
-  one named rule.
-- **CMDB context:** ServiceNow connector and CSV/JSON import
-  (`/api/context/cmdb`).
-- **Module assurance:** new `qw-assurance` crate, `qw assurance` and
-  `/api/assurance` (FIPS 140 / CMVP, CAVP, Common Criteria, EUCC).
-
-### Added since 0.1.8 — discovery, CBOM, migration and hardware
-
-- **Container image and binary discovery** (`qw scan image|binary`): crypto
-  libraries in `docker save`/OCI images, registry pulls and binaries, with
-  version-based PQC and end-of-life classification (each claim cites its
-  release notes).
-- **Syntax-aware code analysis** (tree-sitter) for Python, Java, Go,
-  JavaScript/TypeScript and C#, resolving algorithm and key-size arguments.
-- **Keys and keystores at rest** (`qw scan keystore`): PEM/DER, PKCS#12,
-  JKS/JCEKS, OpenSSH; metadata and fingerprints only.
-- **Cloud connectors:** CloudFront, Azure Application Gateway and GCP
-  load-balancer SSL policies.
-- **Internal PKI:** HashiCorp Vault PKI and cert-manager connectors.
-- **Passive TLS:** Zeek and Suricata log ingest (`POST /api/assets/passive-tls`
-  or a watched directory).
-- **SQL Server TLS** fingerprinting in both host agents (TDS PRELOGIN and TDS
-  8.0 strict), plus the real TLS 1.2 key-exchange group on every port.
-- **CycloneDX 1.6 CBOM:** full `cryptoProperties`, dependencies and evidence,
-  validated against the official schema; one asset per certificate or key
-  across sources; the gateway CBOM now includes every stored finding and
-  discovered asset; `qw cbom import|merge|diff` and matching API endpoints.
-- **Hardware upgrade engine** (`qw-hardware`): host-agent hardware facts, a
-  Redfish connector, cited rules deciding software-upgradable vs. replace,
-  replace-before dates against CNSA 2.0, vendor-neutral capability
-  requirements, RFP export, and a Hardware dashboard page.
-- **Migration program:** dependency-ordered waves, CNSA 2.0 / NIST IR 8547 /
-  OMB M-26-15 timelines, burn-down, an interop canary (`qw migration canary`)
-  and an OMB M-23-02 inventory export, plus a Migration dashboard page.
-- **Attestation:** high-range TPM EK templates (RSA 3072/4096, ECC
-  P-384/P-521), PCR baselines and `--pcr-policy`; AWS Nitro Enclaves and AMD
-  SEV-SNP providers verified offline against pinned roots (new `qw-tee` crate).
-- **Prompt-injection classifier** retrained on seven permissively licensed
-  datasets: held-out recall 39% → 90% across eight languages, false positives
-  on ordinary prompts 6.4% → 1.6%.
-- Dependencies moved off yanked `der`, `digest` and `chacha20` releases.
-
-### Added since 0.1.8 — TPM attestation key certification
-
-- **EK certificate chain + credential activation.** `qw tpm-enroll` certifies
-  the `tpm2` provider's attestation key. It reads the TPM's EK certificates
-  from NV (RSA 2048 `0x01C00002`, ECC P-256 `0x01C0000A`) and verifies the
-  chain against the TPM vendor CA certificates you supply (a file or
-  directory, e.g. Microsoft's `TrustedTpm.cab` extracted). It checks that the
-  certified key is the EK this TPM derives, then runs
-  `TPM2_MakeCredential` / `TPM2_ActivateCredential` to prove the AK is in that
-  TPM. It works over the gateway admin API (`GET /api/cbom/tpm/endorsement`,
-  `POST /api/cbom/tpm/activate`) or directly on a local TPM (`--device`), and
-  writes an enrollment record. `qw verify-attestation --enrollment` then
-  requires the CBOM's TPM quote to come from that certified AK.
-- CI provisions swtpm with an EK certificate under a root and intermediate
-  CA, and runs the enrollment through `qw-tpm`, the gateway API and the CLI.
-- Windows: a TPM Base Services refusal (`0x80280400`) is reported as such, with
-  the fix (run elevated, or as a LocalSystem service).
-
 ### Cryptographic Posture Management
 
 - **Scanners** — TLS endpoints, X.509 certificates, dependency manifests
@@ -191,6 +62,137 @@ per-release changes are listed below.
 - Docker, Helm chart, and Terraform deployment artifacts.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
+
+## [0.1.9] - 2026-12-07
+
+### Security — verifiers pin the signer key
+
+- `qw verify-evidence` and `qw verify-attestation` take `--public-key`
+  (the gateway's `keys/gateway_public.key`, raw or hex) or `--fingerprint`
+  (its SHA3-256 fingerprint, `identity.fingerprint` from `GET /api/config`).
+  Both documents embed the key that signed them, so before this an evidence
+  pack or CBOM re-signed with someone else's key still printed "VERIFIED —
+  authentic". A pinned check now fails on any other key.
+- Both verifiers print the fingerprint of the key that actually signed, not
+  the one the document names, and fail when the two disagree.
+- Without a pin (and, for CBOMs, without TPM or TEE evidence) they now say
+  "VERIFIED (integrity only)" instead of claiming authenticity. Exit codes are
+  unchanged.
+- `docs/CRYPTOGRAPHY.md` no longer says ML-KEM-768 protects session keys (the
+  `ml-kem` crate is not in any data path yet) or that upstream TLS is
+  classical; it describes the hybrid `X25519MLKEM768` TLS through `aws-lc-rs`.
+
+### Added — AI inventory, FPGAs and custom silicon
+
+- **AI-BOM.** New `ai_model` scanner (`qw scan model`, `qw aibom`,
+  `scanner.ai_model`) inventories safetensors, GGUF, ONNX, pickle-based
+  PyTorch / joblib checkpoints, Keras archives, TFLite and SavedModel files as
+  CycloneDX 1.6 `machine-learning-model` components with a SHA-256 hash and a
+  model card. Pickle data is walked statically and flagged when loading it
+  would run code; Sigstore / OpenSSF model-signing bundles are read for the
+  signer and key algorithm, and a classical model signature depends on its
+  algorithm in the CBOM so it enters the PQC migration plan.
+- **AI endpoints.** New `ai_endpoint` scanner (`qw scan ai`,
+  `scanner.ai_endpoint`) identifies Ollama, OpenAI-compatible servers, TGI,
+  Triton, Qdrant, Weaviate, Chroma and MCP servers with read-only requests
+  and reports plaintext HTTP, missing authentication (MCP without auth is
+  critical) and, over HTTPS, the negotiated key-exchange group via the hybrid
+  canary. AI services appear as CycloneDX services.
+- **Post-quantum upstream TLS.** The gateway's connections to AI providers use
+  rustls / aws-lc-rs with `X25519MLKEM768` offered first, instead of the host
+  TLS library; each provider's negotiated group is measured during scans and
+  recorded in the CBOM (`ProviderCryptoInfo.keyExchangeGroup`).
+- **AI Inventory page** and `GET /api/ai/inventory` (`?format=aibom` downloads
+  the AI-only CycloneDX document).
+- **FPGAs.** The Linux agent reads the kernel FPGA manager and FPGA-vendor PCI
+  ids, the Windows agent reads PnP, and the Redfish connector reads
+  `Processors` (`ProcessorType: FPGA`, firmware, host-programmable slots).
+  New hardware rules cover bitstream authentication (classical in fixed logic
+  = replace; classical but updatable = ask the vendor; LMS/XMSS/ML-DSA = no
+  action), AES-128 bitstream encryption, classical crypto in reprogrammable
+  vs. fixed logic, and field reconfigurability as a crypto-agility lever. New
+  device class and `FPGA-1..4` procurement clauses.
+- **Custom silicon and RISC-V.** RISC-V hosts report the ISA string; Zkn /
+  Zks / Zvkn / Zvknhb are derived from it, with advisory rules for missing AES
+  and SHA-384/512 instructions. New rules for boot ROMs that can only verify
+  classical signatures (replace), PQC-capable boot ROMs, non-revocable fused
+  root keys, and PQC hardware without side-channel evaluation. New
+  `custom_silicon` class with `SOC-1..4` procurement clauses, and FPGA /
+  silicon fields in the dashboard's declare-a-device form.
+
+### Added — CBOM profiles, context and assurance
+
+- **Unambiguous CBOM:** occurrences name the interface each algorithm is used
+  through; algorithms inferred from a library are marked as such; each
+  algorithm names its providing library; owner, application, criticality and
+  environment on every asset (`unassigned` when unknown); CycloneDX
+  `compositions` state what was and wasn't assessed.
+- **Facts vs. judgements:** policy verdicts are dated, attributed CycloneDX
+  `annotations`; `qw cbom export --facts-only` / `GET /api/cbom?facts=1`.
+- **Interface records and CBOM profiles:** per-interface records with the PKI
+  Consortium CBOM WG's PQC-migration questions; `qw cbom validate --profile`,
+  `qw cbom interfaces`, `qw cbom profiles`, `POST /api/cbom/validate`,
+  `GET /api/interfaces` and an Interfaces dashboard page. Rules follow the WG's
+  draft (`pkic/cbom@6938d23`, MIT); deleting any required fact fails exactly
+  one named rule.
+- **CMDB context:** ServiceNow connector and CSV/JSON import
+  (`/api/context/cmdb`).
+- **Module assurance:** new `qw-assurance` crate, `qw assurance` and
+  `/api/assurance` (FIPS 140 / CMVP, CAVP, Common Criteria, EUCC).
+
+### Added — discovery, CBOM, migration and hardware
+
+- **Container image and binary discovery** (`qw scan image|binary`): crypto
+  libraries in `docker save`/OCI images, registry pulls and binaries, with
+  version-based PQC and end-of-life classification (each claim cites its
+  release notes).
+- **Syntax-aware code analysis** (tree-sitter) for Python, Java, Go,
+  JavaScript/TypeScript and C#, resolving algorithm and key-size arguments.
+- **Keys and keystores at rest** (`qw scan keystore`): PEM/DER, PKCS#12,
+  JKS/JCEKS, OpenSSH; metadata and fingerprints only.
+- **Cloud connectors:** CloudFront, Azure Application Gateway and GCP
+  load-balancer SSL policies.
+- **Internal PKI:** HashiCorp Vault PKI and cert-manager connectors.
+- **Passive TLS:** Zeek and Suricata log ingest (`POST /api/assets/passive-tls`
+  or a watched directory).
+- **SQL Server TLS** fingerprinting in both host agents (TDS PRELOGIN and TDS
+  8.0 strict), plus the real TLS 1.2 key-exchange group on every port.
+- **CycloneDX 1.6 CBOM:** full `cryptoProperties`, dependencies and evidence,
+  validated against the official schema; one asset per certificate or key
+  across sources; the gateway CBOM now includes every stored finding and
+  discovered asset; `qw cbom import|merge|diff` and matching API endpoints.
+- **Hardware upgrade engine** (`qw-hardware`): host-agent hardware facts, a
+  Redfish connector, cited rules deciding software-upgradable vs. replace,
+  replace-before dates against CNSA 2.0, vendor-neutral capability
+  requirements, RFP export, and a Hardware dashboard page.
+- **Migration program:** dependency-ordered waves, CNSA 2.0 / NIST IR 8547 /
+  OMB M-26-15 timelines, burn-down, an interop canary (`qw migration canary`)
+  and an OMB M-23-02 inventory export, plus a Migration dashboard page.
+- **Attestation:** high-range TPM EK templates (RSA 3072/4096, ECC
+  P-384/P-521), PCR baselines and `--pcr-policy`; AWS Nitro Enclaves and AMD
+  SEV-SNP providers verified offline against pinned roots (new `qw-tee` crate).
+- **Prompt-injection classifier** retrained on seven permissively licensed
+  datasets: held-out recall 39% → 90% across eight languages, false positives
+  on ordinary prompts 6.4% → 1.6%.
+- Dependencies moved off yanked `der`, `digest` and `chacha20` releases.
+
+### Added — TPM attestation key certification
+
+- **EK certificate chain + credential activation.** `qw tpm-enroll` certifies
+  the `tpm2` provider's attestation key. It reads the TPM's EK certificates
+  from NV (RSA 2048 `0x01C00002`, ECC P-256 `0x01C0000A`) and verifies the
+  chain against the TPM vendor CA certificates you supply (a file or
+  directory, e.g. Microsoft's `TrustedTpm.cab` extracted). It checks that the
+  certified key is the EK this TPM derives, then runs
+  `TPM2_MakeCredential` / `TPM2_ActivateCredential` to prove the AK is in that
+  TPM. It works over the gateway admin API (`GET /api/cbom/tpm/endorsement`,
+  `POST /api/cbom/tpm/activate`) or directly on a local TPM (`--device`), and
+  writes an enrollment record. `qw verify-attestation --enrollment` then
+  requires the CBOM's TPM quote to come from that certified AK.
+- CI provisions swtpm with an EK certificate under a root and intermediate
+  CA, and runs the enrollment through `qw-tpm`, the gateway API and the CLI.
+- Windows: a TPM Base Services refusal (`0x80280400`) is reported as such, with
+  the fix (run elevated, or as a LocalSystem service).
 
 ## [0.1.8] - 2026-12-01
 
