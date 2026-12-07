@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:685d1438-b2be-574a-8b3b-17abf9598bde",
+  "serialNumber": "urn:uuid:cf213d21-619f-5f84-a471-ef17e42fc0b0",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -710,6 +710,11 @@
               {
                 "technique": "other",
                 "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/ed25519-dalek"
+              },
+              {
+                "technique": "other",
+                "confidence": 0.3,
                 "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
               },
               {
@@ -748,11 +753,19 @@
         },
         {
           "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/ed25519-dalek"
+        },
+        {
+          "name": "quantawatch:provenance",
           "value": "inferred-from-library:pkg:cargo/jsonwebtoken"
         },
         {
           "name": "quantawatch:provenance",
           "value": "inferred-from-library:pkg:cargo/rustls"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/ed25519-dalek"
         },
         {
           "name": "quantawatch:providedBy",
@@ -2086,6 +2099,63 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/ed25519-dalek",
+      "name": "ed25519-dalek",
+      "purl": "pkg:cargo/ed25519-dalek",
+      "evidence": {
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_secure"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "60"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/hmac",
       "name": "hmac",
       "purl": "pkg:cargo/hmac",
@@ -2345,6 +2415,14 @@
         ],
         "occurrences": [
           {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
+            "location": "crates/qw-tee/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
+          {
             "location": "crates/qw-tpm/Cargo.toml",
             "additionalContext": "source=dependency-manifest; scanner=dependency"
           }
@@ -2401,6 +2479,10 @@
           }
         ],
         "occurrences": [
+          {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          },
           {
             "location": "crates/qw-tee/Cargo.toml",
             "additionalContext": "source=dependency-manifest; scanner=dependency"
@@ -2652,6 +2734,12 @@
       ]
     },
     {
+      "ref": "pkg:cargo/ed25519-dalek",
+      "provides": [
+        "crypto/algorithm/ed25519"
+      ]
+    },
+    {
       "ref": "pkg:cargo/hmac",
       "provides": [
         "crypto/algorithm/hmac-sha256"
@@ -2754,6 +2842,7 @@
       "assemblies": [
         "pkg:cargo/argon2",
         "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/ed25519-dalek",
         "pkg:cargo/hmac",
         "pkg:cargo/jsonwebtoken",
         "pkg:cargo/ml-dsa",
@@ -2803,6 +2892,7 @@
       "dependencies": [
         "pkg:cargo/argon2",
         "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/ed25519-dalek",
         "pkg:cargo/hmac",
         "pkg:cargo/jsonwebtoken",
         "pkg:cargo/ml-dsa",
@@ -2881,11 +2971,11 @@
   "properties": [
     {
       "name": "quantawatch:posture:overallScore",
-      "value": "91.8"
+      "value": "91.7"
     },
     {
       "name": "quantawatch:posture:totalAssets",
-      "value": "11"
+      "value": "12"
     },
     {
       "name": "quantawatch:posture:calculatedAt",
@@ -2893,7 +2983,7 @@
     },
     {
       "name": "quantawatch:posture:status:classical_secure",
-      "value": "9"
+      "value": "10"
     },
     {
       "name": "quantawatch:posture:status:pqc_ready",
@@ -2917,11 +3007,11 @@
     },
     {
       "name": "quantawatch:posture:category:Dependencies:score",
-      "value": "67.27272727272727"
+      "value": "66.66666666666667"
     },
     {
       "name": "quantawatch:posture:category:Dependencies:assetCount",
-      "value": "11"
+      "value": "12"
     },
     {
       "name": "quantawatch:posture:category:Keys & Code:score",

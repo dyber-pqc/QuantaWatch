@@ -1,6 +1,6 @@
 //! Test-only PKI: a minimal DER certificate builder, plus generators for
-//! self-made Nitro attestation documents and SEV-SNP reports. The test roots
-//! stand in for the AWS / AMD roots and are injected through the verifiers'
+//! self-made Nitro attestation documents, SEV-SNP reports and TDX quotes. The
+//! test roots stand in for the AWS / AMD / Intel roots and are injected through the verifiers'
 //! trust parameters; everything else runs the production code paths.
 
 use ciborium::value::Value;
@@ -100,9 +100,11 @@ pub mod der {
     }
 }
 
-/// A test signing key: P-384 ECDSA (Nitro PKI, VCEK) or RSA (AMD ARK/ASK).
+/// A test signing key: P-384 ECDSA (Nitro PKI, VCEK), P-256 ECDSA (Intel PCK
+/// PKI) or RSA (AMD ARK/ASK).
 pub enum TestKey {
     Ec(p384::ecdsa::SigningKey),
+    P256(p256::ecdsa::SigningKey),
     Rsa(Box<rsa::RsaPrivateKey>),
 }
 
@@ -110,8 +112,21 @@ impl TestKey {
     pub fn ec() -> Self {
         TestKey::Ec(p384::ecdsa::SigningKey::random(&mut OsRng))
     }
+    pub fn p256() -> Self {
+        TestKey::P256(p256::ecdsa::SigningKey::random(&mut OsRng))
+    }
     pub fn spki(&self) -> Vec<u8> {
         match self {
+            TestKey::P256(k) => {
+                let pt = k.verifying_key().to_encoded_point(false);
+                der::seq(&[
+                    der::seq(&[
+                        der::oid("1.2.840.10045.2.1"),
+                        der::oid("1.2.840.10045.3.1.7"),
+                    ]),
+                    der::bits(pt.as_bytes()),
+                ])
+            }
             TestKey::Ec(k) => {
                 let pt = k.verifying_key().to_encoded_point(false);
                 der::seq(&[
@@ -134,6 +149,7 @@ impl TestKey {
     fn sig_alg(&self) -> Vec<u8> {
         match self {
             TestKey::Ec(_) => der::seq(&[der::oid("1.2.840.10045.4.3.3")]),
+            TestKey::P256(_) => der::seq(&[der::oid("1.2.840.10045.4.3.2")]),
             TestKey::Rsa(_) => {
                 let sha384 = der::seq(&[der::oid("2.16.840.1.101.3.4.2.2")]);
                 der::seq(&[
@@ -156,6 +172,10 @@ impl TestKey {
                 let s: p384::ecdsa::Signature = k.sign(tbs);
                 s.to_der().as_bytes().to_vec()
             }
+            TestKey::P256(k) => {
+                let s: p256::ecdsa::Signature = k.sign(tbs);
+                s.to_der().as_bytes().to_vec()
+            }
             TestKey::Rsa(k) => {
                 let sk = rsa::pss::BlindedSigningKey::<Sha384>::new((**k).clone());
                 let s = sk.sign_with_rng(&mut OsRng, tbs);
@@ -167,7 +187,13 @@ impl TestKey {
     pub fn ec_key(&self) -> &p384::ecdsa::SigningKey {
         match self {
             TestKey::Ec(k) => k,
-            TestKey::Rsa(_) => panic!("not an EC key"),
+            _ => panic!("not a P-384 key"),
+        }
+    }
+    pub fn p256_key(&self) -> &p256::ecdsa::SigningKey {
+        match self {
+            TestKey::P256(k) => k,
+            _ => panic!("not a P-256 key"),
         }
     }
 }
@@ -498,3 +524,240 @@ pub fn sha256(b: &[u8]) -> [u8; 32] {
 pub fn cached_ask_key() -> rsa::RsaPrivateKey {
     rsa_keys().1.clone()
 }
+
+// ---------------------------------------------------------------------------
+// Intel TDX fixtures
+// ---------------------------------------------------------------------------
+
+/// FMSPC carried in the test PCK certificate's SGX extension.
+pub const TDX_FMSPC: [u8; 6] = [0x00, 0x80, 0x6F, 0x05, 0x00, 0x00];
+/// MRSIGNER of the stand-in Quoting Enclave.
+pub const TEST_QE_MRSIGNER: [u8; 32] = [0x5E; 32];
+pub const TDX_MRTD: [u8; 48] = [0x7D; 48];
+
+pub struct IntelPki {
+    pub root: Vec<u8>,
+    pub inter: Vec<u8>,
+    pub pck: Vec<u8>,
+    pub root_key: TestKey,
+    pub inter_key: TestKey,
+    pub pck_key: TestKey,
+}
+
+/// Intel's SGX extension (`1.2.840.113741.1.13.1`) with PPID, PCE-ID, FMSPC
+/// and SGX-type entries, in the shape Intel's PCK certificates use.
+pub fn sgx_extension(fmspc: &[u8; 6]) -> Vec<u8> {
+    let entry = |oid: &str, v: Vec<u8>| der::seq(&[der::oid(oid), v]);
+    der::seq(&[
+        entry("1.2.840.113741.1.13.1.1", der::octets(&[0x99; 16])),
+        entry("1.2.840.113741.1.13.1.3", der::octets(&[0x00, 0x00])),
+        entry("1.2.840.113741.1.13.1.4", der::octets(fmspc)),
+        entry("1.2.840.113741.1.13.1.5", der::tlv(0x0a, &[0])),
+    ])
+}
+
+pub fn pck_spec() -> Spec<'static> {
+    let mut s = Spec::new(
+        "Test SGX PCK Certificate",
+        "Test SGX PCK Platform CA",
+        false,
+    );
+    s.extensions = vec![("1.2.840.113741.1.13.1", sgx_extension(&TDX_FMSPC))];
+    s
+}
+
+/// A test root -> PCK Platform CA -> PCK hierarchy with the shape of Intel's
+/// (ECDSA P-256 / SHA-256 throughout, SGX extension on the PCK).
+pub fn intel_pki() -> IntelPki {
+    let root_k = TestKey::p256();
+    let inter_k = TestKey::p256();
+    let pck_k = TestKey::p256();
+    let root = issue(
+        &Spec::new("Test SGX Root CA", "Test SGX Root CA", true),
+        &root_k.spki(),
+        &root_k,
+    );
+    let inter = issue(
+        &Spec::new("Test SGX PCK Platform CA", "Test SGX Root CA", true),
+        &inter_k.spki(),
+        &root_k,
+    );
+    let pck = issue(&pck_spec(), &pck_k.spki(), &inter_k);
+    IntelPki {
+        root,
+        inter,
+        pck,
+        root_key: root_k,
+        inter_key: inter_k,
+        pck_key: pck_k,
+    }
+}
+
+fn pem(der: &[u8]) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for c in der.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                b64.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                b64.push('=');
+            }
+        }
+    }
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(line).unwrap());
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
+}
+
+/// A PEM chain as a quote's type-5 certification data carries it (leaf
+/// first, NUL terminated).
+pub fn pck_chain_pem(certs: &[&[u8]]) -> Vec<u8> {
+    let mut out = certs
+        .iter()
+        .map(|c| pem(c))
+        .collect::<String>()
+        .into_bytes();
+    out.push(0);
+    out
+}
+
+/// Quote fields a test wants to vary.
+pub struct QuoteSpec {
+    /// 4, or 5 (with `body_type`).
+    pub version: u16,
+    /// v5 only: 2 = TD 1.0, 3 = TD 1.5.
+    pub body_type: u16,
+    pub report_data: [u8; 64],
+    pub td_attributes: u64,
+    pub qe_mrsigner: [u8; 32],
+    pub qe_isv_prod_id: u16,
+    pub qe_attributes: [u8; 16],
+    pub qe_auth_data: Vec<u8>,
+    /// Override the QE report's REPORT_DATA (default: the correct binding).
+    pub qe_report_data: Option<[u8; 64]>,
+    /// The type-5 certification data (default: PCK, intermediate, root).
+    pub chain_pem: Option<Vec<u8>>,
+    /// Type of the certification data nested in the QE report data.
+    pub cert_data_type: u16,
+}
+
+impl QuoteSpec {
+    pub fn new(report_data: [u8; 64]) -> Self {
+        let mut qe_attributes = [0u8; 16];
+        qe_attributes[0] = 0x11; // INIT | PROVISIONKEY, as Intel's TD QE
+        Self {
+            version: 4,
+            body_type: 2,
+            report_data,
+            td_attributes: crate::tdx::TD_ATTR_SEPT_VE_DISABLE,
+            qe_mrsigner: TEST_QE_MRSIGNER,
+            qe_isv_prod_id: crate::tdx::INTEL_TD_QE_ISV_PROD_ID,
+            qe_attributes,
+            qe_auth_data: (0u8..32).collect(),
+            qe_report_data: None,
+            chain_pem: None,
+            cert_data_type: crate::tdx::CERT_DATA_PCK_CHAIN,
+        }
+    }
+}
+
+/// TD report body: TD 1.0, or TD 1.5 when `td15`.
+pub fn td_body(spec: &QuoteSpec, td15: bool) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend([0x03; 16]); // TEE_TCB_SVN
+    b.extend([0x5C; 48]); // MRSEAM
+    b.extend([0x00; 48]); // MRSIGNERSEAM (Intel's SEAM module: zero)
+    b.extend(0u64.to_le_bytes()); // SEAMATTRIBUTES
+    b.extend(spec.td_attributes.to_le_bytes());
+    b.extend(0x0006_02e7u64.to_le_bytes()); // XFAM
+    b.extend(TDX_MRTD);
+    b.extend([0x00; 48 * 3]); // MRCONFIGID, MROWNER, MROWNERCONFIG
+    for i in 0..4u8 {
+        b.extend([0xA0 | i; 48]); // RTMR0..3
+    }
+    b.extend(spec.report_data);
+    if td15 {
+        b.extend([0x04; 16]); // TEE_TCB_SVN2
+        b.extend([0x00; 48]); // MRSERVICETD
+    }
+    b
+}
+
+fn qe_report(spec: &QuoteSpec, report_data: &[u8; 64]) -> Vec<u8> {
+    let mut r = vec![0u8; crate::tdx::QE_REPORT_LEN];
+    r[0..16].copy_from_slice(&[0x0F; 16]); // CPUSVN
+    r[48..64].copy_from_slice(&spec.qe_attributes);
+    r[64..96].copy_from_slice(&[0xE1; 32]); // MRENCLAVE
+    r[128..160].copy_from_slice(&spec.qe_mrsigner);
+    r[256..258].copy_from_slice(&spec.qe_isv_prod_id.to_le_bytes());
+    r[258..260].copy_from_slice(&4u16.to_le_bytes()); // ISVSVN
+    r[320..384].copy_from_slice(report_data);
+    r
+}
+
+/// A signed TDX quote: header + body signed by a fresh attestation key, whose
+/// QE report is signed by the PCK.
+pub fn tdx_quote(pki: &IntelPki, spec: &QuoteSpec) -> Vec<u8> {
+    let ak = p256::ecdsa::SigningKey::random(&mut OsRng);
+    let ak_xy = ak.verifying_key().to_encoded_point(false).as_bytes()[1..].to_vec();
+
+    let mut q = Vec::new();
+    q.extend(spec.version.to_le_bytes());
+    q.extend(crate::tdx::ATT_KEY_TYPE_ECDSA_P256.to_le_bytes());
+    q.extend(crate::tdx::TEE_TYPE_TDX.to_le_bytes());
+    q.extend([0u8; 4]);
+    q.extend(crate::tdx::INTEL_QE_VENDOR_ID);
+    q.extend([0u8; 20]);
+    if spec.version == 4 {
+        q.extend(td_body(spec, false));
+    } else {
+        let body = td_body(spec, spec.body_type == 3);
+        q.extend(spec.body_type.to_le_bytes());
+        q.extend((body.len() as u32).to_le_bytes());
+        q.extend(body);
+    }
+    let sig: p256::ecdsa::Signature = ak.sign(&q);
+
+    let mut bound = ak_xy.clone();
+    bound.extend(&spec.qe_auth_data);
+    let qe_rd = spec
+        .qe_report_data
+        .unwrap_or_else(|| padded(&sha256(&bound)));
+    let qe = qe_report(spec, &qe_rd);
+    let qe_sig: p256::ecdsa::Signature = pki.pck_key.p256_key().sign(&qe);
+    let chain = spec
+        .chain_pem
+        .clone()
+        .unwrap_or_else(|| pck_chain_pem(&[&pki.pck, &pki.inter, &pki.root]));
+
+    let mut cert = qe;
+    cert.extend(qe_sig.to_bytes());
+    cert.extend((spec.qe_auth_data.len() as u16).to_le_bytes());
+    cert.extend(&spec.qe_auth_data);
+    cert.extend(spec.cert_data_type.to_le_bytes());
+    cert.extend((chain.len() as u32).to_le_bytes());
+    cert.extend(chain);
+
+    let mut sd = sig.to_bytes().to_vec();
+    sd.extend(&ak_xy);
+    sd.extend(crate::tdx::CERT_DATA_QE_REPORT.to_le_bytes());
+    sd.extend((cert.len() as u32).to_le_bytes());
+    sd.extend(cert);
+
+    q.extend((sd.len() as u32).to_le_bytes());
+    q.extend(sd);
+    q
+}
+
+/// Byte offset of the TD report body in a v4 quote.
+pub const V4_BODY_OFFSET: usize = 48;
+/// Byte offset of the QE report in a v4 quote built by [`tdx_quote`].
+pub const V4_QE_REPORT_OFFSET: usize = 48 + 584 + 4 + 64 + 64 + 2 + 4;

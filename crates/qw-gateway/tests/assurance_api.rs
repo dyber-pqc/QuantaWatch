@@ -117,12 +117,47 @@ async fn lookup_findings_and_hsms() {
     )
     .await;
     assert_eq!(a["fips140"]["verdict"], "candidate");
+    assert_eq!(a["fips140"]["basis"], "curated");
 
-    // No library: snapshot info + families.
+    // No library: snapshot info, register index + families.
     let (s, info) = call(&app, Method::GET, "/api/assurance", None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(info["families"].as_array().unwrap().len() > 20);
     assert!(info["snapshot"]["modules"].as_u64().unwrap() >= 70);
+    let as_of = info["registerAsOf"].as_str().unwrap().to_string();
+    assert_eq!(info["snapshot"]["register"]["retrieved"], as_of);
+    assert!(info["snapshot"]["register"]["entries"].as_u64().unwrap() > 10_000);
+
+    // Not in the curated layer: the full register index decides.
+    let (_, a) = call(&app, Method::GET, "/api/assurance?library=libsodium", None).await;
+    assert_eq!(a["fips140"]["verdict"], "not_listed", "{a}");
+    assert_eq!(a["fips140"]["basis"], "register");
+    assert_eq!(a["registerAsOf"], as_of);
+    assert!(a["fips140"]["summary"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("as of {as_of}")));
+    let (_, a) = call(
+        &app,
+        Method::GET,
+        "/api/assurance?library=Alibaba%20Cloud%20Crypto",
+        None,
+    )
+    .await;
+    assert_eq!(a["fips140"]["verdict"], "in_process", "{a}");
+    assert_eq!(a["fips140"]["register"]["outcome"], "in_process");
+    let (_, a) = call(
+        &app,
+        Method::GET,
+        "/api/assurance?library=Tintri%20Cryptographic%20Module",
+        None,
+    )
+    .await;
+    assert_eq!(a["fips140"]["verdict"], "listed_historical", "{a}");
+    assert_eq!(
+        a["fips140"]["register"]["matches"][0]["entry"]["register"],
+        "cmvp"
+    );
 
     // Library findings from the image scanner, plus a declared HSM.
     let target = ScanTarget::tls("image:app");
@@ -190,6 +225,9 @@ async fn lookup_findings_and_hsms() {
     assert_eq!(hsm["fips140"]["verdict"], "validated");
     assert_eq!(hsm["fips140"]["certificate"], "4684");
     assert_eq!(r["fipsValidated"], 2);
+    assert_eq!(r["fipsNotListed"], 0);
+    assert_eq!(r["registerAsOf"], as_of);
+    assert_eq!(fips["fips140"]["registerAsOf"], as_of);
 
     // Snapshot refresh needs a configured URL.
     let (s, _) = call(

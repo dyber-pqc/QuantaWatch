@@ -10,27 +10,36 @@
 //! * [`sev`] — AMD SEV-SNP: the first 32 bytes of `REPORT_DATA` (zero padded
 //!   to 64); ECDSA P-384 report signature by the VCEK/VLEK, chained through the
 //!   ASK/ASVK (RSASSA-PSS) to a pinned AMD ARK (Milan, Genoa).
+//! * [`tdx`] — Intel TDX: the first 32 bytes of the TD quote's `REPORT_DATA`
+//!   (zero padded to 64); DCAP quote v4/v5, ECDSA P-256 quote signature by the
+//!   Quoting Enclave's attestation key, which the QE report binds and the PCK
+//!   signs, chained through the PCK Platform/Processor CA to the pinned Intel
+//!   SGX Root CA. Intel PCS collateral (TCB Info, QE Identity TCB levels) and
+//!   CRLs are **not** evaluated: every TDX verdict says so
+//!   ([`tdx::TcbStatus::NotEvaluated`]).
 //!
 //! The verifiers are pure functions over bytes: no network, no device, no
 //! trust in the machine that produced the evidence. Trust anchors are explicit
-//! parameters ([`nitro::NitroTrust`], [`sev::SevTrust`]) whose defaults are the
-//! pinned vendor roots; tests inject their own roots through the same
-//! parameters to exercise every code path without vendor hardware.
+//! parameters ([`nitro::NitroTrust`], [`sev::SevTrust`], [`tdx::TdxTrust`])
+//! whose defaults are the pinned vendor roots; tests inject their own roots
+//! through the same parameters to exercise every code path without vendor
+//! hardware.
 //!
-//! [`collect`] gathers evidence on Linux through `/dev/nsm` and
-//! `/dev/sev-guest`. **That collection code is untested on real hardware.**
-//!
-//! Intel TDX is not implemented: DCAP quote verification (PCK chain, QE
-//! identity, TCB info) is not wired in.
+//! [`collect`] gathers evidence on Linux through `/dev/nsm`, `/dev/sev-guest`
+//! and the kernel's configfs-tsm report interface
+//! (`/sys/kernel/config/tsm/report`, the only path for TDX quotes and a
+//! fallback for SEV-SNP). **That collection code is untested on real
+//! hardware.**
 
 use serde::{Deserialize, Serialize};
 
 pub mod collect;
 pub mod nitro;
 pub mod sev;
+pub mod tdx;
 mod x509;
 
-/// Self-signed stand-ins for the AWS / AMD PKIs and evidence generators, for
+/// Self-signed stand-ins for the AWS / AMD / Intel PKIs and evidence generators, for
 /// tests only (`cfg(test)` or the `testing` feature).
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -42,6 +51,8 @@ mod tests;
 pub const PLATFORM_NITRO: &str = "aws-nitro";
 /// `TeeEvidence::platform` for AMD SEV-SNP.
 pub const PLATFORM_SEV_SNP: &str = "amd-sev-snp";
+/// `TeeEvidence::platform` for Intel TDX.
+pub const PLATFORM_TDX: &str = "intel-tdx";
 
 /// Name of the signed CBOM measurement that declares the TEE platform. Its
 /// presence obliges a verifier to find (and verify) matching evidence, so the
@@ -53,19 +64,24 @@ pub const MEASUREMENT_NITRO_PCR0: &str = "nitro-pcr0";
 pub const MEASUREMENT_NITRO_PCR_PREFIX: &str = "nitro-pcr";
 /// Signed measurement carrying the SEV-SNP launch measurement.
 pub const MEASUREMENT_SEV_SNP: &str = "sev-snp-measurement";
+/// Signed measurement carrying the TD build-time measurement (`MRTD`).
+pub const MEASUREMENT_TDX_MRTD: &str = "tdx-mrtd";
+/// Prefix of signed TDX runtime measurement registers (`tdx-rtmr0`, ...).
+pub const MEASUREMENT_TDX_RTMR_PREFIX: &str = "tdx-rtmr";
 
 /// Hardware evidence bound to a CBOM attestation quote.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeeEvidence {
-    /// [`PLATFORM_NITRO`] or [`PLATFORM_SEV_SNP`].
+    /// [`PLATFORM_NITRO`], [`PLATFORM_SEV_SNP`] or [`PLATFORM_TDX`].
     pub platform: String,
-    /// Hex of the raw evidence: the COSE_Sign1 attestation document (Nitro) or
-    /// the 1184-byte `ATTESTATION_REPORT` (SEV-SNP).
+    /// Hex of the raw evidence: the COSE_Sign1 attestation document (Nitro),
+    /// the 1184-byte `ATTESTATION_REPORT` (SEV-SNP) or the DCAP quote (TDX).
     pub evidence: String,
     /// Hex DER certificates shipped with the evidence. SEV-SNP: the VCEK (or
-    /// VLEK) first, optionally followed by ASK/ASVK/ARK. Nitro: none (the
-    /// document carries its own chain).
+    /// VLEK) first, optionally followed by ASK/ASVK/ARK. TDX: optional extra
+    /// PCK CA candidates (the quote carries its own PCK chain). Nitro: none
+    /// (the document carries its own chain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub certs: Vec<String>,
 }
@@ -75,6 +91,7 @@ pub struct TeeEvidence {
 pub enum TeeVerdict {
     Nitro(nitro::NitroVerdict),
     SevSnp(Box<sev::SevVerdict>),
+    Tdx(Box<tdx::TdxVerdict>),
 }
 
 impl TeeVerdict {
@@ -82,6 +99,7 @@ impl TeeVerdict {
         match self {
             TeeVerdict::Nitro(_) => PLATFORM_NITRO,
             TeeVerdict::SevSnp(_) => PLATFORM_SEV_SNP,
+            TeeVerdict::Tdx(_) => PLATFORM_TDX,
         }
     }
 
@@ -94,6 +112,7 @@ impl TeeVerdict {
                 v.pcr(0).unwrap_or_default().to_string(),
             ),
             TeeVerdict::SevSnp(v) => (MEASUREMENT_SEV_SNP, v.measurement.clone()),
+            TeeVerdict::Tdx(v) => (MEASUREMENT_TDX_MRTD, v.mr_td.clone()),
         }
     }
 
@@ -101,6 +120,7 @@ impl TeeVerdict {
         match self {
             TeeVerdict::Nitro(v) => &v.warnings,
             TeeVerdict::SevSnp(v) => &v.warnings,
+            TeeVerdict::Tdx(v) => &v.warnings,
         }
     }
 }
@@ -110,6 +130,7 @@ impl TeeVerdict {
 pub struct VerifyOptions {
     pub nitro: nitro::NitroTrust,
     pub sev: sev::SevTrust,
+    pub tdx: tdx::TdxTrust,
     /// A VCEK/VLEK certificate (DER) to use instead of the one in the evidence.
     pub sev_ek_cert: Option<Vec<u8>>,
     /// When Nitro certificate validity is evaluated (UNIX seconds); `None` =
@@ -117,6 +138,8 @@ pub struct VerifyOptions {
     pub nitro_at: Option<i64>,
     /// When SEV-SNP certificate validity is evaluated; `None` = now.
     pub sev_at: Option<i64>,
+    /// When TDX (PCK chain) certificate validity is evaluated; `None` = now.
+    pub tdx_at: Option<i64>,
 }
 
 fn now() -> i64 {
@@ -165,6 +188,17 @@ pub fn verify_evidence(
             sev::verify_report(&raw, &ek, expected, &trust, opts.sev_at.unwrap_or_else(now))
                 .map(|v| TeeVerdict::SevSnp(Box::new(v)))
         }
+        PLATFORM_TDX => {
+            let certs = ev
+                .certs
+                .iter()
+                .map(|c| hex::decode(c).map_err(|_| "TEE certificate is not valid hex".to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut trust = opts.tdx.clone();
+            trust.add_certs(certs);
+            tdx::verify_quote(&raw, expected, &trust, opts.tdx_at.unwrap_or_else(now))
+                .map(|v| TeeVerdict::Tdx(Box::new(v)))
+        }
         other => Err(format!("unknown TEE platform '{other}'")),
     }
 }
@@ -210,6 +244,22 @@ pub fn check_signed_measurements(
                     ))
                 }
                 None => return Err(format!("signed measurements do not name the {name}")),
+            }
+            // Every signed TDX RTMR must match the quote too.
+            if let TeeVerdict::Tdx(t) = v {
+                for (k, signed) in measurements {
+                    let Some(i) = k
+                        .strip_prefix(MEASUREMENT_TDX_RTMR_PREFIX)
+                        .and_then(|i| i.parse::<u32>().ok())
+                    else {
+                        continue;
+                    };
+                    if t.rtmr(i) != Some(signed.as_str()) {
+                        return Err(format!(
+                            "evidence RTMR{i} differs from the signed measurement {k}"
+                        ));
+                    }
+                }
             }
             // Every other signed Nitro PCR must match the document too.
             if let TeeVerdict::Nitro(n) = v {

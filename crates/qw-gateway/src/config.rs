@@ -301,9 +301,10 @@ fn default_circuit_cooldown() -> u64 {
 /// CBOM attestation root of trust. `software` (default) self-signs with the
 /// gateway identity; `synthetic-tpm` demonstrates a hardware-style AK→CA
 /// certificate chain; `tpm2` binds a real TPM 2.0 quote to the ML-DSA-65 quote;
-/// `nitro` binds an AWS Nitro Enclaves attestation document and `sev-snp` an
-/// AMD SEV-SNP report to it (Linux guests; software fallback elsewhere);
-/// `tdx` is reserved (falls back to software).
+/// `nitro` binds an AWS Nitro Enclaves attestation document, `sev-snp` an
+/// AMD SEV-SNP report and `tdx` an Intel TDX DCAP quote to it (Linux guests;
+/// software fallback elsewhere). `tdx` needs no extra configuration: the
+/// quote embeds its PCK certificate chain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttestationConfig {
     #[serde(default = "default_attestation_provider")]

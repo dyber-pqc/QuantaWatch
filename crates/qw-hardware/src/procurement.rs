@@ -204,6 +204,7 @@ impl RequirementsDoc {
         md.push_str("\n_Years in the NSA documents are read as the last day of that year._\n\n");
         md.push_str("## 4. Acceptance evidence the bidder must supply\n\n");
         md.push_str("- FIPS 140-3 (CMVP) and CAVP certificate numbers covering the proposed module and firmware version.\n");
+        md.push_str("- For a module not yet validated: its entry on the NIST CMVP Modules In Process or Implementation Under Test list, with the module and vendor name exactly as listed, so its status can be checked against the public register.\n");
         md.push_str("- Measured PQC performance figures and the test method (PERF-1).\n");
         md.push_str("- A list of every immutable cryptographic root (ROM / fuse / OTP) and its algorithm (AGL-1).\n");
         md.push_str(

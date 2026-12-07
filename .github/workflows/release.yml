@@ -476,6 +476,43 @@ jobs:
           npm test
           npm publish --access public --provenance
 
+  # The same SDK on GitHub Packages (npm.pkg.github.com) as
+  # @dyber-pqc/quantawatch-sdk, published with the workflow's own token so it
+  # needs no extra secret. It is listed under the repository's Packages.
+  publish-github-npm:
+    name: Publish TypeScript SDK to GitHub Packages
+    runs-on: ubuntu-latest
+    needs: build-binaries
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@dyber-pqc"
+
+      - name: Build, test and publish
+        working-directory: sdk/typescript
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm pkg set name=@dyber-pqc/quantawatch-sdk
+          npm pkg set publishConfig.registry=https://npm.pkg.github.com
+          ver="$(node -p "require('./package.json').version")"
+          if npm view "@dyber-pqc/quantawatch-sdk@$ver" version >/dev/null 2>&1; then
+            echo "@dyber-pqc/quantawatch-sdk@$ver already on GitHub Packages - skipping"; exit 0
+          fi
+          npm ci
+          npm run build
+          npm test
+          npm publish
+
   publish-pypi:
     name: Publish to PyPI
     runs-on: ubuntu-latest

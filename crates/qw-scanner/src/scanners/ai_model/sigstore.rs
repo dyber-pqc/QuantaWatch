@@ -1,9 +1,8 @@
 //! OpenSSF model-signing / Sigstore bundles next to a model.
 //!
-//! Inventory only: the bundle is parsed to learn *what* signed the model (the
-//! signing certificate's key algorithm and identity) and which file digests it
-//! lists. The signature itself is NOT verified — no Fulcio chain, Rekor
-//! inclusion proof or DSSE signature check is performed.
+//! Parsing for the inventory: *what* signed the model (the signing
+//! certificate's key algorithm and identity) and which file digests the bundle
+//! lists. Cryptographic verification is in [`super::verify`].
 
 use base64::Engine;
 use std::path::{Path, PathBuf};

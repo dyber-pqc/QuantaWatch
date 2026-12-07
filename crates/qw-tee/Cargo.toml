@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Offline verification (and Linux collection) of AWS Nitro Enclaves attestation documents and AMD SEV-SNP attestation reports for QuantaWatch"
+description = "Offline verification (and Linux collection) of AWS Nitro Enclaves attestation documents, AMD SEV-SNP attestation reports and Intel TDX DCAP quotes for QuantaWatch"
 
 [dependencies]
 serde = { workspace = true }
 hex = { workspace = true }
 sha2 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 rsa = { version = "0.9", default-features = false, features = ["std"] }
 x509-parser = "0.16"

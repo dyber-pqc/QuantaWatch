@@ -74,9 +74,13 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   architecture, parameters and license (`qw aibom`, `qw scan model`). Pickle
   checkpoints are walked opcode by opcode, never unpickled, and flagged when
   loading them would run code (`os.system`, `eval`, ...). OpenSSF model-signing
-  / Sigstore bundles are read to record who signed a model and with which key
-  algorithm, so a classical (ECDSA/RSA) model signature joins the PQC
-  migration like any other signature. AI endpoints (Ollama,
+  / Sigstore bundles are verified (`qw verify-model`, and on every model scan):
+  the DSSE signature, the signer (a public key or CA root you supply, or a
+  Sigstore keyless certificate checked against the Fulcio CA and its Rekor
+  transparency-log entry), and every file of the model against the signed
+  manifest, with modified, missing and unsigned files reported. The signer's
+  key algorithm is recorded too, so a classical (ECDSA/RSA) model signature
+  joins the PQC migration like any other signature. AI endpoints (Ollama,
   OpenAI-compatible servers such as vLLM, TGI, Triton, Qdrant, Weaviate,
   Chroma, MCP servers) are identified with read-only requests and flagged
   when they serve plaintext HTTP, answer without authentication, or
@@ -322,7 +326,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`), `aibom`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -501,13 +505,18 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
     in NV (pass `--ek-cert`); on Windows the gateway must run elevated or as
     LocalSystem for activation. PCR values are now compared against the
     enrollment baseline and an optional `--pcr-policy`.
-  - *AWS Nitro and AMD SEV-SNP:* collection and offline verification are
-    implemented and tested with generated certificate chains plus the real
-    pinned AWS and AMD roots, but have not yet run inside a real enclave or
-    SEV-SNP guest. The AWS SEV-SNP signing key (VLEK) needs its chain passed
-    with `--sev-chain`; VCEKs are not fetched automatically.
-  - *Intel TDX* is not wired in; `tdx` falls back to the software provider and
-    says so. Every provider reports its actual type.
+  - *AWS Nitro, AMD SEV-SNP and Intel TDX:* collection and offline
+    verification are implemented and tested with generated certificate chains
+    plus the real pinned AWS, AMD and Intel roots, but have not yet run inside
+    a real enclave, SEV-SNP guest or TD. The `Live integrations` workflow has
+    a job for a self-hosted runner in an SEV-SNP or TDX guest
+    ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)). The AWS SEV-SNP signing
+    key (VLEK) needs its chain passed with `--sev-chain`; VCEKs are not
+    fetched automatically. For TDX, the PCK chain, QE report, Intel's TD
+    quoting-enclave identity and the quote signature are verified, but Intel
+    TCB collateral (TCB Info, QE identity TCB levels) and CRLs are not
+    evaluated, so verdicts say `tcb_status: not_evaluated`. Every provider
+    reports its actual type.
 - **The bundled classifier adds coverage; it is not a large model.** Retrained
   on seven permissively licensed datasets, it catches 90% of held-out attacks
   (up from 39%) in English, German, French, Spanish, Italian, Portuguese,
@@ -523,14 +532,16 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   (`identity.seed_env`) — sessions, lockouts, and the audit chain are all
   replica-aware, and active/active has been verified with multiple replicas
   behind one store.
-- **Cloud and PKI connectors are tested against recorded API responses, not
-  live accounts.** AWS (incl. CloudFront), Azure (Key Vault, Application
-  Gateway), GCP (Cloud KMS, load-balancer SSL policies), Kubernetes,
-  cert-manager and Redfish are fixture-tested; the Vault PKI connector was
-  also run against a real Vault. AWS temporary credentials
-  (`AWS_SESSION_TOKEN`) are signed to match botocore but haven't been run
-  against a live account either, and Application Gateway certificate key
-  algorithms aren't read.
+- **Cloud connectors are fixture-tested; Kubernetes also runs live.** The
+  Kubernetes connector runs against a real cluster (kind) on every push to
+  `main`, and the Vault PKI connector was run against a real Vault. AWS
+  (incl. CloudFront), Azure (Key Vault, Application Gateway), GCP (Cloud KMS,
+  load-balancer SSL policies), cert-manager and Redfish are tested against
+  recorded API responses. The `Live integrations` workflow runs AWS (with
+  temporary OIDC credentials), Azure and GCP against real accounts once
+  they are configured ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)); until
+  that has run, treat them as untested against live accounts. Application
+  Gateway certificate key algorithms aren't read.
 - **Discovery depth has edges.** The image scanner doesn't read RPM databases
   (RHEL/UBI) or `node_modules`; code analysis resolves constants within one
   file only; JKS key entries are never decrypted. Passive TLS can't see
@@ -548,11 +559,17 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   per-interface answers are still "unknown" (for example the implementing
   library unless an `implementation:` tag names it), so tenant CBOMs often
   won't conform yet. There's no JWS/JWT discovery source.
-- **Module assurance is a curated snapshot.** It holds 74 certificates across
-  31 module families (NIST CMVP has thousands); absence from it is not evidence
-  a module is unvalidated, and the scanners don't yet report FIPS-build signals,
-  so most real findings stay "candidate". The ServiceNow connector is tested
-  against a mock instance, not a live one.
+- **Module assurance: curated matches plus the full public registers.** A
+  curated library of 74 certificates across 31 module families gives
+  version-matched, high-confidence answers. Behind it, an embedded index of
+  every NIST CMVP certificate (active, historical and revoked), the CMVP
+  Modules In Process and Implementation Under Test lists, and every Common
+  Criteria and EUCC certificate (12,904 entries, retrieved 2026-12-07) answers
+  "listed", "in process" or "not listed as of 2026-12-07". The registers carry
+  no module versions, so a register listing is reported as a candidate, never
+  as a validation of the version you run. The scanners don't yet report
+  FIPS-build signals. The ServiceNow connector is tested against a mock
+  instance, not a live one.
 - **FPGAs and custom silicon are mostly declared, not measured.** Discovery
   proves an FPGA is present (and Redfish reports its firmware), but bitstream
   authentication, bitstream encryption and the crypto inside a loaded design
@@ -560,10 +577,14 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   from operator-declared facts, and the engine says "unknown" until they're
   entered. The agents' FPGA and RISC-V paths haven't run on real FPGA or
   RISC-V hardware yet.
-- **AI inventory reads metadata, it doesn't verify.** Model signatures are
-  inventoried (signer, key algorithm, whether the bundle lists the file's
-  digest) but not cryptographically verified; use `model_signing verify` for
-  that. Pickle scanning is static and allowlist-based, so an unusual but
+- **AI inventory reads metadata; model signatures are verified.** Sigstore
+  keyless, key- and certificate-based model-signing bundles are verified,
+  and tested against bundles made by the OpenSSF `model_signing` tool and a
+  real Sigstore keyless signature. A key- or certificate-signed model is
+  reported as unverifiable until you supply its public key or CA root
+  (`--model-key`, `--model-ca`, `ai_model.verify`). The Fulcio certificate's
+  SCT, RFC 3161 timestamps, Rekor v2 entries and certificate revocation are
+  not checked. Pickle scanning is static and allowlist-based, so an unusual but
   benign global is reported as unknown. Endpoint identification covers the
   services listed above; other AI servers are only found if they expose an
   OpenAI-compatible `/v1/models` or MCP endpoint.

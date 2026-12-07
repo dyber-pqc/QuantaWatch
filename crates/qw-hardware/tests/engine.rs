@@ -288,6 +288,7 @@ fn procurement_export() {
         "FIPS 140-3",
         "PERF-1",
         "2030-12-31",
+        "Modules In Process",
     ] {
         assert!(md.contains(needle), "missing {needle}");
     }

@@ -29,11 +29,24 @@ resilience:
 #                   vendor's EK certificate once with `qw tpm-enroll` (on
 #                   Windows the gateway must run elevated for that step).
 #                   Falls back to software (with a warning) if no TPM is usable.
-#   nitro | sev-snp | tdx - reserved for other hardware backends
-#                   (fall back to software until wired)
+#   nitro         - AWS Nitro Enclaves: an NSM attestation document (/dev/nsm)
+#                   chaining to the pinned AWS Nitro Enclaves Root G1
+#   sev-snp       - AMD SEV-SNP: an attestation report (/dev/sev-guest, or
+#                   configfs-tsm) signed by the chip's VCEK, chaining to a
+#                   pinned AMD ARK; set sev_vcek so verifiers need no network
+#   tdx           - Intel TDX: a DCAP quote (configfs-tsm) whose embedded PCK
+#                   chain ends in the pinned Intel SGX Root CA; Intel's TCB
+#                   collateral (TCB Info, QE Identity levels, CRLs) is not
+#                   evaluated
+#                   nitro / sev-snp / tdx bind the hardware evidence to the
+#                   ML-DSA-65 quote, are verified offline by
+#                   `qw verify-attestation`, run in Linux guests only, are
+#                   untested on real hardware, and fall back to software (with
+#                   a warning) when the device is unavailable.
 attestation:
   provider: software
   # tpm_device: ""          # tpm2 only: "" / auto, "tbs", "/dev/tpmrm0", "swtpm:HOST:PORT"
+  # sev_vcek: ""            # sev-snp only: this chip's VCEK certificate (DER or PEM) from AMD KDS
 # Crypto-agility governance: the target state you're migrating TO, and by when.
 # Evaluated at GET /api/governance (verdict PASS / AT-RISK / FAIL + an agility
 # score); GET /api/governance?gate=1 returns HTTP 422 on FAIL so CI blocks a

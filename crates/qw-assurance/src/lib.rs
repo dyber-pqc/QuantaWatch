@@ -7,29 +7,70 @@
 //! crate answers that for the crypto libraries and HSMs the scanners and the
 //! hardware engine identify.
 //!
-//! * **Data** — a versioned, offline snapshot ([`Snapshot::embedded`],
-//!   `data/assurance-snapshot.json`) built by `tools/assurance/build_snapshot.py`
-//!   from the authoritative public sources: NIST CMVP certificate pages (with
-//!   the CAVP certificates they cite), the Common Criteria portal's
-//!   certified-products CSV and the ENISA EUCC register. Every certificate
-//!   records its source URL and retrieval date; the snapshot lists each
-//!   source's terms. It is curated, not exhaustive.
+//! Two layers of offline data, both compiled in:
+//!
+//! * **Curated snapshot** ([`Snapshot::embedded`],
+//!   `data/assurance-snapshot.json`) — module *families* (what scanners call
+//!   a library, which FIPS build/provider/mode it takes, which platforms) and
+//!   their certificates with the validated *versions*, built by
+//!   `tools/assurance/build_snapshot.py` from NIST CMVP certificate pages
+//!   (with the CAVP certificates they cite), the Common Criteria portal's
+//!   certified-products CSV and the ENISA EUCC register. This is the
+//!   high-confidence layer: the only one that can claim validation.
+//! * **Full register index** ([`register::Register::embedded`],
+//!   `data/register-index.json.gz`) — every NIST CMVP certificate (active,
+//!   historical, revoked), the CMVP Modules In Process and Implementation
+//!   Under Test lists, every Common Criteria portal product (certified and
+//!   archived) and the ENISA EUCC register, as of one retrieval date, built
+//!   by the same tool with `--register-out`. Registers carry no versions, so
+//!   a name match here is reported as *listed* (with the certificate and its
+//!   status), never as a validation claim — but because the index is
+//!   complete, "no match" means *not listed as of that date*.
+//!
 //! * **Refresh** — [`nist::parse_certificate_page`] + [`Snapshot::apply_live`]
 //!   update a certificate's status / sunset date from the live CMVP page, and
-//!   [`Snapshot::from_json`] loads a newer snapshot file. Fetching is the
-//!   caller's job (and is disabled in air-gapped deployments).
+//!   [`Snapshot::from_json`] / [`register::Register::from_bytes`] load newer
+//!   data files. Fetching is the caller's job (and is disabled in air-gapped
+//!   deployments).
 //! * **Matching** — [`Snapshot::assess`] maps a scanner finding (library
 //!   name or component id, version, vendor, platform, FIPS markers) to
-//!   certificates with a confidence. Only a **high**-confidence match — known
-//!   module family, exact validated version, the FIPS build/provider
-//!   confirmed where the family needs one, platform confirmed where the
-//!   module is platform-specific — is reported as validated. Anything weaker
-//!   is a *candidate* with the reasons it was not claimed.
+//!   certificates with a confidence. The curated layer is consulted first:
+//!   only a **high**-confidence match — known module family, exact validated
+//!   version, the FIPS build/provider confirmed where the family needs one,
+//!   platform confirmed where the module is platform-specific — is reported
+//!   as validated; anything weaker is a *candidate* with the reasons it was
+//!   not claimed. When the curated layer has no certificate for the module,
+//!   the register index decides: `listed` / `listed_historical` /
+//!   `listed_revoked` (a certificate for a module of that name exists; the
+//!   version is not verified), `in_process` (MIP / IUT only), `candidate`
+//!   (similar names only) or `not_listed` (as of the index date).
+//!
+//! **Rebuilding the data** (standard-library Python; requests are spaced by
+//! `--delay` and cached in `--cache`, so a rerun resumes without refetching):
+//!
+//! ```text
+//! python3 tools/assurance/build_snapshot.py \
+//!     --out crates/qw-assurance/data/assurance-snapshot.json \
+//!     --register-out crates/qw-assurance/data/register-index.json.gz \
+//!     --cache /tmp/qw-assurance-cache --retrieved YYYY-MM-DD --delay 1.5
+//! ```
+//!
+//! The register index comes from about 30 list / search requests (NIST CMVP
+//! advanced search per status x standard and status x level, the MIP and IUT
+//! lists, the CC portal's active and archived CSVs, the EUCC list pages) plus
+//! one EUCC detail page per certificate. Deployments can use a newer index
+//! without a rebuild via `assurance.register_path` (gateway) or
+//! `qw assurance --register <file>`.
 
 pub mod nist;
+pub mod register;
+
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+
+pub use register::{Register, RegisterInfo, RegisterLookup, RegisterMatch, RegisterOutcome};
 
 /// The snapshot compiled into the binary.
 pub const SNAPSHOT_JSON: &str = include_str!("../data/assurance-snapshot.json");
@@ -184,16 +225,35 @@ pub struct Snapshot {
     pub sources: Vec<Source>,
     pub families: Vec<Family>,
     pub modules: Vec<Module>,
+    /// The full register index consulted when the curated layer has no
+    /// certificate for a module. Not part of the snapshot file: attached
+    /// from the embedded index (or a configured index file).
+    #[serde(skip)]
+    pub register: Option<Arc<Register>>,
 }
 
 impl Snapshot {
-    /// The snapshot compiled into this build.
+    /// The snapshot compiled into this build, with the embedded register
+    /// index.
     pub fn embedded() -> Self {
         Self::from_json(SNAPSHOT_JSON).expect("embedded assurance snapshot is valid")
     }
 
-    /// Parse and validate a snapshot (schema, family references, ids).
+    /// Use `register` as the full register index (`None`: curated layer
+    /// only, as before the index existed).
+    pub fn with_register(mut self, register: Option<Arc<Register>>) -> Self {
+        self.register = register;
+        self
+    }
+
+    /// Parse and validate a snapshot (schema, family references, ids). The
+    /// embedded register index is attached.
     pub fn from_json(text: &str) -> Result<Self, String> {
+        Self::from_json_curated(text).map(|s| s.with_register(Some(Register::embedded())))
+    }
+
+    /// [`Self::from_json`] without a register index.
+    pub fn from_json_curated(text: &str) -> Result<Self, String> {
         let s: Snapshot =
             serde_json::from_str(text).map_err(|e| format!("invalid snapshot JSON: {e}"))?;
         if s.schema != SCHEMA {
@@ -281,6 +341,7 @@ impl Snapshot {
             families: self.families.len(),
             sources: self.sources.clone(),
             notes: self.notes.clone(),
+            register: self.register.as_ref().map(|r| r.info()),
         }
     }
 }
@@ -291,10 +352,14 @@ impl Snapshot {
 pub struct SnapshotInfo {
     pub version: String,
     pub generated: String,
+    /// Curated certificates.
     pub modules: usize,
     pub families: usize,
     pub sources: Vec<Source>,
     pub notes: Vec<String>,
+    /// The full register index, when one is attached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register: Option<RegisterInfo>,
 }
 
 // ---------------------------------------------------------------------------
@@ -308,12 +373,17 @@ pub struct SnapshotInfo {
 ///   snapshot_path: /etc/quantawatch/assurance-snapshot.json  # newer snapshot (works air-gapped)
 ///   refresh_url: https://raw.githubusercontent.com/dyber-pqc/QuantaWatch/main/crates/qw-assurance/data/assurance-snapshot.json
 ///   request_delay_ms: 1000   # spacing between NIST page requests on refresh
+///   register_path: /etc/quantawatch/register-index.json.gz   # newer full register index
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssuranceConfig {
     /// A snapshot file to use instead of the embedded one when it is newer.
     pub snapshot_path: Option<String>,
+    /// A register index file (`.json.gz` or `.json`, from
+    /// `build_snapshot.py --register-out`) to use instead of the embedded
+    /// one when it was retrieved at least as recently.
+    pub register_path: Option<String>,
     /// Where `POST /api/assurance/refresh {"mode":"snapshot"}` downloads a
     /// newer snapshot from. Unset: that mode is unavailable.
     pub refresh_url: Option<String>,
@@ -325,40 +395,74 @@ impl Default for AssuranceConfig {
     fn default() -> Self {
         Self {
             snapshot_path: None,
+            register_path: None,
             refresh_url: None,
             request_delay_ms: 1000,
         }
     }
 }
 
-/// The embedded snapshot, or `snapshot_path` when it is valid and at least
-/// as new. The second value explains why a configured file was not used.
-pub fn load(cfg: &AssuranceConfig) -> (Snapshot, Option<String>) {
-    let embedded = Snapshot::embedded();
-    let Some(path) = cfg
-        .snapshot_path
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-    else {
+/// The embedded register index, or `path` when it is valid and retrieved at
+/// least as recently. The second value explains why a file was not used.
+pub fn load_register(path: Option<&str>) -> (Arc<Register>, Option<String>) {
+    let embedded = Register::embedded();
+    let Some(path) = path.filter(|p| !p.trim().is_empty()) else {
         return (embedded, None);
     };
-    match std::fs::read_to_string(path)
+    match std::fs::read(path)
         .map_err(|e| e.to_string())
-        .and_then(|t| Snapshot::from_json(&t))
+        .and_then(|b| Register::from_bytes(&b))
     {
-        Ok(s) if !embedded.is_newer_than(&s) => (s, None),
-        Ok(s) => {
+        Ok(r) if r.index.retrieved >= embedded.index.retrieved => (Arc::new(r), None),
+        Ok(r) => {
             let msg = format!(
-                "{path}: snapshot {} is older than the embedded {}; using the embedded one",
-                s.version, embedded.version
+                "{path}: register index retrieved {} is older than the embedded {}; using the embedded one",
+                r.index.retrieved, embedded.index.retrieved
             );
             (embedded, Some(msg))
         }
         Err(e) => (
             embedded,
-            Some(format!("{path}: {e}; using the embedded snapshot")),
+            Some(format!("{path}: {e}; using the embedded register index")),
         ),
     }
+}
+
+/// The embedded snapshot, or `snapshot_path` when it is valid and at least
+/// as new, with the register index from [`load_register`]. The second value
+/// explains why a configured file was not used.
+pub fn load(cfg: &AssuranceConfig) -> (Snapshot, Option<String>) {
+    let (register, reg_warn) = load_register(cfg.register_path.as_deref());
+    let embedded = Snapshot::embedded();
+    let (snap, warn) = match cfg
+        .snapshot_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        None => (embedded, None),
+        Some(path) => match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Snapshot::from_json_curated(&t))
+        {
+            Ok(s) if !embedded.is_newer_than(&s) => (s, None),
+            Ok(s) => {
+                let msg = format!(
+                    "{path}: snapshot {} is older than the embedded {}; using the embedded one",
+                    s.version, embedded.version
+                );
+                (embedded, Some(msg))
+            }
+            Err(e) => (
+                embedded,
+                Some(format!("{path}: {e}; using the embedded snapshot")),
+            ),
+        },
+    };
+    let warn = match (warn, reg_warn) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
+    (snap.with_register(Some(register)), warn)
 }
 
 // ---------------------------------------------------------------------------
@@ -487,8 +591,34 @@ pub enum Verdict {
     NoMatchingVersion,
     /// Known family; supply a version to decide.
     VersionRequired,
-    /// Not in this (curated) snapshot — *not* evidence it is unvalidated.
+    /// Not in the curated snapshot and no register index was consulted —
+    /// *not* evidence it is unvalidated.
     NotInSnapshot,
+    /// Register index: a module of this name holds an active certificate.
+    /// The registers list no versions, so the version is not verified and
+    /// validation is not claimed.
+    Listed,
+    /// Register index: certificates for a module of this name exist, none
+    /// active (CMVP historical, CC archived, EUCC expired).
+    ListedHistorical,
+    /// Register index: only revoked certificates match.
+    ListedRevoked,
+    /// Register index: no certificate; the module is on the CMVP Modules In
+    /// Process or Implementation Under Test list.
+    InProcess,
+    /// Register index consulted: nothing matches on the searched registers
+    /// as of the index's retrieval date.
+    NotListed,
+}
+
+/// Which layer decided a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictBasis {
+    /// The curated snapshot (module families, validated versions).
+    Curated,
+    /// The full register index (names and statuses, no versions).
+    Register,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -496,7 +626,13 @@ pub enum Verdict {
 pub struct ProgramResult {
     pub verdict: Verdict,
     pub summary: String,
+    pub basis: VerdictBasis,
+    /// Curated certificate matches.
     pub matches: Vec<ModuleMatch>,
+    /// The full register search (present whenever an index is attached,
+    /// also when the curated layer decided).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register: Option<RegisterLookup>,
 }
 
 /// The answer to "what assurance does this module carry?".
@@ -510,6 +646,10 @@ pub struct Assessment {
     /// Common Criteria and EUCC.
     pub common_criteria: ProgramResult,
     pub snapshot_version: String,
+    /// Retrieval date of the full register index consulted (`None`: no
+    /// index; absence from the curated snapshot then proves nothing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register_as_of: Option<String>,
 }
 
 /// Lowercase; any run of non-alphanumerics becomes one space.
@@ -837,12 +977,29 @@ impl Snapshot {
         let known = !hits.is_empty();
         let (fips, cc): (Vec<ModuleMatch>, Vec<ModuleMatch>) =
             all.into_iter().partition(|m| m.module.program == "fips140");
+        let reg = |registers: &[&str]| {
+            self.register.as_ref().map(|r| {
+                r.lookup(
+                    &q.library,
+                    q.vendor.as_deref(),
+                    q.version.as_deref(),
+                    registers,
+                )
+            })
+        };
         Assessment {
-            fips140: program_result(fips, known, q, "FIPS 140"),
-            common_criteria: program_result(cc, known, q, "Common Criteria / EUCC"),
+            fips140: program_result(fips, known, q, "FIPS 140", reg(register::FIPS_REGISTERS)),
+            common_criteria: program_result(
+                cc,
+                known,
+                q,
+                "Common Criteria / EUCC",
+                reg(register::CC_REGISTERS),
+            ),
             query: q.clone(),
             families,
             snapshot_version: self.version.clone(),
+            register_as_of: self.register.as_ref().map(|r| r.index.retrieved.clone()),
         }
     }
 }
@@ -856,11 +1013,154 @@ fn listed_one(q: &Query, m: &Module) -> String {
         .unwrap_or(qv)
 }
 
+fn entry_text(m: &RegisterMatch) -> String {
+    let e = &m.entry;
+    let mut s = format!("{} {} ({})", e.label(), e.name, e.vendor);
+    if let Some(std) = e.standard.as_deref().filter(|s| *s != "Common Criteria") {
+        s.push_str(&format!(", {std}"));
+    }
+    s
+}
+
+/// Verdict and summary from the register search (the curated layer had no
+/// certificate for this program).
+fn register_verdict(r: &RegisterLookup, q: &Query, program: &str) -> (Verdict, String) {
+    let first = |statuses: &[&str]| {
+        r.listed()
+            .find(|m| statuses.contains(&m.entry.status.as_str()))
+    };
+    let others = |shown: &RegisterMatch| {
+        let n = r.listed().filter(|m| m.entry != shown.entry).count();
+        if n == 0 {
+            String::new()
+        } else {
+            format!(
+                " (+{n} more listed entr{})",
+                if n == 1 { "y" } else { "ies" }
+            )
+        }
+    };
+    let version = q
+        .version
+        .as_deref()
+        .map(|v| format!("version {v}"))
+        .unwrap_or_else(|| "the version".into());
+    let unverified =
+        format!("registers list no versions, so {version} is not verified — not claimed");
+    match r.outcome {
+        RegisterOutcome::ListedActive => {
+            let m = first(&["active"]).expect("active match");
+            (
+                Verdict::Listed,
+                format!(
+                    "listed: {} — active as of {}{}; {unverified}",
+                    entry_text(m),
+                    r.as_of,
+                    others(m)
+                ),
+            )
+        }
+        RegisterOutcome::ListedHistorical => {
+            let m = first(&["historical", "archived", "expired"]).expect("historical match");
+            let inp = first(&["in_process"])
+                .map(|p| format!("; also on the {} list", p.entry.label()))
+                .unwrap_or_default();
+            (
+                Verdict::ListedHistorical,
+                format!(
+                    "listed: {} — {} as of {} (no active certificate found){inp}{}; not for new acquisitions",
+                    entry_text(m),
+                    m.entry.status,
+                    r.as_of,
+                    others(m)
+                ),
+            )
+        }
+        RegisterOutcome::ListedRevoked => {
+            let m = first(&["revoked"]).expect("revoked match");
+            (
+                Verdict::ListedRevoked,
+                format!(
+                    "listed: {} — revoked as of {}{}",
+                    entry_text(m),
+                    r.as_of,
+                    others(m)
+                ),
+            )
+        }
+        RegisterOutcome::InProcess => {
+            let m = first(&["in_process"]).expect("in-process match");
+            (
+                Verdict::InProcess,
+                format!(
+                    "not validated as of {}: '{}' ({}) is on the {} list{}{}",
+                    r.as_of,
+                    m.entry.name,
+                    m.entry.vendor,
+                    m.entry.label(),
+                    m.entry
+                        .detail
+                        .as_deref()
+                        .and_then(|d| d.split_once(": "))
+                        .map(|(_, phase)| format!(" ({phase})"))
+                        .unwrap_or_default(),
+                    m.entry
+                        .date
+                        .as_deref()
+                        .map(|d| format!(", since {d}"))
+                        .unwrap_or_default()
+                ),
+            )
+        }
+        RegisterOutcome::SimilarOnly
+            if r.matches.iter().all(|m| {
+                m.reasons
+                    .iter()
+                    .any(|w| w.starts_with("the query names the vendor"))
+            }) =>
+        {
+            (
+                Verdict::Candidate,
+                format!(
+                    "'{}' names a vendor on {} as of {}, not a module; give the module name (nothing claimed)",
+                    q.library,
+                    register::registers_text(&r.registers),
+                    r.as_of
+                ),
+            )
+        }
+        RegisterOutcome::SimilarOnly => (
+            Verdict::Candidate,
+            format!(
+                "no {program} register entry matches '{}' as of {}; similar names only, not claimed: {}",
+                q.library,
+                r.as_of,
+                r.matches
+                    .iter()
+                    .take(3)
+                    .map(entry_text)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        ),
+        RegisterOutcome::NotListed => (
+            Verdict::NotListed,
+            format!(
+                "'{}' is not listed on {} as of {} (searched by module and vendor name)",
+                q.library,
+                register::registers_text(&r.registers),
+                r.as_of
+            ),
+        ),
+    }
+}
+
 fn program_result(
     mut v: Vec<ModuleMatch>,
     family_known: bool,
     q: &Query,
     program: &str,
+    register: Option<RegisterLookup>,
 ) -> ProgramResult {
     v.sort_by(|a, b| {
         b.confidence
@@ -917,6 +1217,19 @@ fn program_result(
                     .unwrap_or_default()
             ),
         ),
+        // The curated layer has no certificate for this program: the full
+        // register index decides, when one is attached.
+        _ if v.is_empty() && register.is_some() => {
+            let (verdict, summary) =
+                register_verdict(register.as_ref().expect("checked"), q, program);
+            return ProgramResult {
+                verdict,
+                summary,
+                basis: VerdictBasis::Register,
+                matches: v,
+                register,
+            };
+        }
         _ if !family_known => (
             Verdict::NotInSnapshot,
             format!(
@@ -943,7 +1256,9 @@ fn program_result(
     ProgramResult {
         verdict,
         summary,
+        basis: VerdictBasis::Curated,
         matches: v,
+        register,
     }
 }
 
@@ -1052,11 +1367,236 @@ mod tests {
             .matches
             .iter()
             .all(|m| m.confidence == Confidence::Low));
-        let a = snap().assess(&q("libsodium", Some("1.0.20"), &[]), today());
+        // Without a register index, absence from the curated layer proves
+        // nothing.
+        let curated = snap().with_register(None);
+        let a = curated.assess(&q("libsodium", Some("1.0.20"), &[]), today());
         assert_eq!(a.fips140.verdict, Verdict::NotInSnapshot);
         assert!(a.fips140.summary.contains("not evidence"));
+        assert!(a.register_as_of.is_none() && a.fips140.register.is_none());
         let a = snap().assess(&q("bc-fips", None, &[]), today());
         assert_eq!(a.fips140.verdict, Verdict::VersionRequired);
+    }
+
+    // --- Full register index (embedded data as of its retrieval date) ---
+
+    fn reg() -> Arc<Register> {
+        snap().register.clone().expect("embedded register index")
+    }
+
+    #[test]
+    fn embedded_register_index_is_complete_and_attributed() {
+        let r = reg();
+        let c = &r.index.counts;
+        let n = |k: &str| c.get(k).copied().unwrap_or(0);
+        // NIST CMVP: every certificate, all three statuses and standards.
+        assert!(n("cmvp-active") > 500, "{c:?}");
+        assert!(n("cmvp-historical") > 4000, "{c:?}");
+        assert!(n("cmvp-revoked") > 10, "{c:?}");
+        assert!(n("cmvp-mip") > 50 && n("cmvp-iut") > 50, "{c:?}");
+        assert!(n("cc-active") > 1000 && n("cc-archived") > 4000, "{c:?}");
+        assert!(n("eucc-active") > 0, "{c:?}");
+        assert_eq!(c.values().sum::<usize>(), r.index.entries.len());
+        for std in ["FIPS 140-1", "FIPS 140-2", "FIPS 140-3"] {
+            assert!(r
+                .index
+                .entries
+                .iter()
+                .any(|e| e.standard.as_deref() == Some(std)));
+        }
+        for e in &r.index.entries {
+            assert!(
+                e.url.as_deref().is_some_and(|u| u.starts_with("http")),
+                "{e:?}"
+            );
+            if e.register == register::CMVP {
+                assert!(e.id.is_some() && e.level.is_some(), "{e:?}");
+            }
+        }
+        for src in [
+            "nist-cmvp-search",
+            "nist-cmvp-mip",
+            "nist-cmvp-iut",
+            "cc-portal",
+            "enisa-eucc",
+        ] {
+            let s = r.index.sources.iter().find(|s| s.id == src).unwrap();
+            assert_eq!(s.retrieved, r.index.retrieved);
+            assert!(s.terms_url.starts_with("https://"));
+        }
+        let info = snap().info();
+        assert_eq!(
+            info.register.unwrap().retrieved,
+            r.index.retrieved,
+            "snapshot info carries the index date"
+        );
+    }
+
+    #[test]
+    fn not_listed_is_a_dated_answer() {
+        let a = snap().assess(&q("libsodium", Some("1.0.20"), &[]), today());
+        let as_of = reg().index.retrieved.clone();
+        assert_eq!(a.register_as_of.as_deref(), Some(as_of.as_str()));
+        for p in [&a.fips140, &a.common_criteria] {
+            assert_eq!(p.verdict, Verdict::NotListed, "{}", p.summary);
+            assert_eq!(p.basis, VerdictBasis::Register);
+            assert!(p.summary.contains(&format!("as of {as_of}")));
+            assert!(p.register.as_ref().unwrap().matches.is_empty());
+        }
+        assert!(a.fips140.summary.contains("NIST CMVP register"));
+        assert!(a.fips140.summary.contains("Modules In Process"));
+        assert!(a.common_criteria.summary.contains("EUCC"));
+    }
+
+    #[test]
+    fn listed_active_is_not_a_validation_claim() {
+        let a = snap().assess(
+            &q(
+                "Look-aside Cryptography and Compression Engine",
+                Some("1.0"),
+                &[],
+            ),
+            today(),
+        );
+        assert_eq!(a.fips140.verdict, Verdict::Listed, "{}", a.fips140.summary);
+        assert!(a.fips140.matches.is_empty());
+        let r = a.fips140.register.as_ref().unwrap();
+        assert_eq!(r.outcome, RegisterOutcome::ListedActive);
+        let m = r.listed().next().unwrap();
+        assert_eq!(m.entry.register, register::CMVP);
+        assert_eq!(m.entry.status, "active");
+        assert!(a
+            .fips140
+            .summary
+            .contains(&format!("CMVP #{}", m.entry.id.as_deref().unwrap())));
+        assert!(a.fips140.summary.contains("version 1.0 is not verified"));
+        assert!(a.fips140.summary.contains("not claimed"));
+    }
+
+    #[test]
+    fn historical_and_revoked_listings() {
+        let a = snap().assess(&q("Tintri Cryptographic Module", None, &[]), today());
+        assert_eq!(a.fips140.verdict, Verdict::ListedHistorical);
+        assert!(a.fips140.summary.contains("not for new acquisitions"));
+        // The exact name is revoked (#1381); a strong-but-not-exact other
+        // module of the vendor does not override it.
+        let a = snap().assess(&q("Accellion Secure File Transfer", None, &[]), today());
+        assert_eq!(a.fips140.verdict, Verdict::ListedRevoked);
+        assert!(a.fips140.summary.contains("CMVP #1381"));
+        // Model numbers must match: YubiKey 4 is historical / revoked, the
+        // active YubiKey 5 is only a similar name.
+        let a = snap().assess(&q("YubiKey 4", None, &[]), today());
+        assert_eq!(a.fips140.verdict, Verdict::ListedHistorical);
+        let r = a.fips140.register.as_ref().unwrap();
+        assert!(r.listed().all(|m| m.entry.name.contains("YubiKey 4")));
+        assert!(r
+            .matches
+            .iter()
+            .filter(|m| m.entry.name.contains("YubiKey 5"))
+            .all(|m| m.strength == register::MatchStrength::Similar));
+    }
+
+    #[test]
+    fn in_process_and_similar_names() {
+        let a = snap().assess(&q("Alibaba Cloud Crypto", None, &[]), today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::InProcess,
+            "{}",
+            a.fips140.summary
+        );
+        assert!(a.fips140.summary.contains("Modules In Process"));
+        // One extra word: only a similar name, never claimed, and not
+        // reported as "not listed" either.
+        let a = snap().assess(&q("Alibaba Cloud Crypto Engine", None, &[]), today());
+        assert_eq!(a.fips140.verdict, Verdict::Candidate);
+        assert!(a.fips140.summary.contains("similar names only"));
+        // A vendor name alone is not a module.
+        let a = snap().assess(&q("Infineon", None, &[]), today());
+        assert_eq!(a.fips140.verdict, Verdict::Candidate);
+        assert!(a.fips140.summary.contains("names a vendor"));
+        // A vendor that contradicts the listing caps it at similar.
+        let mut query = q("Tintri Cryptographic Module", None, &[]);
+        query.vendor = Some("Acme Crypto".into());
+        assert_eq!(
+            snap().assess(&query, today()).fips140.verdict,
+            Verdict::Candidate
+        );
+    }
+
+    #[test]
+    fn common_criteria_and_eucc_listings() {
+        let a = snap().assess(&q("Rathon-SSO", Some("4.0"), &[]), today());
+        assert_eq!(a.common_criteria.verdict, Verdict::Listed);
+        assert_eq!(a.fips140.verdict, Verdict::NotListed);
+        let m = a
+            .common_criteria
+            .register
+            .as_ref()
+            .unwrap()
+            .listed()
+            .next()
+            .unwrap();
+        assert!(m
+            .entry
+            .url
+            .as_deref()
+            .unwrap()
+            .starts_with("https://www.commoncriteriaportal.org/files/epfiles/"));
+        assert!(m.reasons.iter().any(|r| r.contains("version 4.0")));
+        let a = snap().assess(&q("Smarty IQ-LTE", None, &[]), today());
+        assert!(
+            a.common_criteria
+                .register
+                .as_ref()
+                .unwrap()
+                .listed()
+                .any(|m| m.entry.register == register::EUCC),
+            "{}",
+            a.common_criteria.summary
+        );
+    }
+
+    #[test]
+    fn curated_layer_decides_first() {
+        // A curated high-confidence match keeps its verdict; the register
+        // search is attached for context only.
+        let a = snap().assess(&q("openssl", Some("3.1.2"), &["fips provider"]), today());
+        assert_eq!(a.fips140.verdict, Verdict::Validated);
+        assert_eq!(a.fips140.basis, VerdictBasis::Curated);
+        assert!(a.fips140.register.is_some());
+        // A known family with no curated CC certificate: the register
+        // decides the CC side.
+        assert_eq!(a.common_criteria.basis, VerdictBasis::Register);
+        assert_eq!(a.common_criteria.verdict, Verdict::NotListed);
+    }
+
+    #[test]
+    fn register_file_override() {
+        let dir = std::env::temp_dir().join(format!("qw-register-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("register.json");
+        let mut newer = reg().index.clone();
+        newer.retrieved = "2999-01-01".into();
+        newer.entries.truncate(10);
+        std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
+        let (r, warn) = load_register(Some(path.to_str().unwrap()));
+        assert_eq!(r.index.retrieved, "2999-01-01");
+        assert!(warn.is_none());
+        let mut older = newer.clone();
+        older.retrieved = "2000-01-01".into();
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        let (r, warn) = load_register(Some(path.to_str().unwrap()));
+        assert_eq!(r.index.retrieved, reg().index.retrieved);
+        assert!(warn.unwrap().contains("older"));
+        let cfg = AssuranceConfig {
+            register_path: Some(dir.join("missing.gz").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let (s, warn) = load(&cfg);
+        assert!(s.register.is_some());
+        assert!(warn.unwrap().contains("register index"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

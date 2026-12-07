@@ -1,11 +1,12 @@
-//! The small amount of X.509 path validation both TEE verifiers need, done
-//! with pure-Rust RustCrypto primitives (`p384`, `rsa`) rather than
+//! The small amount of X.509 path validation the TEE verifiers need, done
+//! with pure-Rust RustCrypto primitives (`p256`, `p384`, `rsa`) rather than
 //! `x509-parser`'s `verify` feature, which cannot check RSASSA-PSS (the
 //! algorithm AMD's ARK and ASK sign with).
 //!
 //! Supported certificate signature algorithms:
 //!
 //! * `ecdsa-with-SHA384` by a P-384 issuer key (the AWS Nitro PKI);
+//! * `ecdsa-with-SHA256` by a P-256 issuer key (the Intel SGX / TDX PCK PKI);
 //! * `RSASSA-PSS` with SHA-384, MGF1-SHA-384 by an RSA issuer key of at least
 //!   2048 bits (the AMD ARK / ASK / ASVK and the VCEK / VLEK they issue).
 //!
@@ -16,12 +17,14 @@ use x509_parser::der_parser::der::parse_der_sequence;
 use x509_parser::prelude::*;
 use x509_parser::signature_algorithm::SignatureAlgorithm;
 
+const OID_ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
 const OID_ECDSA_SHA384: &str = "1.2.840.10045.4.3.3";
 const OID_RSASSA_PSS: &str = "1.2.840.113549.1.1.10";
 const OID_SHA384: &str = "2.16.840.1.101.3.4.2.2";
 const OID_MGF1: &str = "1.2.840.113549.1.1.8";
 const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
 const OID_SECP384R1: &str = "1.3.132.0.34";
+const OID_PRIME256V1: &str = "1.2.840.10045.3.1.7";
 
 /// Minimum RSA modulus accepted for a certificate-issuing key.
 const MIN_RSA_BITS: usize = 2048;
@@ -91,8 +94,8 @@ pub(crate) fn require_ca(c: &X509Certificate, what: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// The P-384 ECDSA public key in a certificate's SubjectPublicKeyInfo.
-pub(crate) fn p384_key(c: &X509Certificate) -> Result<p384::ecdsa::VerifyingKey, String> {
+/// The SEC1 point of an EC public key on the named curve `curve_oid`.
+fn ec_point<'a>(c: &'a X509Certificate, curve_oid: &str, curve: &str) -> Result<&'a [u8], String> {
     let spki = c.public_key();
     if spki.algorithm.algorithm.to_id_string() != OID_EC_PUBLIC_KEY {
         return Err(format!(
@@ -100,20 +103,31 @@ pub(crate) fn p384_key(c: &X509Certificate) -> Result<p384::ecdsa::VerifyingKey,
             subject_cn(c)
         ));
     }
-    let curve = spki
+    let named = spki
         .algorithm
         .parameters
         .as_ref()
         .and_then(|p| p.as_oid().ok())
         .map(|o| o.to_id_string());
-    if curve.as_deref() != Some(OID_SECP384R1) {
+    if named.as_deref() != Some(curve_oid) {
         return Err(format!(
-            "'{}' public key is not on NIST P-384",
+            "'{}' public key is not on NIST {curve}",
             subject_cn(c)
         ));
     }
-    p384::ecdsa::VerifyingKey::from_sec1_bytes(&spki.subject_public_key.data)
+    Ok(&spki.subject_public_key.data)
+}
+
+/// The P-384 ECDSA public key in a certificate's SubjectPublicKeyInfo.
+pub(crate) fn p384_key(c: &X509Certificate) -> Result<p384::ecdsa::VerifyingKey, String> {
+    p384::ecdsa::VerifyingKey::from_sec1_bytes(ec_point(c, OID_SECP384R1, "P-384")?)
         .map_err(|_| format!("'{}' has an invalid P-384 public key", subject_cn(c)))
+}
+
+/// The P-256 ECDSA public key in a certificate's SubjectPublicKeyInfo.
+pub(crate) fn p256_key(c: &X509Certificate) -> Result<p256::ecdsa::VerifyingKey, String> {
+    p256::ecdsa::VerifyingKey::from_sec1_bytes(ec_point(c, OID_PRIME256V1, "P-256")?)
+        .map_err(|_| format!("'{}' has an invalid P-256 public key", subject_cn(c)))
 }
 
 fn rsa_key(c: &X509Certificate) -> Result<rsa::RsaPublicKey, String> {
@@ -171,6 +185,12 @@ pub(crate) fn verify_issued_by(
         )
     };
     match child.signature_algorithm.algorithm.to_id_string().as_str() {
+        OID_ECDSA_SHA256 => {
+            use p256::ecdsa::signature::Verifier;
+            let key = p256_key(issuer)?;
+            let sig = p256::ecdsa::Signature::from_der(sig).map_err(|_| bad())?;
+            key.verify(tbs, &sig).map_err(|_| bad())
+        }
         OID_ECDSA_SHA384 => {
             use p384::ecdsa::signature::Verifier;
             let key = p384_key(issuer)?;

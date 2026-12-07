@@ -1,0 +1,126 @@
+# Live testing
+
+Unit and integration tests run the cloud connectors against recorded API
+responses and the TEE verifiers against generated certificate chains. The
+`Live integrations` workflow (`.github/workflows/live.yml`) runs the same code
+against real systems. Its checks live in `crates/qw-gateway/tests/live.rs`.
+They are `#[ignore]`d and do nothing unless their environment variables are
+set, so a plain `cargo test` never touches a network or a device.
+
+| Job | When | What it proves |
+|---|---|---|
+| Kubernetes (kind) | every push to `main` | the connector lists `kubernetes.io/tls` secrets from a real API server with a scoped service-account token and a cluster CA, and classifies an RSA and an ECDSA certificate |
+| Cloud accounts | weekly, and on demand | AWS, Azure and GCP discovery against real accounts with real credentials, for each provider that is configured |
+| TEE hardware | on demand | fresh SEV-SNP or TDX evidence from the device, verified offline against the pinned AMD / Intel roots |
+
+## Cloud accounts
+
+Use a dedicated account or project, and read-only roles. Every provider is
+optional: the job runs whichever ones are configured and warns if none are.
+If an account is empty, set the repository variable `QW_LIVE_ALLOW_EMPTY` to
+`1`; otherwise a provider that returns no assets fails the job.
+
+### AWS (GitHub OIDC, temporary credentials)
+
+1. Add GitHub's OIDC provider to the account
+   (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`).
+2. Create a role that trusts it for this repository only:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Federated": "arn:aws:iam::<ACCOUNT>:oidc-provider/token.actions.githubusercontent.com" },
+     "Action": "sts:AssumeRoleWithWebIdentity",
+     "Condition": {
+       "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
+       "StringLike": { "token.actions.githubusercontent.com:sub": "repo:dyber-pqc/QuantaWatch:*" }
+     }
+   }
+   ```
+
+   Attach read-only permissions: `kms:ListKeys`, `kms:DescribeKey`,
+   `acm:ListCertificates`, `acm:DescribeCertificate`,
+   `acm-pca:ListCertificateAuthorities`,
+   `elasticloadbalancing:DescribeLoadBalancers`,
+   `elasticloadbalancing:DescribeListeners`, `cloudfront:ListDistributions`.
+3. Set the repository variables `QW_LIVE_AWS_ROLE_ARN` and, optionally,
+   `QW_LIVE_AWS_REGION` (default `us-east-1`).
+
+The job receives short-lived STS credentials with `AWS_SESSION_TOKEN`, so it
+also exercises temporary-credential signing.
+
+### GCP (Workload Identity Federation)
+
+1. Create a workload identity pool and an OIDC provider for GitHub, restricted
+   to `repository == "dyber-pqc/QuantaWatch"`.
+2. Create a service account with `roles/cloudkms.viewer` and
+   `roles/compute.viewer`, and let the pool impersonate it.
+3. Set the repository variables `QW_LIVE_GCP_WIF_PROVIDER`
+   (`projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`),
+   `QW_LIVE_GCP_SERVICE_ACCOUNT`, and `QW_LIVE_GCP_ENDPOINTS` (comma-separated
+   key-ring paths, `projects/<p>/locations/<l>/keyRings/<r>`).
+   `QW_LIVE_GCP_TAGS` is optional and takes connector tags such as
+   `project:<id>`.
+
+### Azure (service principal)
+
+1. Create an app registration and a client secret. Give it the **Reader** role
+   on the subscription, plus Key Vault read access (the **Key Vault Reader**
+   and **Key Vault Certificate User** roles, or an access policy that allows
+   list and get on keys and certificates).
+2. Set the repository secrets `QW_LIVE_AZURE_TENANT_ID`,
+   `QW_LIVE_AZURE_CLIENT_ID` and `QW_LIVE_AZURE_CLIENT_SECRET`.
+3. Set the repository variables `QW_LIVE_AZURE_SUBSCRIPTION_ID` and
+   `QW_LIVE_AZURE_ENDPOINTS` (the vault URL, `https://<name>.vault.azure.net`).
+
+Run the job from **Actions → Live integrations → Run workflow**.
+
+## TEE hardware
+
+Register a self-hosted runner inside the confidential guest. Give it the
+labels `linux` and `qw-sev-snp` or `qw-tdx`. The runner user needs
+passwordless `sudo`, because `/dev/sev-guest` and configfs-tsm need root.
+Install `jq`. On TDX, the host must run a quote-generation service (QGS), so
+that configfs-tsm can return a quote.
+
+* **AMD SEV-SNP**: an SNP guest on Azure (DCasv5 / ECasv5), GCP
+  (`n2d` with `--confidential-compute-type=SEV_SNP`) or AWS (`m6a`, `c6a`,
+  `r6a` with AMD SEV-SNP enabled). The check fetches the chip's VCEK from AMD
+  KDS. Set `QW_LIVE_SEV_VCEK` on the runner if KDS is unreachable, or if the
+  platform uses a VLEK, as AWS does.
+* **Intel TDX**: a TD on GCP (`c3` with `--confidential-compute-type=TDX`),
+  Azure (DCesv5 / ECesv5) or your own host.
+
+Then run **Live integrations** and choose the TEE platform. The check requests
+evidence with fresh `REPORT_DATA`. It verifies the evidence against the pinned
+vendor roots exactly as `qw verify-attestation` does, and prints the
+measurement and any warnings (debug policy, migratable TD, TCB status not
+evaluated).
+
+### AWS Nitro Enclaves
+
+A GitHub runner cannot run inside an enclave. Instead:
+
+1. Build the check with `cargo test -p qw-gateway --test live --no-run`.
+2. Package the test binary into an enclave image (EIF) whose entrypoint is
+   `live-<hash> --ignored --nocapture live_tee_evidence`, with
+   `QW_LIVE_TEE=nitro`.
+3. Run it with `nitro-cli run-enclave --debug-mode`, and read the result from
+   `nitro-cli console`.
+
+Debug-mode enclaves report all-zero PCRs. The check accepts this, but prints
+a warning.
+
+## Running locally
+
+```sh
+# Kubernetes (any cluster you can reach)
+QW_LIVE_CLOUD=kubernetes QW_LIVE_KUBERNETES_ENDPOINTS=https://<api> \
+QW_LIVE_KUBERNETES_TAGS=ca_cert:/path/ca.crt KUBE_TOKEN=<token> \
+  cargo test -p qw-gateway --test live -- --ignored --nocapture
+
+# AWS with whatever credentials your shell has (aws sso login / assume-role)
+eval "$(aws configure export-credentials --format env)"
+QW_LIVE_CLOUD=aws QW_LIVE_AWS_TAGS=region:eu-west-1 \
+  cargo test -p qw-gateway --test live -- --ignored --nocapture
+```

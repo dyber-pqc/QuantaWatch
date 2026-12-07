@@ -88,6 +88,24 @@ enum Commands {
         /// Byte-reproducible output (stable ids and timestamps)
         #[arg(long)]
         deterministic: bool,
+        #[command(flatten)]
+        trust: ModelTrustArgs,
+    },
+    /// Verify an OpenSSF model-signing / Sigstore signature: the signature,
+    /// the signer (a public key or CA you supply, or Sigstore keyless against
+    /// the public-good trusted root) and every file of the model. Exits 0 only
+    /// when the model is verified
+    VerifyModel {
+        /// Model directory (or the single signed file of a blob signature)
+        path: PathBuf,
+        /// Signature bundle (default: <path>/model.sig, else <path>.sig)
+        #[arg(long)]
+        signature: Option<PathBuf>,
+        #[command(flatten)]
+        trust: ModelTrustArgs,
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Export a CycloneDX CBOM for a directory
     Cbom {
@@ -158,6 +176,11 @@ enum Commands {
         /// The ARK must still be one of the pinned AMD roots.
         #[arg(long)]
         sev_chain: Option<PathBuf>,
+        /// Intel TDX: extra Intel PCK CA certificates, DER or PEM, for quotes
+        /// that do not embed their intermediate. The root must still be the
+        /// pinned Intel SGX Root CA.
+        #[arg(long)]
+        tdx_chain: Option<PathBuf>,
     },
     /// Certify a gateway's TPM attestation key: verify the TPM's endorsement-key
     /// (EK) certificate against TPM vendor CAs, then prove with credential
@@ -978,11 +1001,15 @@ async fn async_main() -> Result<()> {
             endpoints,
             output,
             deterministic,
+            trust,
         } => {
             if path.is_none() && endpoints.is_empty() {
                 anyhow::bail!("give a model path and/or --endpoint <host:port|url>");
             }
-            let registry = all_scanners();
+            let verify_cfg = trust.to_config();
+            // Fail now on unreadable trust files rather than inside the scan.
+            qw_scanner::scanners::ai_model::verify::Policy::from_config(&verify_cfg)?;
+            let registry = scanners_with(|c| c.ai_model.verify = verify_cfg.clone());
             let mut results = Vec::new();
             if let Some(p) = &path {
                 let t = qw_scanner::ScanTarget::model_path(&p.to_string_lossy());
@@ -1242,6 +1269,16 @@ async fn async_main() -> Result<()> {
                 println!("    role: admin");
             }
         }
+        Commands::VerifyModel {
+            path,
+            signature,
+            trust,
+            json,
+        } => {
+            if !verify_model_cmd(&path, signature.as_deref(), &trust, json)? {
+                std::process::exit(1);
+            }
+        }
         Commands::VerifyEvidence {
             path,
             public_key,
@@ -1368,6 +1405,7 @@ async fn async_main() -> Result<()> {
             allow_pcr_drift,
             sev_vcek,
             sev_chain,
+            tdx_chain,
             public_key,
             fingerprint,
         } => {
@@ -1379,7 +1417,11 @@ async fn async_main() -> Result<()> {
                 )),
                 None => None,
             };
-            let tee_opts = tee::options(sev_vcek.as_deref(), sev_chain.as_deref())?;
+            let tee_opts = tee::options(
+                sev_vcek.as_deref(),
+                sev_chain.as_deref(),
+                tdx_chain.as_deref(),
+            )?;
             let enrollment: Option<qw_tpm::TpmEnrollment> = match &enrollment {
                 Some(p) => {
                     let text = std::fs::read_to_string(p)?;
@@ -1511,7 +1553,7 @@ async fn async_main() -> Result<()> {
                     None => Err("the CBOM carries no TPM quote".into()),
                 });
             let enroll_ok = !matches!(enroll_result, Some(Err(_)));
-            // Confidential-computing evidence (providers nitro, sev-snp): bound
+            // Confidential-computing evidence (providers nitro, sev-snp, tdx): bound
             // to SHA-256 of the same payload, and declared in the signed
             // measurements so it cannot be stripped or swapped.
             let tee_result = tee::verify(&att, quote.as_bytes(), &tee_opts);
@@ -1857,13 +1899,145 @@ async fn async_main() -> Result<()> {
 
 /// Build a scanner registry with every scanner enabled.
 fn all_scanners() -> qw_scanner::ScannerRegistry {
+    scanners_with(|_| {})
+}
+
+/// The CLI's scanner registry, with a final adjustment to its configuration.
+fn scanners_with(
+    adjust: impl FnOnce(&mut qw_scanner::ScannerConfig),
+) -> qw_scanner::ScannerRegistry {
     let mut config = qw_scanner::ScannerConfig::default();
     config.code.enabled = true;
     // An operator running `qw scan image <ref>` is asking for the pull.
     config.image.allow_registry_pull = true;
     config.image.registry_auth_env = Some("QW_REGISTRY_AUTH".to_string());
     config.keystore.password_env = vec!["QW_KEYSTORE_PASSWORD".to_string()];
+    adjust(&mut config);
     qw_scanner::build_scanner_registry(&config)
+}
+
+/// Trust inputs for model-signature verification (`qw aibom`, `qw verify-model`).
+#[derive(clap::Args, Debug, Clone, Default)]
+struct ModelTrustArgs {
+    /// PEM public key of a trusted model signer (`model_signing sign key`); repeatable
+    #[arg(long = "model-key", value_name = "PEM")]
+    keys: Vec<PathBuf>,
+    /// PEM CA root certificate(s) for certificate-signed models; repeatable
+    #[arg(long = "model-ca", value_name = "PEM")]
+    cas: Vec<PathBuf>,
+    /// Sigstore trusted_root.json to use instead of the bundled public-good root
+    #[arg(long = "sigstore-trusted-root", value_name = "JSON")]
+    sigstore_trusted_root: Option<PathBuf>,
+    /// Do not trust the Sigstore public-good instance
+    #[arg(long = "no-sigstore")]
+    no_sigstore: bool,
+    /// Accepted signer identity (certificate SAN email / URI); repeatable
+    #[arg(long = "model-identity", value_name = "ID")]
+    identities: Vec<String>,
+    /// Accepted OIDC issuer of a Sigstore signer; repeatable
+    #[arg(long = "model-issuer", value_name = "URL")]
+    issuers: Vec<String>,
+    /// Hash at most this many bytes of the model's signed files (0 = no limit)
+    #[arg(long = "model-max-bytes", value_name = "BYTES", default_value_t = 64 * 1024 * 1024 * 1024)]
+    max_bytes: u64,
+}
+
+impl ModelTrustArgs {
+    fn to_config(&self) -> qw_scanner::ModelVerifyConfig {
+        let s = |p: &PathBuf| p.to_string_lossy().to_string();
+        qw_scanner::ModelVerifyConfig {
+            enabled: true,
+            public_keys: self.keys.iter().map(s).collect(),
+            ca_roots: self.cas.iter().map(s).collect(),
+            sigstore_trusted_root: self.sigstore_trusted_root.as_ref().map(s),
+            sigstore_public_good: !self.no_sigstore,
+            identities: self.identities.clone(),
+            issuers: self.issuers.clone(),
+            max_bytes: self.max_bytes,
+        }
+    }
+}
+
+/// `qw verify-model`: verify one model signature and print the verdict.
+fn verify_model_cmd(
+    path: &std::path::Path,
+    signature: Option<&std::path::Path>,
+    trust: &ModelTrustArgs,
+    json: bool,
+) -> Result<bool> {
+    use qw_scanner::scanners::ai_model::verify;
+    let policy = verify::Policy::from_config(&trust.to_config())?;
+    let sig = match signature {
+        Some(s) => s.to_path_buf(),
+        None => {
+            let inside = path.join("model.sig");
+            let beside = std::path::PathBuf::from(format!("{}.sig", path.display()));
+            if path.is_dir() && inside.is_file() {
+                inside
+            } else if beside.is_file() {
+                beside
+            } else {
+                anyhow::bail!(
+                    "no signature found at {} or {}; pass --signature",
+                    inside.display(),
+                    beside.display()
+                );
+            }
+        }
+    };
+    let v = verify::verify_bundle(&sig, path, &policy);
+    if json {
+        let out = serde_json::json!({
+            "result": v.outcome.as_str(),
+            "reason": v.reason,
+            "method": v.method,
+            "signer": v.signer,
+            "issuer": v.issuer,
+            "rekorLogIndex": v.log_index,
+            "integratedTime": v.integrated_time,
+            "filesChecked": v.files_checked,
+            "modified": v.mismatched,
+            "missing": v.missing,
+            "unsigned": v.extra,
+            "signature": sig.to_string_lossy(),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("QuantaWatch Model Signature Verifier");
+        println!("====================================");
+        println!("  Model:     {}", path.display());
+        println!("  Signature: {}", sig.display());
+        if let Some(m) = v.method {
+            println!("  Method:    {m}");
+        }
+        if let Some(s) = &v.signer {
+            println!("  Signer:    {s}");
+        }
+        if let Some(i) = &v.issuer {
+            println!("  Issuer:    {i}");
+        }
+        if let Some(i) = v.log_index {
+            println!("  Rekor:     log index {i}");
+        }
+        println!("  Files:     {} checked", v.files_checked);
+        for (label, list) in [
+            ("Modified", &v.mismatched),
+            ("Missing", &v.missing),
+            ("Unsigned", &v.extra),
+        ] {
+            for f in list.iter().take(50) {
+                println!("  {label}:  {f}");
+            }
+        }
+        let mark = match v.outcome {
+            verify::Outcome::Verified => "VERIFIED",
+            verify::Outcome::Failed => "FAILED",
+            verify::Outcome::Unverifiable => "NOT VERIFIED",
+        };
+        println!();
+        println!("  [{mark}] {}", v.reason);
+    }
+    Ok(v.outcome == verify::Outcome::Verified)
 }
 
 /// Run a single scan of the given kind against the target.

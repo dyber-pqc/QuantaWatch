@@ -3,7 +3,10 @@
 //!
 //! - `GET  /api/assurance?library=&version=&vendor=&platform=&markers=a,b`
 //!   — FIPS 140 / CC / EUCC verdict for one module (no `library`: snapshot
-//!   info and the module families it covers)
+//!   info, the register index it consults and the module families it covers).
+//!   The curated snapshot decides first; when it has no certificate for the
+//!   module the full register index does (`listed`, `listed_historical`,
+//!   `listed_revoked`, `in_process`, `not_listed` as of `registerAsOf`).
 //! - `GET  /api/assurance/findings` — the tenant's crypto-library findings
 //!   and declared HSMs, each with its assurance verdict
 //! - `POST /api/assurance/refresh` — online refresh, refused when
@@ -15,7 +18,9 @@
 //!
 //! The snapshot is public reference data, so it is shared by all tenants;
 //! live status readings and a downloaded snapshot are persisted in the
-//! settings table (`_global::assurance`) and survive restarts.
+//! settings table (`_global::assurance`) and survive restarts. The register
+//! index is the embedded one or `assurance.register_path`; a downloaded
+//! snapshot keeps it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -89,10 +94,10 @@ fn build(state: &AppState) -> Snapshot {
     if let Some(s) = p
         .snapshot
         .as_deref()
-        .and_then(|t| Snapshot::from_json(t).ok())
+        .and_then(|t| Snapshot::from_json_curated(t).ok())
     {
         if s.is_newer_than(&snap) {
-            snap = s;
+            snap = s.with_register(snap.register.clone());
         }
     }
     for (cert, (live, checked)) in &p.live {
@@ -154,7 +159,12 @@ pub async fn lookup(State(state): State<AppState>, Query(q): Query<LookupParams>
                 })
             })
             .collect();
-        return Json(json!({ "snapshot": snap.info(), "families": families })).into_response();
+        return Json(json!({
+            "snapshot": snap.info(),
+            "registerAsOf": snap.register.as_ref().map(|r| r.index.retrieved.clone()),
+            "families": families,
+        }))
+        .into_response();
     };
     let query = qw_assurance::Query {
         library,
@@ -216,14 +226,34 @@ pub fn query_from_finding(f: &FindingRecord) -> Option<qw_assurance::Query> {
 }
 
 fn verdict_json(p: &qw_assurance::ProgramResult) -> serde_json::Value {
+    if p.basis == qw_assurance::VerdictBasis::Register {
+        // Register-decided: a name listing, never a validation claim.
+        let r = p.register.as_ref();
+        let best = r.and_then(|r| r.listed().next());
+        return json!({
+            "verdict": p.verdict,
+            "summary": p.summary,
+            "basis": p.basis,
+            "certificate": best.and_then(|m| m.entry.id.clone()),
+            "status": best.map(|m| m.entry.status.clone()),
+            "confidence": best.map(|_| "medium"),
+            "claimsValidation": false,
+            "sourceUrl": best.and_then(|m| m.entry.url.clone()),
+            "registerOutcome": r.map(|r| r.outcome),
+            "registerAsOf": r.map(|r| r.as_of.clone()),
+        });
+    }
     let best = p.matches.first();
     json!({
         "verdict": p.verdict,
         "summary": p.summary,
+        "basis": p.basis,
         "certificate": best.and_then(|m| m.module.certificate.clone().or(m.module.portal_id.clone())),
         "confidence": best.map(|m| m.confidence),
         "claimsValidation": best.is_some_and(|m| m.claims_validation),
         "sourceUrl": best.map(|m| m.module.source_url.clone()),
+        "registerOutcome": p.register.as_ref().map(|r| r.outcome),
+        "registerAsOf": p.register.as_ref().map(|r| r.as_of.clone()),
     })
 }
 
@@ -276,11 +306,17 @@ pub async fn for_findings(
         .iter()
         .filter(|i| i["fips140"]["claimsValidation"] == true)
         .count();
+    let not_listed = items
+        .iter()
+        .filter(|i| i["fips140"]["verdict"] == "not_listed")
+        .count();
     Json(json!({
         "items": items,
         "total": items.len(),
         "fipsValidated": validated,
+        "fipsNotListed": not_listed,
         "snapshotVersion": snap.version,
+        "registerAsOf": snap.register.as_ref().map(|r| r.index.retrieved.clone()),
     }))
     .into_response()
 }

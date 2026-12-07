@@ -14,13 +14,33 @@ certificate's *facts* from the authoritative public source at build time:
 * ENISA EUCC certificate register detail pages:
   https://certification.enisa.europa.eu/certificates/<id>_en
 
-Standard library only. Requests are spaced (--delay, default 1 s) and can be
-served from / saved to a cache directory (--cache) so a rebuild does not hit the
-sources again. Output is deterministic for the same inputs and --retrieved date.
+With --register-out it also builds the *full register index*
+(crates/qw-assurance/data/register-index.json.gz): every entry of the public
+registers, from list / search pages rather than one request per certificate:
+
+* NIST CMVP validated-modules advanced search, one request per
+  status (Active / Historical / Revoked) x standard (FIPS 140-1 / 140-2 /
+  140-3) and per status x overall level (1-4) -- each answer is the complete
+  result list on one page: certificate number, vendor, module name, module
+  type, validation dates (status, standard and level come from the filter).
+* NIST CMVP "Modules In Process" and "Implementation Under Test" lists.
+* Common Criteria portal certified_products.csv (active) and
+  certified_products-archived.csv (archived).
+* ENISA EUCC register: the paged certificate list plus one detail page per
+  certificate (holder, product, version, validity) -- a few hundred at most.
+
+About 30 requests plus the EUCC detail pages. Standard library only. Requests
+are spaced (--delay, default 1 s) and can be served from / saved to a cache
+directory (--cache) so a rebuild does not hit the sources again. Output is
+deterministic for the same inputs and --retrieved date (the gzip header carries
+no timestamp or file name).
 
     python3 tools/assurance/build_snapshot.py \
         --out crates/qw-assurance/data/assurance-snapshot.json \
+        --register-out crates/qw-assurance/data/register-index.json.gz \
         [--cache /tmp/qw-assurance-cache] [--retrieved 2026-12-02]
+
+Either output may be given alone.
 
 Terms: NIST web content is public information and may be copied with credit
 (https://www.nist.gov/oism/copyrights); the CC portal marks its pages public
@@ -32,6 +52,7 @@ Policies are only linked, never copied.
 import argparse
 import csv
 import datetime as dt
+import gzip
 import html
 import io
 import json
@@ -101,6 +122,11 @@ class Fetcher:
             except urllib.error.HTTPError as e:
                 # 429 / 5xx: back off (the CSRC front end sheds bursts with 503).
                 if e.code not in (429, 500, 502, 503, 504) or attempt == 3:
+                    raise
+                time.sleep(10 * (attempt + 1))
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                # DNS / connection hiccups: back off and retry.
+                if attempt == 3:
                     raise
                 time.sleep(10 * (attempt + 1))
         self.fetched += 1
@@ -308,20 +334,249 @@ def eucc_modules(seed, fetch, retrieved):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Full register index
+# ---------------------------------------------------------------------------
+
+CMVP_SEARCH = CMVP + "/validated-modules/search?SearchMode=Advanced&CertificateStatus={}&ValidationYear=0{}"
+CMVP_MIP = CMVP + "/modules-in-process/modules-in-process-list"
+CMVP_IUT = CMVP + "/modules-in-process/iut-list"
+CC_CSV_ARCHIVED = "https://www.commoncriteriaportal.org/products/certified_products-archived.csv"
+CC_FILES = "http://www.commoncriteriaportal.org:443/files/epfiles/"
+EUCC_LIST = "https://certification.enisa.europa.eu/certificates_en?page={}"
+
+# Column order of an index entry (rows are arrays; trailing nulls dropped).
+REGISTER_FIELDS = ["register", "id", "vendor", "name", "standard", "status", "type", "level",
+                   "date", "updated", "sunset", "detail", "url"]
+
+REGISTER_SOURCES = [
+    {"id": "nist-cmvp-search", "name": "NIST CMVP validated modules (advanced search: active, historical and revoked certificates)",
+     "url": CMVP + "/validated-modules/search", "terms": SOURCES[0]["terms"], "terms_url": "https://www.nist.gov/oism/copyrights"},
+    {"id": "nist-cmvp-mip", "name": "NIST CMVP Modules In Process list", "url": CMVP_MIP,
+     "terms": "As NIST CMVP.", "terms_url": "https://www.nist.gov/oism/copyrights"},
+    {"id": "nist-cmvp-iut", "name": "NIST CMVP Implementation Under Test list", "url": CMVP_IUT,
+     "terms": "As NIST CMVP.", "terms_url": "https://www.nist.gov/oism/copyrights"},
+    {"id": "cc-portal", "name": "Common Criteria Portal certified products (active and archived CSV)",
+     "url": CC_CSV + " ; " + CC_CSV_ARCHIVED, "terms": SOURCES[2]["terms"], "terms_url": SOURCES[2]["terms_url"]},
+    {"id": "enisa-eucc", "name": "ENISA EUCC certificate register", "url": SOURCES[3]["url"],
+     "terms": SOURCES[3]["terms"], "terms_url": SOURCES[3]["terms_url"]},
+]
+
+
+def text(fragment):
+    return clean(fragment or "")
+
+
+def cmvp_search(fetch, status, extra, cache_name):
+    """One advanced-search answer: {cert: row} with the page's own total checked."""
+    s = fetch.get(CMVP_SEARCH.format(status, extra), cache_name)
+    total = re.search(r'data-total-records="(\d+)"', s)
+    rows = {}
+    for m in re.finditer(r'<tr id="cert-row-(\d+)">(.*?)</tr>', s, re.S):
+        i, r = m.group(1), m.group(2)
+
+        def cell(name):
+            c = re.search(r'id="cert-%s-%s"[^>]*>(.*?)</(?:td|a)>' % (name, i), r, re.S)
+            return c.group(1) if c else ""
+
+        cert = text(cell("number-link"))
+        dates = [iso(text(d)) for d in re.split(r"<br\s*/?>", cell("validation-dates")) if text(d)]
+        # Non-active searches add a status column (reusing the module-type
+        # cell id); the Historical search also returns revoked certificates.
+        cols = re.findall(r'id="cert-module-type-%s"[^>]*>(.*?)</td>' % i, r, re.S)
+        rows[cert] = {
+            "vendor": text(cell("vendor-name")),
+            "name": text(cell("module-name")),
+            "type": text(cols[0]) if cols and text(cols[0]) else None,
+            "status": text(cols[1]).lower() if len(cols) > 1 and text(cols[1]) else status.lower(),
+            "dates": sorted(dates),
+        }
+    if total and int(total.group(1)) != len(rows):
+        raise SystemExit(f"CMVP search {status}{extra}: page says {total.group(1)} results, parsed {len(rows)}")
+    return rows
+
+
+def cmvp_register(fetch):
+    out = {}
+    for status in ("Active", "Historical", "Revoked"):
+        for std in ("140-1", "140-2", "140-3"):
+            for cert, r in cmvp_search(fetch, status, f"&Standard={std}",
+                                       f"cmvp_{status.lower()}_{std}.html").items():
+                r = dict(r, standard="FIPS " + std)
+                if cert in out and out[cert] != r:
+                    raise SystemExit(f"CMVP #{cert}: two searches disagree: {out[cert]} / {r}")
+                out[cert] = r
+    for status in ("Active", "Historical", "Revoked"):
+        for level in ("1", "2", "3", "4"):
+            for cert in cmvp_search(fetch, status, f"&OverallLevel={level}",
+                                    f"cmvp_{status.lower()}_level{level}.html"):
+                if cert in out:
+                    out[cert]["level"] = level
+    rows = []
+    for cert in sorted(out, key=lambda c: int(c) if c.isdigit() else 0):
+        r = out[cert]
+        d = r["dates"]
+        rows.append(["cmvp", cert, r["vendor"], r["name"], r["standard"], r["status"], r["type"],
+                     r.get("level"), d[0] if d else None, d[-1] if len(d) > 1 else None])
+    return rows
+
+
+def table_rows(s):
+    t = s[s.find("<tbody"):s.find("</tbody>")]
+    for r in re.findall(r"<tr[^>]*>(.*?)</tr>", t, re.S):
+        # Drop the "View Contacts" widget: only the vendor name is kept.
+        r = re.sub(r"<a [^>]*ShowContacts.*?</a>|<div [^>]*collapse[^>]*>.*?</div>", "", r, flags=re.S)
+        yield [text(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", r, re.S)]
+
+
+def mip_register(fetch):
+    rows = []
+    for c in table_rows(fetch.get(CMVP_MIP, "cmvp_mip.html")):
+        if len(c) < 4 or not c[0]:
+            continue
+        name, vendor, std, status = c[:4]
+        m = re.search(r"\((\d{1,2}/\d{1,2}/\d{4})\)", status)
+        rows.append(["cmvp-mip", None, vendor, name, std or None, "in_process", None, None,
+                     iso(m.group(1)) if m else None, None, None,
+                     "Modules In Process: " + re.sub(r"\s*\(\d{1,2}/\d{1,2}/\d{4}\)", "", status)])
+    for c in table_rows(fetch.get(CMVP_IUT, "cmvp_iut.html")):
+        if len(c) < 4 or not c[0]:
+            continue
+        name, vendor, std, date = c[:4]
+        rows.append(["cmvp-iut", None, vendor, name, std or None, "in_process", None, None,
+                     iso(date), None, None, "Implementation Under Test"])
+    return sorted(rows, key=lambda r: (r[0], r[2].lower(), r[3].lower(), r[8] or ""))
+
+
+def read_csv(text_):
+    """The CC portal CSV as dicts. A few product names contain unquoted
+    commas (or a stray quote), which splits them over extra columns: those
+    columns are joined back into the name, and the repair is checked against
+    the date column that must follow."""
+    rows = list(csv.reader(io.StringIO(text_.lstrip("﻿"))))
+    head, out = rows[0], []
+    for r in rows[1:]:
+        if not any(c.strip() for c in r):
+            continue
+        extra = len(r) - len(head)
+        if extra > 0:
+            r = [r[0], ",".join(r[1:2 + extra])] + r[2 + extra:]
+        d = dict(zip(head, r))
+        if len(r) != len(head) or not re.fullmatch(r"\d{2}/\d{2}/\d{4}", d["Certification Date"].strip()):
+            print(f"  CC: skipped a malformed CSV row: {r[:3]}", file=sys.stderr)
+            continue
+        out.append(d)
+    return out
+
+
+def cc_register(fetch):
+    rows = []
+    for status, url, name in (("active", CC_CSV, "cc_products.csv"),
+                              ("archived", CC_CSV_ARCHIVED, "cc_products_archived.csv")):
+        groups = {}
+        for r in read_csv(fetch.get(url, name)):
+            key = (r["Name"], r["Manufacturer"], r["Certification Report URL"])
+            groups.setdefault(key, []).append(r)
+        for (pname, vendor, report), rs in groups.items():
+            x = rs[0]
+            maint = sorted(iso(r["Maintenance Date"]) for r in rs if r["Maintenance Date"])
+            link = report.strip()
+            if link.startswith(CC_FILES):
+                link = link[len(CC_FILES):]  # the Rust side re-adds the portal prefix
+            elif not link.startswith("http"):
+                link = None
+            rows.append(["cc", None, html.unescape(vendor), html.unescape(pname), "Common Criteria",
+                         status, x["Category"] or None,
+                         x["Assurance Level"] if x["Assurance Level"] not in ("", "None") else None,
+                         iso(x["Certification Date"]), maint[-1] if maint else None,
+                         iso(x["Archived Date"]), x["Scheme"] or None, link])
+    return sorted(rows, key=lambda r: (r[5], r[2].lower(), r[3].lower(), r[8] or "", r[12] or ""))
+
+
+def eucc_register(fetch, retrieved):
+    slugs = []
+    page = 0
+    while True:
+        s = fetch.get(EUCC_LIST.format(page), f"enisa_list_{page}.html")
+        found = re.findall(r'href="/certificates/([a-z0-9-]+)_en"', s)
+        new = [x for x in found if x not in slugs]
+        slugs += new
+        if not new or f'href="?page={page + 1}"' not in s or page > 50:
+            break
+        page += 1
+    rows = []
+    for slug in slugs:
+        s = fetch.get(EUCC.format(slug), f"enisa_{slug}.html")
+        s = s[s.find("<main"):]
+        L = lines(s)
+
+        def val(label):
+            return L[L.index(label) + 1] if label in L and L.index(label) + 1 < len(L) else None
+
+        end = iso(val("Validity End Date"))
+        level = "; ".join(x for x in (val("Assurance Level"),
+                                      f"AVA_VAN.{val('AVA_VAN Level')}" if val("AVA_VAN Level") else None)
+                          if x) or None
+        rows.append(["eucc", val("Web Certificate ID") or slug.upper(), val("Name of the Holder"),
+                     val("Name of Product"), "EUCC", "active" if end and end >= retrieved else "expired",
+                     val("Type of Product"), level, iso(val("Date of Issuance")), None, end,
+                     val("Version of Product"), EUCC.format(slug)])
+    return sorted(rows, key=lambda r: r[1])
+
+
+def build_register(fetch, retrieved, out_path):
+    entries = cmvp_register(fetch) + mip_register(fetch) + cc_register(fetch) + eucc_register(fetch, retrieved)
+    for e in entries:
+        while e and e[-1] in (None, ""):
+            e.pop()
+    counts = {}
+    for e in entries:
+        k = e[0] if e[0] != "cmvp" else f"cmvp-{e[5]}"
+        k = k if e[0] not in ("cc", "eucc") else f"{e[0]}-{e[5]}"
+        counts[k] = counts.get(k, 0) + 1
+    index = {
+        "schema": 1,
+        "kind": "qw-assurance-register-index",
+        "retrieved": retrieved,
+        "generator": "tools/assurance/build_snapshot.py --register-out",
+        "notes": [
+            "Every entry of the listed public registers as of the retrieval date, read from their list / search pages.",
+            "Registers carry no module versions: a name match says a certificate exists for a module of that name, not that a given version is validated.",
+        ],
+        "sources": [dict(s, retrieved=retrieved) for s in REGISTER_SOURCES],
+        "counts": dict(sorted(counts.items())),
+        "fields": REGISTER_FIELDS,
+        "entries": entries,
+    }
+    raw = json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    with open(out_path, "wb") as f:
+        f.write(gzip.compress(raw, compresslevel=9, mtime=0))
+    print(f"wrote {out_path}: {len(entries)} entries {index['counts']}, "
+          f"{len(raw)} bytes JSON, {os.path.getsize(out_path)} bytes gzip", file=sys.stderr)
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--seed", default=os.path.join(here, "seed.json"))
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="curated snapshot JSON to write")
+    ap.add_argument("--register-out", help="full register index (.json.gz) to write")
     ap.add_argument("--cache", help="directory for fetched pages (read first, written on fetch)")
     ap.add_argument("--retrieved", default=dt.date.today().isoformat())
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between requests")
     ap.add_argument("--limit", type=int, help="only the first N FIPS certificates (smoke test)")
     a = ap.parse_args()
+    if not a.out and not a.register_out:
+        ap.error("give --out and/or --register-out")
+
+    fetch = Fetcher(a.cache, a.delay)
+    if a.register_out:
+        build_register(fetch, a.retrieved, a.register_out)
+    if not a.out:
+        return
 
     with open(a.seed, encoding="utf-8") as f:
         seed = json.load(f)
-    fetch = Fetcher(a.cache, a.delay)
     families = {f["id"] for f in seed["families"]}
     fips = seed["fips140"][: a.limit] if a.limit else seed["fips140"]
     modules = []

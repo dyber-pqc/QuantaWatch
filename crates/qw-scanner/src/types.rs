@@ -512,6 +512,10 @@ pub const AI_EVIDENCE_KEYS: &[&str] = &[
     "signature_algorithm",
     "signature_identity",
     "signature_digest_match",
+    "signature_verified",
+    "signature_verification",
+    "signature_method",
+    "signature_issuer",
     "ai_service",
     "service_name",
     "transport",
@@ -677,6 +681,9 @@ pub struct AiModelScannerConfig {
     /// inventoried without a digest. 0 disables hashing.
     #[serde(default = "default_model_hash_bytes")]
     pub hash_max_bytes: u64,
+    /// Cryptographic verification of model-signing / Sigstore bundles.
+    #[serde(default)]
+    pub verify: ModelVerifyConfig,
 }
 
 impl Default for AiModelScannerConfig {
@@ -685,12 +692,67 @@ impl Default for AiModelScannerConfig {
             enabled: false,
             paths: vec![],
             hash_max_bytes: default_model_hash_bytes(),
+            verify: ModelVerifyConfig::default(),
         }
     }
 }
 
 fn default_model_hash_bytes() -> u64 {
     4 * 1024 * 1024 * 1024
+}
+
+/// What the `ai_model` scanner trusts when it verifies a model signature.
+/// Sigstore keyless signatures verify against the bundled Sigstore public-good
+/// trusted root by default; key- and certificate-based signatures need the
+/// signer's public key or CA root here, and are reported as unverifiable
+/// without them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelVerifyConfig {
+    /// Verify signatures at all (default true).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// PEM files with trusted signing public keys (`model_signing sign key`).
+    #[serde(default)]
+    pub public_keys: Vec<String>,
+    /// PEM files with trusted CA root certificates (`sign certificate`).
+    #[serde(default)]
+    pub ca_roots: Vec<String>,
+    /// A Sigstore `trusted_root.json` to use instead of the bundled
+    /// public-good one (private Sigstore deployments, or a newer root).
+    #[serde(default)]
+    pub sigstore_trusted_root: Option<String>,
+    /// Trust the Sigstore public-good instance (default true).
+    #[serde(default = "default_true")]
+    pub sigstore_public_good: bool,
+    /// Accepted signer identities (certificate SAN email / URI); empty = any.
+    #[serde(default)]
+    pub identities: Vec<String>,
+    /// Accepted OIDC issuers of Sigstore certificates; empty = any.
+    #[serde(default)]
+    pub issuers: Vec<String>,
+    /// Hash at most this many bytes of a model's signed files (0 = no
+    /// limit). Larger models are reported as unverifiable.
+    #[serde(default = "default_model_verify_bytes")]
+    pub max_bytes: u64,
+}
+
+impl Default for ModelVerifyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            public_keys: vec![],
+            ca_roots: vec![],
+            sigstore_trusted_root: None,
+            sigstore_public_good: true,
+            identities: vec![],
+            issuers: vec![],
+            max_bytes: default_model_verify_bytes(),
+        }
+    }
+}
+
+fn default_model_verify_bytes() -> u64 {
+    64 * 1024 * 1024 * 1024
 }
 
 /// AI service endpoints. Always registered; `enabled` gates the scheduled

@@ -1,11 +1,12 @@
-//! Verifier tests. No Nitro or SEV-SNP hardware is involved: the fixtures are
-//! self-generated (`testpki`), with test roots injected through the same trust
-//! parameters that carry the pinned AWS / AMD roots in production. The real
-//! AWS and AMD root certificates are exercised where possible (fingerprint
-//! pins, self-signatures, ARK -> ASK RSASSA-PSS signatures).
+//! Verifier tests. No Nitro, SEV-SNP or TDX hardware is involved: the fixtures
+//! are self-generated (`testpki`), with test roots injected through the same
+//! trust parameters that carry the pinned AWS / AMD / Intel roots in
+//! production. The real AWS, AMD and Intel root certificates are exercised
+//! where possible (fingerprint pins, self-signatures, ARK -> ASK RSASSA-PSS
+//! and Intel root -> PCK CA ECDSA P-256 signatures).
 
 use crate::testpki::{self, *};
-use crate::{nitro, sev, x509};
+use crate::{nitro, sev, tdx, x509};
 
 const DIGEST: [u8; 32] = [0xAB; 32];
 
@@ -656,6 +657,491 @@ fn sev_evidence_uses_embedded_or_supplied_vcek() {
     ev.certs = vec![hex::encode(&pki.vcek), hex::encode(&pki.ask)];
     crate::verify_evidence(&ev, &DIGEST, &o3).unwrap();
 
-    ev.platform = "intel-tdx".into();
+    ev.platform = "arm-cca".into();
     assert!(crate::verify_evidence(&ev, &DIGEST, &o).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Intel TDX
+// ---------------------------------------------------------------------------
+
+fn tdx_trust(pki: &IntelPki) -> tdx::TdxTrust {
+    tdx::TdxTrust {
+        root_sha256: vec![sha256(&pki.root)],
+        certs: vec![],
+        qe_mrsigner: TEST_QE_MRSIGNER,
+        qe_isv_prod_id: tdx::INTEL_TD_QE_ISV_PROD_ID,
+    }
+}
+
+fn tdx_quote_for(pki: &IntelPki, f: impl FnOnce(&mut QuoteSpec)) -> Vec<u8> {
+    let mut spec = QuoteSpec::new(padded(&DIGEST));
+    f(&mut spec);
+    tdx_quote(pki, &spec)
+}
+
+fn tdx_err(quote: &[u8], trust: &tdx::TdxTrust) -> String {
+    tdx::verify_quote(quote, &DIGEST, trust, NOW).unwrap_err()
+}
+
+#[test]
+fn pinned_intel_root_is_the_shipped_certificate_and_signs_the_pck_cas() {
+    let root = sev::certs_from_pem_or_der(tdx::INTEL_SGX_ROOT_CA_PEM.as_bytes()).unwrap();
+    assert_eq!(root.len(), 1);
+    // SHA-256 of Intel_SGX_Provisioning_Certification_RootCA.cer as served by
+    // certificates.trustedservices.intel.com.
+    assert_eq!(
+        hex::encode(sha256(&root[0])),
+        "44a0196b2b99f889b8e149e95b807a350e7424964399e885a7cbb8ccfab674d3"
+    );
+    assert_eq!(hex::encode(sha256(&root[0])), tdx::INTEL_SGX_ROOT_CA_SHA256);
+    let c = x509::parse(&root[0]).unwrap();
+    assert_eq!(x509::subject_cn(&c), "Intel SGX Root CA");
+    // Real ECDSA P-256 / SHA-256 self-signature through our verifier.
+    x509::verify_issued_by(&c, &c).unwrap();
+    x509::require_ca(&c, "root").unwrap();
+    x509::check_validity(&c, NOW, "root").unwrap();
+
+    let cas = sev::certs_from_pem_or_der(tdx::INTEL_SGX_PCK_CA_CHAIN_PEM.as_bytes()).unwrap();
+    let names: Vec<_> = cas
+        .iter()
+        .map(|d| {
+            let ca = x509::parse(d).unwrap();
+            x509::verify_issued_by(&ca, &c).unwrap();
+            x509::require_ca(&ca, "PCK CA").unwrap();
+            x509::subject_cn(&ca)
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Intel SGX PCK Platform CA", "Intel SGX PCK Processor CA"]
+    );
+
+    let trust = tdx::TdxTrust::intel();
+    assert_eq!(trust.root_sha256, vec![sha256(&root[0])]);
+    assert_eq!(trust.certs.len(), 3);
+    assert_eq!(
+        hex::encode(trust.qe_mrsigner),
+        "dc9e2a7c6f948f17474e34a7fc43ed030f7c1563f1babddf6340c82e0e54a8c5"
+    );
+    assert_eq!(trust.qe_isv_prod_id, 2);
+}
+
+#[test]
+fn tdx_quote_verifies_and_reports_measurements() {
+    let pki = intel_pki();
+    let quote = tdx_quote_for(&pki, |_| {});
+    let v = tdx::verify_quote(&quote, &DIGEST, &tdx_trust(&pki), NOW).unwrap();
+    assert_eq!(v.version, 4);
+    assert_eq!(v.body, "TD 1.0");
+    assert_eq!(
+        v.chain,
+        vec![
+            "Test SGX Root CA",
+            "Test SGX PCK Platform CA",
+            "Test SGX PCK Certificate"
+        ]
+    );
+    assert_eq!(v.root_fingerprint, hex::encode(sha256(&pki.root)));
+    assert_eq!(v.fmspc.as_deref(), Some(hex::encode(TDX_FMSPC).as_str()));
+    assert_eq!(v.pce_id.as_deref(), Some("0000"));
+    assert_eq!(v.mr_td, hex::encode(TDX_MRTD));
+    for i in 0..4u8 {
+        assert_eq!(v.rtmr(i as u32).unwrap(), hex::encode([0xA0 | i; 48]));
+    }
+    assert_eq!(v.rtmr(4), None);
+    assert_eq!(v.report_data, hex::encode(padded(&DIGEST)));
+    assert_eq!(v.tee_tcb_svn, hex::encode([3u8; 16]));
+    assert!(v.attributes.sept_ve_disable && !v.attributes.debug);
+    assert_eq!(v.qe_mrsigner, hex::encode(TEST_QE_MRSIGNER));
+    assert_eq!((v.qe_isv_prod_id, v.qe_isv_svn), (2, 4));
+    assert_eq!(v.qe_vendor_id, hex::encode(tdx::INTEL_QE_VENDOR_ID));
+    assert_eq!(v.tcb_status, tdx::TcbStatus::NotEvaluated);
+    assert_eq!(v.tcb_status.as_str(), "not_evaluated");
+    assert!(v.tee_tcb_svn2.is_none() && v.mr_servicetd.is_none());
+    assert!(v.warnings.is_empty());
+}
+
+#[test]
+fn tdx_v5_quotes_verify_and_sgx_bodies_are_refused() {
+    let pki = intel_pki();
+    for (body_type, name) in [(2, "TD 1.0"), (3, "TD 1.5")] {
+        let quote = tdx_quote_for(&pki, |s| {
+            s.version = 5;
+            s.body_type = body_type;
+        });
+        let v = tdx::verify_quote(&quote, &DIGEST, &tdx_trust(&pki), NOW).unwrap();
+        assert_eq!((v.version, v.body), (5, name));
+        assert_eq!(v.mr_td, hex::encode(TDX_MRTD));
+        assert_eq!(v.tee_tcb_svn2.is_some(), body_type == 3);
+    }
+    // Body type 1 is an SGX enclave report.
+    let mut quote = tdx_quote_for(&pki, |s| {
+        s.version = 5;
+        s.body_type = 2;
+    });
+    quote[48] = 1;
+    assert!(tdx_err(&quote, &tdx_trust(&pki)).contains("SGX enclave report"));
+    // Declared body size disagrees with the body type.
+    let mut quote = tdx_quote_for(&pki, |s| {
+        s.version = 5;
+        s.body_type = 2;
+    });
+    quote[48] = 3;
+    assert!(tdx_err(&quote, &tdx_trust(&pki)).contains("must be 648 bytes"));
+}
+
+#[test]
+fn tdx_rejects_the_test_chain_under_the_intel_pin() {
+    let pki = intel_pki();
+    let quote = tdx_quote_for(&pki, |_| {});
+    let mut intel = tdx::TdxTrust::intel();
+    intel.qe_mrsigner = TEST_QE_MRSIGNER;
+    // Even with the test certificates offered as candidates, they do not end
+    // in the pinned Intel root.
+    intel.add_certs([pki.inter.clone(), pki.root.clone()]);
+    let e = tdx_err(&quote, &intel);
+    assert!(
+        e.contains("does not chain to a pinned Intel SGX root"),
+        "{e}"
+    );
+}
+
+#[test]
+fn tdx_rejects_a_tampered_body() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let good = tdx_quote_for(&pki, |_| {});
+    // MRTD, an RTMR, REPORT_DATA, the header.
+    for off in [
+        V4_BODY_OFFSET + 136,
+        V4_BODY_OFFSET + 400,
+        V4_BODY_OFFSET + 520,
+        30,
+    ] {
+        let mut q = good.clone();
+        q[off] ^= 1;
+        let e = tdx_err(&q, &trust);
+        assert!(e.contains("quote signature does not verify"), "{off}: {e}");
+    }
+    // The quote signature itself.
+    let mut q = good.clone();
+    q[48 + 584 + 4 + 10] ^= 1;
+    assert!(tdx_err(&q, &trust).contains("signature"));
+    // A different (valid) attestation key no longer matches the QE binding.
+    let mut q = good.clone();
+    let other = tdx_quote_for(&pki, |_| {});
+    let ak = 48 + 584 + 4 + 64;
+    q[ak..ak + 64].copy_from_slice(&other[ak..ak + 64]);
+    assert!(tdx_err(&q, &trust).contains("does not bind the attestation key"));
+}
+
+#[test]
+fn tdx_rejects_a_tampered_qe_report() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let good = tdx_quote_for(&pki, |_| {});
+    for field in [64, 128, 256, 320] {
+        let mut q = good.clone();
+        q[V4_QE_REPORT_OFFSET + field] ^= 1;
+        let e = tdx_err(&q, &trust);
+        assert!(e.contains("QE report signature does not verify"), "{e}");
+    }
+    // The QE report signed by some other key than the PCK.
+    let mut q = good.clone();
+    q[V4_QE_REPORT_OFFSET + 384 + 5] ^= 1;
+    assert!(tdx_err(&q, &trust).contains("QE report signature"));
+}
+
+#[test]
+fn tdx_rejects_a_wrong_qe_report_binding() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    // QE report data that hashes something else.
+    let q = tdx_quote_for(&pki, |s| {
+        s.qe_report_data = Some(padded(&sha256(b"another key")));
+    });
+    assert!(tdx_err(&q, &trust).contains("does not bind the attestation key"));
+    // The right hash with non-zero padding.
+    let q = tdx_quote_for(&pki, |s| {
+        let mut rd = [0u8; 64];
+        rd[63] = 1;
+        s.qe_report_data = Some(rd);
+    });
+    assert!(tdx_err(&q, &trust).contains("does not bind the attestation key"));
+    // QE authentication data altered after the QE report was signed.
+    let mut q = tdx_quote_for(&pki, |_| {});
+    q[V4_QE_REPORT_OFFSET + 384 + 64 + 2] ^= 1;
+    assert!(tdx_err(&q, &trust).contains("does not bind the attestation key"));
+}
+
+#[test]
+fn tdx_requires_the_trusted_quoting_enclave() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let q = tdx_quote_for(&pki, |s| s.qe_mrsigner = [0x66; 32]);
+    assert!(tdx_err(&q, &trust).contains("not the trusted TD QE"));
+    let q = tdx_quote_for(&pki, |s| s.qe_isv_prod_id = 1);
+    assert!(tdx_err(&q, &trust).contains("not the trusted TD QE"));
+    // The Intel default pins Intel's TD QE, not the stand-in.
+    let mut intel_qe = trust.clone();
+    intel_qe.qe_mrsigner = tdx::TdxTrust::intel().qe_mrsigner;
+    let q = tdx_quote_for(&pki, |_| {});
+    assert!(tdx_err(&q, &intel_qe).contains("not the trusted TD QE"));
+    // A debug QE.
+    let q = tdx_quote_for(&pki, |s| s.qe_attributes[0] |= 0x02);
+    assert!(tdx_err(&q, &trust).contains("debug mode"));
+}
+
+#[test]
+fn tdx_rejects_a_wrong_root() {
+    let pki = intel_pki();
+    let quote = tdx_quote_for(&pki, |_| {});
+    // An impostor "Test SGX Root CA" (same name, different key) is the only
+    // pinned root.
+    let rogue_k = TestKey::p256();
+    let rogue = issue(
+        &Spec::new("Test SGX Root CA", "Test SGX Root CA", true),
+        &rogue_k.spki(),
+        &rogue_k,
+    );
+    let mut trust = tdx_trust(&pki);
+    trust.root_sha256 = vec![sha256(&rogue)];
+    trust.certs = vec![rogue];
+    let e = tdx_err(&quote, &trust);
+    assert!(
+        e.contains("does not chain to a pinned Intel SGX root"),
+        "{e}"
+    );
+
+    // No pinned root at all among the candidates.
+    trust.root_sha256 = vec![[7; 32]];
+    assert!(tdx_err(&quote, &trust).contains("no pinned Intel SGX root CA"));
+}
+
+#[test]
+fn tdx_checks_the_pck_chain() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let quote = tdx_quote_for(&pki, |_| {});
+    // Spec::new certificates are valid 1.6e9 .. 4e9.
+    let e = tdx::verify_quote(&quote, &DIGEST, &trust, 4_100_000_000).unwrap_err();
+    assert!(e.contains("expired"), "{e}");
+    let e = tdx::verify_quote(&quote, &DIGEST, &trust, 1_500_000_000).unwrap_err();
+    assert!(e.contains("not yet valid"), "{e}");
+
+    // An expired PCK under a valid CA.
+    let mut s = pck_spec();
+    s.not_after = NOW - 1;
+    let expired = issue(&s, &pki.pck_key.spki(), &pki.inter_key);
+    let q = tdx_quote_for(&pki, |s| {
+        s.chain_pem = Some(pck_chain_pem(&[&expired, &pki.inter, &pki.root]))
+    });
+    let e = tdx_err(&q, &trust);
+    assert!(
+        e.contains("PCK certificate") && e.contains("expired"),
+        "{e}"
+    );
+
+    // A PCK named as issued by the platform CA but signed by an impostor.
+    let impostor = TestKey::p256();
+    let fake = issue(&pck_spec(), &pki.pck_key.spki(), &impostor);
+    let q = tdx_quote_for(&pki, |s| {
+        s.chain_pem = Some(pck_chain_pem(&[&fake, &pki.inter, &pki.root]))
+    });
+    assert!(tdx_err(&q, &trust).contains("does not chain"));
+
+    // A PCK certificate for a different key than signed the QE report.
+    let other = intel_pki();
+    let q = tdx_quote_for(&pki, |s| {
+        s.chain_pem = Some(pck_chain_pem(&[&other.pck, &other.inter, &other.root]))
+    });
+    let mut both = trust.clone();
+    both.root_sha256.push(sha256(&other.root));
+    assert!(tdx_err(&q, &both).contains("QE report signature does not verify"));
+
+    // Intermediate missing from the quote: fails, unless the verifier has it.
+    let q = tdx_quote_for(&pki, |s| s.chain_pem = Some(pck_chain_pem(&[&pki.pck])));
+    let mut with_root = trust.clone();
+    with_root.certs = vec![pki.root.clone()];
+    assert!(tdx_err(&q, &with_root).contains("does not chain"));
+    with_root.add_certs([pki.inter.clone()]);
+    tdx::verify_quote(&q, &DIGEST, &with_root, NOW).unwrap();
+
+    // Only the embedded PEM chain (type 5) is supported.
+    let q = tdx_quote_for(&pki, |s| s.cert_data_type = 3);
+    assert!(tdx_err(&q, &trust).contains("does not embed its PCK certificate chain"));
+}
+
+#[test]
+fn tdx_rejects_wrong_report_data() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let quote = tdx_quote_for(&pki, |_| {});
+    let e = tdx::verify_quote(&quote, &[0xCD; 32], &trust, NOW).unwrap_err();
+    assert!(e.contains("REPORT_DATA mismatch"), "{e}");
+    // The digest followed by non-zero padding is not the binding either.
+    let q = tdx_quote_for(&pki, |s| s.report_data[40] = 1);
+    assert!(tdx_err(&q, &trust).contains("REPORT_DATA mismatch"));
+}
+
+#[test]
+fn tdx_flags_debug_and_migratable_tds() {
+    let pki = intel_pki();
+    let q = tdx_quote_for(&pki, |s| s.td_attributes |= tdx::TD_ATTR_DEBUG);
+    let v = tdx::verify_quote(&q, &DIGEST, &tdx_trust(&pki), NOW).unwrap();
+    assert!(v.attributes.debug);
+    assert_eq!(v.warnings.len(), 1);
+    assert!(v.warnings[0].contains("debug mode"), "{:?}", v.warnings);
+    let q = tdx_quote_for(&pki, |s| s.td_attributes |= tdx::TD_ATTR_MIGRATABLE);
+    let v = tdx::verify_quote(&q, &DIGEST, &tdx_trust(&pki), NOW).unwrap();
+    assert!(v.warnings[0].contains("migratable"));
+}
+
+#[test]
+fn tdx_rejects_truncated_and_garbage_input_without_panicking() {
+    let pki = intel_pki();
+    let trust = tdx_trust(&pki);
+    let good = tdx_quote_for(&pki, |_| {});
+    // Every truncation fails cleanly.
+    for n in 0..good.len() {
+        assert!(
+            tdx::verify_quote(&good[..n], &DIGEST, &trust, NOW).is_err(),
+            "{n}"
+        );
+    }
+    // Zero padding after the quote is tolerated; anything else is not.
+    let mut padded_q = good.clone();
+    padded_q.extend([0u8; 64]);
+    tdx::verify_quote(&padded_q, &DIGEST, &trust, NOW).unwrap();
+    padded_q.push(1);
+    assert!(tdx_err(&padded_q, &trust).contains("unexpected bytes"));
+
+    let field = |off: usize, v: &[u8]| {
+        let mut q = good.clone();
+        q[off..off + v.len()].copy_from_slice(v);
+        tdx_err(&q, &trust)
+    };
+    assert!(field(0, &3u16.to_le_bytes()).contains("version 3"));
+    assert!(field(2, &3u16.to_le_bytes()).contains("not ECDSA-256-with-P-256"));
+    assert!(field(4, &0u32.to_le_bytes()).contains("not a TDX quote"));
+    assert!(field(632, &u32::MAX.to_le_bytes()).contains("truncated"));
+    assert!(field(632, &1u32.to_le_bytes()).contains("unexpected bytes"));
+    assert!(field(764, &5u16.to_le_bytes()).contains("certification data type 5"));
+    assert!(field(766, &u32::MAX.to_le_bytes()).contains("truncated"));
+    let auth = V4_QE_REPORT_OFFSET + 384 + 64;
+    assert!(field(auth, &u16::MAX.to_le_bytes()).contains("truncated"));
+    let pck_len = auth + 2 + 32 + 2;
+    assert!(field(pck_len, &0u32.to_le_bytes()).contains("does not match"));
+
+    // Garbage of assorted lengths, and a valid header over garbage.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for len in [0, 1, 47, 48, 631, 636, 1000, 5000] {
+        let mut g: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+        assert!(tdx::parse_quote(&g).is_err());
+        if len >= 8 {
+            g[..8].copy_from_slice(&good[..8]);
+            assert!(tdx::verify_quote(&g, &DIGEST, &trust, NOW).is_err());
+        }
+    }
+    // Random single-byte corruption anywhere never panics.
+    for _ in 0..300 {
+        let mut q = good.clone();
+        let i = (next() as usize) % q.len();
+        q[i] = next() as u8;
+        let _ = tdx::verify_quote(&q, &DIGEST, &trust, NOW);
+    }
+    // A corrupt PEM chain.
+    let q = tdx_quote_for(&pki, |s| {
+        s.chain_pem = Some(b"-----BEGIN CERTIFICATE-----\n@@\n".to_vec())
+    });
+    assert!(tdx_err(&q, &trust).contains("PCK certificate chain"));
+    let q = tdx_quote_for(&pki, |s| s.chain_pem = Some(vec![0]));
+    assert!(tdx_err(&q, &trust).contains("no certificate"));
+}
+
+#[test]
+fn tdx_evidence_round_trips_and_binds_signed_measurements() {
+    let pki = intel_pki();
+    let ev = crate::TeeEvidence {
+        platform: crate::PLATFORM_TDX.into(),
+        evidence: hex::encode(tdx_quote_for(&pki, |_| {})),
+        certs: vec![],
+    };
+    // The pinned Intel root rejects the test chain.
+    let mut o = crate::VerifyOptions {
+        tdx_at: Some(NOW),
+        ..Default::default()
+    };
+    assert!(crate::verify_evidence(&ev, &DIGEST, &o).is_err());
+    o.tdx = tdx_trust(&pki);
+    let v = crate::verify_evidence(&ev, &DIGEST, &o);
+    assert!(matches!(v, Ok(crate::TeeVerdict::Tdx(_))), "{v:?}");
+    let ok = v.as_ref().unwrap();
+    assert_eq!(ok.platform(), "intel-tdx");
+    assert_eq!(ok.identity(), ("tdx-mrtd", hex::encode(TDX_MRTD)));
+    assert!(ok.warnings().is_empty());
+    assert!(crate::verify_evidence(&ev, &[0; 32], &o).is_err());
+
+    let mut signed = vec![
+        ("tee-platform".to_string(), "intel-tdx".to_string()),
+        ("tdx-mrtd".to_string(), hex::encode(TDX_MRTD)),
+    ];
+    for i in 0..3u8 {
+        signed.push((format!("tdx-rtmr{i}"), hex::encode([0xA0 | i; 48])));
+    }
+    crate::check_signed_measurements(&signed, Some(&v)).unwrap();
+    // A signed RTMR that differs from the quote.
+    let mut bad = signed.clone();
+    bad[3].1 = hex::encode([0u8; 48]);
+    assert!(crate::check_signed_measurements(&bad, Some(&v))
+        .unwrap_err()
+        .contains("RTMR1"));
+    // An RTMR index the quote does not have.
+    let mut bad = signed.clone();
+    bad.push(("tdx-rtmr9".into(), "00".into()));
+    assert!(crate::check_signed_measurements(&bad, Some(&v)).is_err());
+    // A different TD image than the signed MRTD.
+    let mut bad = signed.clone();
+    bad[1].1 = hex::encode([0u8; 48]);
+    assert!(crate::check_signed_measurements(&bad, Some(&v))
+        .unwrap_err()
+        .contains("differs"));
+    // Stripped, or declared as another platform.
+    assert!(crate::check_signed_measurements(&signed, None).is_err());
+    let sevd = vec![("tee-platform".to_string(), "amd-sev-snp".to_string())];
+    assert!(crate::check_signed_measurements(&sevd, Some(&v)).is_err());
+
+    // Extra CA candidates shipped in the evidence: the quote without its
+    // intermediate verifies once the evidence carries it.
+    let q = tdx_quote_for(&pki, |s| s.chain_pem = Some(pck_chain_pem(&[&pki.pck])));
+    let mut ev2 = crate::TeeEvidence {
+        platform: crate::PLATFORM_TDX.into(),
+        evidence: hex::encode(q),
+        certs: vec![],
+    };
+    o.tdx.certs = vec![pki.root.clone()];
+    assert!(crate::verify_evidence(&ev2, &DIGEST, &o).is_err());
+    ev2.certs = vec![hex::encode(&pki.inter)];
+    crate::verify_evidence(&ev2, &DIGEST, &o).unwrap();
+    ev2.certs = vec!["zz".into()];
+    assert!(crate::verify_evidence(&ev2, &DIGEST, &o).is_err());
+}
+
+#[test]
+fn pck_chain_pem_parsing() {
+    let pki = intel_pki();
+    let pem = pck_chain_pem(&[&pki.pck, &pki.inter]);
+    let certs = tdx::pck_chain_from_pem(&pem).unwrap();
+    assert_eq!(certs, vec![pki.pck.clone(), pki.inter.clone()]);
+    // Real Intel PEM (the shipped root) parses the same way.
+    let root = tdx::pck_chain_from_pem(tdx::INTEL_SGX_ROOT_CA_PEM.as_bytes()).unwrap();
+    assert_eq!(hex::encode(sha256(&root[0])), tdx::INTEL_SGX_ROOT_CA_SHA256);
+    assert!(tdx::pck_chain_from_pem(b"\0\0\n").is_err());
 }

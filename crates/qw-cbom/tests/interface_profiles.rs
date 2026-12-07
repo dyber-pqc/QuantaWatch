@@ -723,3 +723,74 @@ fn established_validation_is_a_fact_and_a_candidate_is_not_claimed() {
         .iter()
         .any(|f| f.ends_with("pqc-migration#I10")));
 }
+
+#[test]
+fn register_outcomes_use_dated_wording_only_with_the_index() {
+    let as_of = qw_assurance::Snapshot::embedded()
+        .register
+        .unwrap()
+        .index
+        .retrieved
+        .clone();
+    // Not curated, not on any register: "not listed … as of <date>", and
+    // still not a scheme.
+    let doc = assured_bom("libsodium", "1.0.20").to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "unknown");
+    let basis = &r.basis["moduleValidationScheme"];
+    assert!(basis.contains("not listed"), "{basis}");
+    assert!(basis.contains(&format!("as of {as_of}")), "{basis}");
+    assert!(
+        basis.contains(&format!("register index of {as_of}")),
+        "{basis}"
+    );
+    // Listed on the register by name: a candidate, never established.
+    let doc = assured_bom("Tintri Cryptographic Module", "1.0").to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "unknown");
+    assert!(r.assurance_certificates.is_empty());
+    assert!(
+        r.assurance_candidates
+            .iter()
+            .any(|c| c.contains("register listing by name") && c.contains("not established")),
+        "{:?}",
+        r.assurance_candidates
+    );
+    // Without a register index the record never says "not listed".
+    let mut b = CbomBuilder::new();
+    b.ingest_scan_results(&scan(tls_findings(
+        "pay.example.com:443",
+        "X25519MLKEM768",
+        PqcStatus::Hybrid,
+        &"5e".repeat(32),
+    )));
+    let lib = b.inventory_mut().add_library(
+        &LibraryFacts {
+            name: "libsodium".into(),
+            version: Some("1.0.20".into()),
+            ecosystem: None,
+            purl: None,
+        },
+        &Sighting::new(
+            "binary",
+            "binary",
+            "/usr/lib/libsodium.so",
+            "binary-analysis",
+            0.9,
+        ),
+    );
+    b.set_interface_context(InterfaceContext {
+        subject: Some(subject()),
+        assurance: Some(Arc::new(SnapshotAssurance::new(Arc::new(
+            qw_assurance::Snapshot::embedded().with_register(None),
+        )))),
+        implementations: BTreeMap::from([("pay.example.com:443".to_string(), lib)]),
+        ..Default::default()
+    });
+    let doc = b.build("fp-test").to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert!(r
+        .basis
+        .get("moduleValidationScheme")
+        .is_none_or(|b| !b.contains("not listed")));
+}

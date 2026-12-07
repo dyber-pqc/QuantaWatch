@@ -35,7 +35,9 @@ publish.
       reports its actual type: `software-ml-dsa-65` by default, or
       `tpm2-ml-dsa-65` when a real TPM 2.0 quote is attached (AK pinned by
       fingerprint, or certified against the TPM's EK certificate with
-      `qw tpm-enroll`). Nitro / SEV-SNP / TDX are not claimed.
+      `qw tpm-enroll`). Nitro / SEV-SNP / TDX report their own types and
+      are verified against pinned vendor roots; none has run on real TEE
+      hardware yet (see docs/LIVE-TESTING.md).
 - [ ] **Re-read the README "Honest status" section** and confirm every limitation
       still holds (EK certification: no bundled vendor CAs, Windows needs an
       elevated gateway, high-range EKs unsupported; small bundled ML model; cloud coverage

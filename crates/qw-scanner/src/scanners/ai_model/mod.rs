@@ -31,7 +31,11 @@
 //! * **Signatures** — Sigstore / OpenSSF model-signing bundles (`model.sig`,
 //!   `*.sig`, `*.sigstore`, `*.sigstore.json`) in the model's directory and its
 //!   parent: the signing certificate's key algorithm and identity, and the
-//!   file digests listed in the DSSE in-toto statement.
+//!   file digests listed in the DSSE in-toto statement. Each bundle is then
+//!   verified cryptographically ([`verify`]): signature, signer trust
+//!   (supplied key, supplied CA, or Sigstore Fulcio + Rekor against the
+//!   bundled public-good trusted root), and every file of the model against
+//!   the signed manifest (`ai_model.verify`).
 //! * **Hash** — a streaming SHA-256 of each model file up to
 //!   `ai_model.hash_max_bytes` (0 disables hashing).
 //!
@@ -39,10 +43,10 @@
 //!
 //! * No model is loaded, and no pickle is unpickled or executed: the pickle
 //!   walker only reads opcodes.
-//! * **Signatures are not verified.** No certificate chain, transparency-log
-//!   entry or DSSE signature is checked. The scanner inventories *what* signed
-//!   the model and whether the bundle lists this file's SHA-256; it does not
-//!   prove the signature is valid.
+//! * A key- or certificate-signed model is not reported as verified unless
+//!   its public key or CA root is configured; it is `unverifiable`, with the
+//!   reason. The Fulcio certificate's SCT, RFC 3161 timestamps, Rekor v2
+//!   entries and revocation are not checked (see [`verify`]).
 //!
 //! # Findings contract
 //!
@@ -62,7 +66,10 @@
 //!   `model_base`, `model_sha256`, `size_bytes`, `executes_code_on_load`,
 //!   `pickle_imports`, `pickle_dangerous`, `pickle_unknown`, `signature`
 //!   (`none|sigstore|unknown`), `signature_algorithm`, `signature_identity`,
-//!   `signature_file`, `signature_digest_match` (`true|false|unknown`), plus
+//!   `signature_file`, `signature_digest_match` (`true|false|unknown`),
+//!   `signature_verified` (`verified|failed|unverifiable|not_checked`),
+//!   `signature_verification` (the reason), `signature_method`
+//!   (`key|certificate|sigstore`), `signature_issuer`, plus
 //!   the descriptive extras `model_tensors`, `model_framework` and
 //!   `model_opset`.
 //! * Code on load → `UnsafeDeserialization`: Critical with dangerous pickle
@@ -72,8 +79,8 @@
 //!   (Medium) when signed with RSA / ECDSA / EdDSA; `PqcReady` (Info) when
 //!   signed with ML-DSA / SLH-DSA / LMS / XMSS; `ClassicalCrypto` (Low) when a
 //!   signature is present but its algorithm is not visible. A bundle that
-//!   lists a *different* SHA-256 for the file adds an `UnsignedArtifact`
-//!   (High) finding.
+//!   lists a *different* SHA-256 for the file, or that fails verification,
+//!   adds an `UnsignedArtifact` (High) finding.
 
 mod gguf;
 mod hf;
@@ -81,6 +88,7 @@ mod onnx;
 mod pickle;
 mod safetensors;
 mod sigstore;
+pub mod verify;
 mod zip;
 
 use crate::registry::{Scanner, ScannerError};
@@ -166,7 +174,18 @@ impl Scanner for AiModelScanner {
             )));
         }
         let hash_max = self.config.hash_max_bytes;
-        let findings = tokio::task::spawn_blocking(move || scan_root(&root, hash_max))
+        let policy = if self.config.verify.enabled {
+            match verify::Policy::from_config(&self.config.verify) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    tracing::warn!("ai_model: model-signature trust settings unusable ({e}); signatures will not be verified");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let findings = tokio::task::spawn_blocking(move || scan_root(&root, hash_max, policy))
             .await
             .map_err(|e| ScannerError::Other(format!("ai_model scan task failed: {e}")))?;
         Ok(ScanResult {
@@ -182,8 +201,9 @@ impl Scanner for AiModelScanner {
 }
 
 /// Scan a file or directory tree.
-fn scan_root(root: &Path, hash_max: u64) -> Vec<Finding> {
+fn scan_root(root: &Path, hash_max: u64, policy: Option<verify::Policy>) -> Vec<Finding> {
     let mut ctx = Ctx::new(hash_max);
+    ctx.policy = policy;
     if root.is_file() {
         ctx.scan_file(root, true);
     } else {
@@ -557,6 +577,10 @@ fn sniff(f: &mut File, max: u64, needles: &[&[u8]]) -> Vec<bool> {
     hits
 }
 
+fn d_dir(p: &Path) -> PathBuf {
+    p.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
 // --- Scan context -------------------------------------------------------------
 
 enum Sig {
@@ -567,6 +591,8 @@ enum Sig {
         bundle: sigstore::Bundle,
         /// The SHA-256 the bundle lists for this file, if any.
         listed: Option<String>,
+        /// Cryptographic verification of the bundle (None when disabled).
+        verified: Option<Rc<verify::Verification>>,
     },
 }
 
@@ -575,6 +601,8 @@ struct Ctx {
     findings: Vec<Finding>,
     hf: HashMap<PathBuf, Option<hf::HfContext>>,
     sigs: HashMap<PathBuf, Rc<sigstore::DirSigs>>,
+    policy: Option<verify::Policy>,
+    verified: HashMap<(PathBuf, PathBuf), Rc<verify::Verification>>,
 }
 
 /// `name:start:end` (OpenSSF model-signing shard serialization) -> `name`.
@@ -603,6 +631,8 @@ impl Ctx {
             findings: Vec::new(),
             hf: HashMap::new(),
             sigs: HashMap::new(),
+            policy: None,
+            verified: HashMap::new(),
         }
     }
 
@@ -687,7 +717,8 @@ impl Ctx {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             dirs.push((parent.to_path_buf(), false));
         }
-        let mut best: Option<(u8, sigstore::Bundle, Option<String>)> = None;
+        // (strength, bundle, listed digest, model root the bundle covers)
+        let mut best: Option<(u8, sigstore::Bundle, Option<String>, PathBuf)> = None;
         let mut unknown: Option<PathBuf> = None;
         for (d, same_dir) in dirs {
             let sigs = self.dir_sigs(&d);
@@ -741,8 +772,18 @@ impl Ctx {
                     cand = Some((if exact { 3 } else { 1 }, digest));
                 }
                 if let Some((s, d)) = cand {
-                    if best.as_ref().is_none_or(|(bs, _, _)| s > *bs) {
-                        best = Some((s, b.clone(), d));
+                    if best.as_ref().is_none_or(|(bs, _, _, _)| s > *bs) {
+                        // A blob signature covers the one file; a statement
+                        // covers the model directory (the bundle's own
+                        // directory, or the one it is named after).
+                        let root = if b.digests.is_empty() && b.message_digest.is_some() {
+                            file.to_path_buf()
+                        } else if same_dir {
+                            d_dir(&b.file)
+                        } else {
+                            dir.clone()
+                        };
+                        best = Some((s, b.clone(), d, root));
                     }
                 }
             }
@@ -751,7 +792,21 @@ impl Ctx {
             }
         }
         match (best, unknown) {
-            (Some((_, bundle, listed)), _) => Sig::Sigstore { bundle, listed },
+            (Some((_, bundle, listed, root)), _) => {
+                let verified = self.policy.as_ref().map(|policy| {
+                    self.verified
+                        .entry((bundle.file.clone(), root.clone()))
+                        .or_insert_with(|| {
+                            Rc::new(verify::verify_bundle(&bundle.file, &root, policy))
+                        })
+                        .clone()
+                });
+                Sig::Sigstore {
+                    bundle,
+                    listed,
+                    verified,
+                }
+            }
             (None, Some(u)) => Sig::Unknown(u),
             (None, None) => Sig::None,
         }
@@ -859,20 +914,56 @@ impl Ctx {
                 set("signature_digest_match", Some("unknown".into()));
                 (None, None, None)
             }
-            Sig::Sigstore { bundle, listed } => {
+            Sig::Sigstore {
+                bundle,
+                listed,
+                verified,
+            } => {
                 set("signature", Some("sigstore".into()));
                 set("signature_algorithm", bundle.algorithm.clone());
                 set(
                     "signature_identity",
-                    bundle
-                        .identity
-                        .clone()
+                    verified
+                        .as_ref()
+                        .and_then(|v| v.signer.clone())
+                        .or_else(|| bundle.identity.clone())
                         .or_else(|| bundle.key_hint.as_ref().map(|h| format!("key hint {h}"))),
                 );
                 set("signature_file", Some(path_str(&bundle.file)));
+                set(
+                    "signature_verified",
+                    Some(
+                        verified
+                            .as_ref()
+                            .map_or("not_checked", |v| v.outcome.as_str())
+                            .to_string(),
+                    ),
+                );
+                if let Some(v) = verified {
+                    set("signature_verification", Some(v.reason.clone()));
+                    set("signature_method", v.method.map(str::to_string));
+                    set("signature_issuer", v.issuer.clone());
+                }
+                // A file the verifier found modified counts as a mismatch even
+                // when this scan did not hash it.
+                let rel = verified.as_ref().map(|v| {
+                    Path::new(&path)
+                        .strip_prefix(&v.model_root)
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                });
+                let verifier_says = verified.as_ref().zip(rel.as_ref()).and_then(|(v, r)| {
+                    if v.mismatched.iter().any(|m| m == r) {
+                        Some(false)
+                    } else if v.files_checked > 0 && v.digests.contains_key(r) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                });
                 let dm = match (listed, sha) {
                     (Some(l), Some(s)) => Some(l.eq_ignore_ascii_case(s)),
-                    _ => None,
+                    _ => verifier_says,
                 };
                 set(
                     "signature_digest_match",
@@ -902,8 +993,24 @@ impl Ctx {
             .map(|n| format!(" Header only partly parsed: {n}."))
             .unwrap_or_default();
         let label = format!("{name} ({path}, {})", info.format);
-        let not_verified = "QuantaWatch inventoried the signature bundle; it did not verify the \
-                            signature cryptographically.";
+        let verification = match sig {
+            Sig::Sigstore {
+                verified: Some(v), ..
+            } => Some(v.clone()),
+            _ => None,
+        };
+        let not_verified = match verification.as_deref() {
+            Some(v) => match v.outcome {
+                verify::Outcome::Verified => format!("The signature was verified: {}.", v.reason),
+                verify::Outcome::Failed => {
+                    format!("Signature verification FAILED: {}.", v.reason)
+                }
+                verify::Outcome::Unverifiable => {
+                    format!("The signature could not be verified: {}.", v.reason)
+                }
+            },
+            None => "Signature verification is turned off (ai_model.verify.enabled).".to_string(),
+        };
 
         // 1. Code on load.
         if info.executes_code == Some(true) {
@@ -1031,8 +1138,7 @@ impl Ctx {
                 "Model signature not recognised".to_string(),
                 format!(
                     "{label} has a signature file ({}) that is not a Sigstore bundle; its \
-                     algorithm could not be determined. QuantaWatch does not verify \
-                     signatures.{note}",
+                     algorithm could not be determined and it could not be verified.{note}",
                     path_str(file)
                 ),
                 Some(format!(
@@ -1132,7 +1238,33 @@ impl Ctx {
                         m.clone(),
                     ),
                 }
-                if digest_match == Some(false) {
+                let failed = verification
+                    .as_deref()
+                    .filter(|v| v.outcome == verify::Outcome::Failed);
+                if let Some(v) = failed {
+                    self.push(
+                        &path,
+                        FindingCategory::UnsignedArtifact,
+                        FindingSeverity::High,
+                        status,
+                        "Model signature verification failed".to_string(),
+                        format!(
+                            "{label}: Sigstore bundle {bundle_path} does not verify: {}. Treat \
+                             the model as untrusted until the cause is understood.{note}",
+                            v.reason
+                        ),
+                        Some(
+                            "Re-download the model from its verified source and run `qw \
+                             verify-model` (or `model_signing verify`) before loading it; re-sign \
+                             it if the change is intended."
+                                .to_string(),
+                        ),
+                        &name,
+                        sig_alg.clone(),
+                        sig_bits,
+                        m.clone(),
+                    );
+                } else if digest_match == Some(false) {
                     self.push(
                         &path,
                         FindingCategory::UnsignedArtifact,
@@ -1209,3 +1341,5 @@ impl Ctx {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod verify_tests;

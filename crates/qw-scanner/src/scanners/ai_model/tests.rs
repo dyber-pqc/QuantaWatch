@@ -20,7 +20,7 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 fn scan(p: &Path) -> Vec<Finding> {
-    scan_root(p, u64::MAX)
+    scan_root(p, u64::MAX, None)
 }
 
 fn for_file<'a>(findings: &'a [Finding], file: &str) -> Vec<&'a Finding> {
@@ -664,7 +664,7 @@ fn ai_model_sigstore_bundle_classical_signature_matches_digest() {
     assert_eq!(meta(x, "signature_identity"), Some("signer@example.com"));
     assert_eq!(meta(x, "signature_digest_match"), Some("true"));
     assert!(meta(x, "signature_file").unwrap().ends_with("model.sig"));
-    assert!(x.description.contains("did not verify"));
+    assert!(x.description.contains("verification is turned off"));
     assert!(x.description.contains("quantum"));
     assert!(!has(&fs, "unsigned_artifact"));
 }
@@ -824,12 +824,12 @@ fn ai_model_walk_skips_and_hash_cap() {
     );
     write(d.path(), "notes.txt", b"hello");
     write(d.path(), "random.bin", b"\x00\x01\x02\x03 not a model");
-    let f = scan_root(d.path(), 0);
+    let f = scan_root(d.path(), 0, None);
     assert_eq!(f.len(), 1, "{f:#?}");
     assert!(meta(&f[0], "model_sha256").is_none());
     // Explicit file root: sniffed without relying on the extension.
     let p = write(d.path(), "weights.data", &safetensors_bytes());
-    let f = scan_root(&p, 10);
+    let f = scan_root(&p, 10, None);
     assert_eq!(meta(&f[0], "model_format"), Some("safetensors"));
     assert!(
         meta(&f[0], "model_sha256").is_none(),

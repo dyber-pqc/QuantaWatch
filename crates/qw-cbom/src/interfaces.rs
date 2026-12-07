@@ -116,6 +116,12 @@ pub struct ModuleValidation {
     pub candidates: Vec<CertificateFact>,
     /// What the lookup consulted (e.g. the snapshot version).
     pub basis: String,
+    /// What a search of the full public registers concluded, when one was
+    /// consulted (e.g. "not listed on the NIST CMVP register … as of
+    /// 2026-12-07"). Only a lookup that searched complete registers may say
+    /// "not listed"; without one, absence proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register: Option<String>,
 }
 
 /// One certificate, as a fact with its provenance.
@@ -1466,11 +1472,20 @@ fn answer(
                 if let Some(r) = &mv.reference {
                     rec.fact("moduleValidationRef", r.clone(), basis.clone());
                 }
-            } else if !mv.candidates.is_empty() {
-                rec.basis.insert(
-                    "moduleValidationScheme".into(),
-                    format!("{basis}: candidate certificate(s) only, validation not established"),
-                );
+            } else {
+                let mut why: Vec<&str> = Vec::new();
+                if !mv.candidates.is_empty() {
+                    why.push("candidate certificate(s) only, validation not established");
+                }
+                if let Some(r) = &mv.register {
+                    why.push(r);
+                }
+                if !why.is_empty() {
+                    rec.basis.insert(
+                        "moduleValidationScheme".into(),
+                        format!("{basis}: {}", why.join("; ")),
+                    );
+                }
             }
             rec.assurance_validated
                 .extend(mv.certificates.iter().map(CertificateFact::line));
@@ -1488,8 +1503,11 @@ fn answer(
 }
 
 /// [`AssuranceSource`] over the `qw-assurance` snapshot (NIST CMVP / CAVP,
-/// Common Criteria portal, ENISA EUCC). Only a high-confidence match that
-/// claims validation is established; every other match is a candidate.
+/// Common Criteria portal, ENISA EUCC) and, when the snapshot carries one,
+/// its full register index. Only a high-confidence curated match that claims
+/// validation is established; every other match — including a register
+/// listing by name — is a candidate. The "not listed as of <date>" wording
+/// appears only when the register index was consulted.
 pub struct SnapshotAssurance {
     snapshot: Arc<qw_assurance::Snapshot>,
     today: NaiveDate,
@@ -1548,6 +1566,32 @@ fn fact_of(program: &str, m: &qw_assurance::ModuleMatch) -> CertificateFact {
     }
 }
 
+/// A register listing as a candidate fact (never established: the
+/// registers carry no versions).
+fn register_fact(m: &qw_assurance::RegisterMatch, as_of: &str) -> Option<CertificateFact> {
+    use qw_assurance::register::{CC, CMVP, EUCC};
+    let e = &m.entry;
+    let program = match e.register.as_str() {
+        CMVP => "fips140",
+        CC => "cc",
+        EUCC => "eucc",
+        _ => return None, // MIP / IUT: no certificate
+    };
+    Some(CertificateFact {
+        program: program.into(),
+        certificate: e.id.clone().unwrap_or_else(|| e.label()),
+        standard: e.standard.clone().unwrap_or_default(),
+        status: e.status.clone(),
+        source_url: e.url.clone().unwrap_or_default(),
+        retrieved: as_of.to_string(),
+        confidence: "medium".into(),
+        not_claimed_because: vec![format!(
+            "register listing by name ({} / {}); the register states no versions, so the version is not verified",
+            e.name, e.vendor
+        )],
+    })
+}
+
 impl AssuranceSource for SnapshotAssurance {
     fn module_validation(&self, q: &AssuranceQuery) -> Option<ModuleValidation> {
         let mut markers = Vec::new();
@@ -1568,7 +1612,13 @@ impl AssuranceSource for SnapshotAssurance {
         };
         let a = self.snapshot.assess(&query, self.today);
         let mut out = ModuleValidation {
-            basis: format!("qw-assurance snapshot {}", a.snapshot_version),
+            basis: match &a.register_as_of {
+                Some(d) => format!(
+                    "qw-assurance snapshot {} and register index of {d}",
+                    a.snapshot_version
+                ),
+                None => format!("qw-assurance snapshot {}", a.snapshot_version),
+            },
             ..Default::default()
         };
         for (program, r) in [("fips140", &a.fips140), ("cc", &a.common_criteria)] {
@@ -1589,8 +1639,26 @@ impl AssuranceSource for SnapshotAssurance {
                 }
             }
         }
-        (out.scheme.is_some() || !out.certificates.is_empty() || !out.candidates.is_empty())
-            .then_some(out)
+        // Programs the curated layer had nothing for: the register decided.
+        let mut notes = Vec::new();
+        for r in [&a.fips140, &a.common_criteria] {
+            if r.basis != qw_assurance::VerdictBasis::Register {
+                continue;
+            }
+            if let Some(lk) = &r.register {
+                out.candidates
+                    .extend(lk.listed().filter_map(|m| register_fact(m, &lk.as_of)));
+            }
+            notes.push(r.summary.clone());
+        }
+        if !notes.is_empty() {
+            out.register = Some(notes.join("; "));
+        }
+        (out.scheme.is_some()
+            || !out.certificates.is_empty()
+            || !out.candidates.is_empty()
+            || out.register.is_some())
+        .then_some(out)
     }
 }
 

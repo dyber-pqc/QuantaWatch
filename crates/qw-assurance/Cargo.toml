@@ -4,11 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Cryptographic module assurance lookup: FIPS 140 / Common Criteria / EUCC validation status for crypto libraries and HSMs, from a versioned offline snapshot"
-include = ["src/**", "data/assurance-snapshot.json", "testdata/**", "Cargo.toml"]
+description = "Cryptographic module assurance lookup: FIPS 140 / Common Criteria / EUCC validation status for crypto libraries and HSMs, from a curated offline snapshot and a full public-register index"
+include = ["src/**", "data/assurance-snapshot.json", "data/register-index.json.gz", "testdata/**", "Cargo.toml"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 regex = { workspace = true }
+flate2 = "1"

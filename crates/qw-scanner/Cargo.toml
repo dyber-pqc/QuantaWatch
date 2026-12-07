@@ -34,6 +34,13 @@ object = { version = "0.37", default-features = false, features = ["read", "std"
 memchr = "2"
 sha2 = "0.10"
 base64 = "0.22"
+# Model-signature verification (Sigstore / OpenSSF model-signing bundles).
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+ecdsa = { version = "0.16", default-features = false, features = ["verifying", "std"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 # Keystores at rest (PKCS#12 incl. PBES2 + legacy PBE).
 p12-keystore = "0.2"
 # Syntax-aware code analysis.

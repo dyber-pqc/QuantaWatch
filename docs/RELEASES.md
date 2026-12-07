@@ -226,12 +226,15 @@ that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
 
 ### AWS Nitro Enclaves and AMD SEV-SNP
 
-With `attestation.provider: nitro` or `sev-snp`, the quote carries a Nitro
-attestation document or an SEV-SNP report whose nonce / `REPORT_DATA` is the
-SHA-256 of the quote payload. `qw verify-attestation` checks it offline against
-the pinned AWS Nitro Enclaves root G1 or AMD ARK (Milan, Genoa). For SEV-SNP,
+With `attestation.provider: nitro`, `sev-snp` or `tdx`, the quote carries a
+Nitro attestation document, an SEV-SNP report or a TDX DCAP quote whose nonce /
+`REPORT_DATA` is the SHA-256 of the quote payload. `qw verify-attestation`
+checks it offline against the pinned AWS Nitro Enclaves root G1, AMD ARK
+(Milan, Genoa) or Intel SGX Provisioning Certification Root CA. For SEV-SNP,
 set `attestation.sev_vcek` on the gateway so the VCEK travels with the report,
-or pass `--sev-vcek` (and `--sev-chain` for a VLEK). Intel TDX is not wired in.
+or pass `--sev-vcek` (and `--sev-chain` for a VLEK). TDX quotes carry their own
+PCK chain; Intel TCB collateral is not evaluated (`tcb_status:
+not_evaluated`).
 
 ## Maintainer: crates.io and npm publishing
 

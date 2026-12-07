@@ -1,5 +1,5 @@
-//! Confidential-computing attestation providers: AWS Nitro Enclaves (`nitro`)
-//! and AMD SEV-SNP (`sev-snp`).
+//! Confidential-computing attestation providers: AWS Nitro Enclaves
+//! (`nitro`), AMD SEV-SNP (`sev-snp`) and Intel TDX (`tdx`).
 //!
 //! The CBOM quote is still signed post-quantum with the gateway's ML-DSA-65
 //! identity. In addition, every quote is bound to fresh hardware evidence whose
@@ -12,22 +12,29 @@
 //!   with `REPORT_DATA` = digest || 0^32, signed by the chip's VCEK. If
 //!   `attestation.sev_vcek` names the VCEK certificate it ships with every
 //!   report, so verification needs no network.
+//! * **TDX**: a DCAP quote (configfs-tsm, `/sys/kernel/config/tsm/report`)
+//!   with `REPORT_DATA` = digest || 0^32, signed by the Quoting Enclave's
+//!   attestation key, which a PCK certificate chaining to the Intel SGX Root
+//!   CA certifies. The quote embeds that chain, so verification needs no
+//!   network; Intel's TCB collateral is not evaluated.
 //!
 //! The signed measurements declare the platform (`tee-platform`) and its
-//! identity (`nitro-pcr0/1/2/8`, `sev-snp-measurement`), so the evidence
+//! identity (`nitro-pcr0/1/2/8`, `sev-snp-measurement`, `tdx-mrtd` and
+//! `tdx-rtmr0/1/2`), so the evidence
 //! cannot be stripped or swapped for another enclave's without breaking the
 //! ML-DSA-65 signature. `qw verify-attestation` checks all of it offline with
 //! `qw_tee`.
 //!
-//! **Untested on real hardware**: no Nitro Enclave or SEV-SNP guest was
-//! available. The device access is behind the [`NitroDevice`] / [`SnpDevice`]
-//! seams; the tests drive the providers with self-signed stand-in PKIs.
+//! **Untested on real hardware**: no Nitro Enclave, SEV-SNP guest or TDX
+//! guest was available. The device access is behind the [`NitroDevice`] /
+//! [`SnpDevice`] / [`TdxDevice`] seams; the tests drive the providers with
+//! self-signed stand-in PKIs.
 
 use std::sync::{Arc, Mutex};
 
 use qw_cbom::{AttestationCert, Measurement};
 use qw_crypto::GatewayIdentity;
-use qw_tee::{nitro, sev, TeeEvidence};
+use qw_tee::{nitro, sev, tdx, TeeEvidence};
 
 use crate::attest::{Attestor, SoftwareAttestor};
 
@@ -40,6 +47,11 @@ pub trait NitroDevice: Send + Sync {
 /// Source of SEV-SNP attestation reports.
 pub trait SnpDevice: Send + Sync {
     fn report(&self, report_data: &[u8; 64], vmpl: u32) -> Result<Vec<u8>, String>;
+}
+
+/// Source of TDX quotes.
+pub trait TdxDevice: Send + Sync {
+    fn quote(&self, report_data: &[u8; 64]) -> Result<Vec<u8>, String>;
 }
 
 /// The enclave's `/dev/nsm`.
@@ -56,6 +68,21 @@ impl SnpDevice for SevGuest {
     fn report(&self, report_data: &[u8; 64], vmpl: u32) -> Result<Vec<u8>, String> {
         qw_tee::collect::sev_snp_report(report_data, vmpl)
     }
+}
+
+/// The guest's configfs-tsm report interface (provider `tdx_guest`).
+pub struct TdxGuest;
+impl TdxDevice for TdxGuest {
+    fn quote(&self, report_data: &[u8; 64]) -> Result<Vec<u8>, String> {
+        qw_tee::collect::tdx_quote(report_data)
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn measurement(name: &str, value: impl Into<String>) -> Measurement {
@@ -206,13 +233,10 @@ impl SevSnpAttestor {
         let parsed = sev::parse_report(&report)?;
         let product = match &vcek {
             Some(v) => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let verdict = sev::verify_report(&report, v, &digest, trust, now).map_err(|e| {
-                    format!("configured VCEK does not verify this guest's report: {e}")
-                })?;
+                let verdict =
+                    sev::verify_report(&report, v, &digest, trust, now()).map_err(|e| {
+                        format!("configured VCEK does not verify this guest's report: {e}")
+                    })?;
                 Some(verdict.product_root)
             }
             None => {
@@ -292,9 +316,128 @@ impl Attestor for SevSnpAttestor {
     }
 }
 
-/// Build the `nitro` / `sev-snp` provider (pinned vendor roots, real devices),
-/// falling back to software attestation when the hardware is unavailable.
-/// `sev_vcek` is a path to the VCEK certificate ("" = none).
+/// The TDX RTMRs folded into the signed measurements: firmware configuration,
+/// boot loader / kernel, and kernel command line / initrd. RTMR3 is left out:
+/// it is meant to be extended at runtime.
+const TDX_SIGNED_RTMRS: [u32; 3] = [0, 1, 2];
+
+/// Intel TDX provider.
+pub struct TdxAttestor {
+    identity: Arc<GatewayIdentity>,
+    device: Box<dyn TdxDevice>,
+    lock: Mutex<()>,
+    mr_td: String,
+    rtmrs: Vec<(u32, String)>,
+    chain: Vec<String>,
+    fmspc: Option<String>,
+    debug: bool,
+}
+
+impl TdxAttestor {
+    /// Get a self-test quote and verify it (against `trust`, at the current
+    /// time) before committing to the TD as the root of trust.
+    pub fn probe(
+        device: Box<dyn TdxDevice>,
+        identity: Arc<GatewayIdentity>,
+        trust: &tdx::TdxTrust,
+        at: i64,
+    ) -> Result<Self, String> {
+        let digest = qw_tpm::sha256(b"quantawatch tdx provider self-test");
+        let mut rd = [0u8; 64];
+        rd[..32].copy_from_slice(&digest);
+        let quote = device.quote(&rd)?;
+        let v = tdx::verify_quote(&quote, &digest, trust, at)
+            .map_err(|e| format!("this TD's quote does not verify: {e}"))?;
+        let rtmrs = TDX_SIGNED_RTMRS
+            .iter()
+            .filter_map(|i| v.rtmr(*i).map(|r| (*i, r.to_string())))
+            .collect();
+        Ok(Self {
+            identity,
+            device,
+            lock: Mutex::new(()),
+            mr_td: v.mr_td.clone(),
+            rtmrs,
+            chain: v.chain.clone(),
+            fmspc: v.fmspc.clone(),
+            debug: v.attributes.debug,
+        })
+    }
+}
+
+impl Attestor for TdxAttestor {
+    fn kind(&self) -> &str {
+        "intel-tdx-ml-dsa-65"
+    }
+    fn algorithm(&self) -> &str {
+        "ML-DSA-65 + Intel TDX DCAP quote (ECDSA P-256)"
+    }
+    fn signer_public_key(&self) -> Vec<u8> {
+        self.identity.public_key_bytes()
+    }
+    fn signer_fingerprint(&self) -> String {
+        self.identity.fingerprint.clone()
+    }
+    fn sign(&self, quote: &[u8]) -> Vec<u8> {
+        self.identity.sign(quote).unwrap_or_default()
+    }
+    fn platform_measurements(&self) -> Vec<Measurement> {
+        let mut m = vec![
+            measurement(qw_tee::MEASUREMENT_PLATFORM, qw_tee::PLATFORM_TDX),
+            measurement(qw_tee::MEASUREMENT_TDX_MRTD, self.mr_td.clone()),
+        ];
+        for (i, v) in &self.rtmrs {
+            m.push(measurement(
+                &format!("{}{i}", qw_tee::MEASUREMENT_TDX_RTMR_PREFIX),
+                v.clone(),
+            ));
+        }
+        m
+    }
+    fn cert_chain(&self) -> Vec<AttestationCert> {
+        Vec::new()
+    }
+    fn note(&self) -> String {
+        format!(
+            "Hardware-rooted: the ML-DSA-65 quote is bound (as REPORT_DATA) to an Intel TDX \
+             quote signed by the Quoting Enclave's attestation key, certified by a PCK \
+             certificate chaining to the Intel SGX Root CA ({}). Pin MRTD and the RTMRs. \
+             The platform's TCB status (Intel PCS TCB Info{}, QE Identity TCB levels, CRLs) \
+             is not evaluated.{}",
+            self.chain.join(" -> "),
+            self.fmspc
+                .as_deref()
+                .map(|f| format!(" for FMSPC {f}"))
+                .unwrap_or_default(),
+            if self.debug {
+                " WARNING: debug TD; the host can read and modify its memory, so the \
+                 attestation proves nothing."
+            } else {
+                ""
+            }
+        )
+    }
+    fn tee_evidence(&self, nonce: &[u8; 32]) -> Option<TeeEvidence> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rd = [0u8; 64];
+        rd[..32].copy_from_slice(nonce);
+        match self.device.quote(&rd) {
+            Ok(q) => Some(TeeEvidence {
+                platform: qw_tee::PLATFORM_TDX.into(),
+                evidence: hex::encode(q),
+                certs: Vec::new(),
+            }),
+            Err(e) => {
+                tracing::error!(error = %e, "TDX quote failed; the CBOM will carry no evidence");
+                None
+            }
+        }
+    }
+}
+
+/// Build the `nitro` / `sev-snp` / `tdx` provider (pinned vendor roots, real
+/// devices), falling back to software attestation when the hardware is
+/// unavailable. `sev_vcek` is a path to the VCEK certificate ("" = none).
 pub fn build(provider: &str, identity: Arc<GatewayIdentity>, sev_vcek: &str) -> Arc<dyn Attestor> {
     let result: Result<Arc<dyn Attestor>, String> = match provider {
         "nitro" => NitroAttestor::probe(Box::new(Nsm), identity.clone(), &nitro::NitroTrust::aws())
@@ -323,6 +466,19 @@ pub fn build(provider: &str, identity: Arc<GatewayIdentity>, sev_vcek: &str) -> 
                 Arc::new(a) as Arc<dyn Attestor>
             })
         }
+        "tdx" => TdxAttestor::probe(
+            Box::new(TdxGuest),
+            identity.clone(),
+            &tdx::TdxTrust::intel(),
+            now(),
+        )
+        .map(|a| {
+            tracing::info!(
+                fmspc = a.fmspc.as_deref().unwrap_or("?"),
+                "Intel TDX attestation enabled (TCB status not evaluated)"
+            );
+            Arc::new(a) as Arc<dyn Attestor>
+        }),
         other => Err(format!("not a TEE provider: {other}")),
     };
     result.unwrap_or_else(|e| {
@@ -342,7 +498,7 @@ pub fn build_attestor_for(
     identity: Arc<GatewayIdentity>,
 ) -> Arc<dyn Attestor> {
     match cfg.provider.as_str() {
-        p @ ("nitro" | "sev-snp") => build(p, identity, &cfg.sev_vcek),
+        p @ ("nitro" | "sev-snp" | "tdx") => build(p, identity, &cfg.sev_vcek),
         p => crate::attest::build_attestor(p, identity, &cfg.tpm_device),
     }
 }
@@ -350,7 +506,7 @@ pub fn build_attestor_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qw_tee::testpki::{self, AmdPki, DocSpec, NitroPki};
+    use qw_tee::testpki::{self, AmdPki, DocSpec, IntelPki, NitroPki, QuoteSpec};
 
     struct FakeNsm(NitroPki);
     impl NitroDevice for FakeNsm {
@@ -377,6 +533,31 @@ mod tests {
             Ok(r)
         }
     }
+
+    struct FakeTdx {
+        pki: IntelPki,
+        debug: bool,
+    }
+    impl TdxDevice for FakeTdx {
+        fn quote(&self, rd: &[u8; 64]) -> Result<Vec<u8>, String> {
+            let mut spec = QuoteSpec::new(*rd);
+            if self.debug {
+                spec.td_attributes |= qw_tee::tdx::TD_ATTR_DEBUG;
+            }
+            Ok(testpki::tdx_quote(&self.pki, &spec))
+        }
+    }
+
+    fn tdx_test_trust(pki: &IntelPki) -> tdx::TdxTrust {
+        tdx::TdxTrust {
+            root_sha256: vec![testpki::sha256(&pki.root)],
+            certs: vec![],
+            qe_mrsigner: testpki::TEST_QE_MRSIGNER,
+            qe_isv_prod_id: tdx::INTEL_TD_QE_ISV_PROD_ID,
+        }
+    }
+
+    const TDX_NOW: i64 = 1_800_000_000;
 
     fn signed_pairs(a: &dyn Attestor) -> Vec<(String, String)> {
         a.platform_measurements()
@@ -457,6 +638,50 @@ mod tests {
     }
 
     #[test]
+    fn tdx_provider_binds_report_data_and_signs_mrtd_and_rtmrs() {
+        let id = Arc::new(GatewayIdentity::generate().unwrap());
+        let pki = testpki::intel_pki();
+        let trust = tdx_test_trust(&pki);
+        let dev = FakeTdx { pki, debug: false };
+        let a = TdxAttestor::probe(Box::new(dev), id, &trust, TDX_NOW).unwrap();
+        assert_eq!(a.kind(), "intel-tdx-ml-dsa-65");
+        assert!(a.note().contains("Test SGX Root CA") && a.note().contains("not evaluated"));
+        assert!(!a.note().contains("WARNING"));
+        let signed = signed_pairs(&a);
+        assert_eq!(signed[0], ("tee-platform".into(), "intel-tdx".into()));
+        assert_eq!(signed[1].0, "tdx-mrtd");
+        assert_eq!(signed.len(), 5); // platform + MRTD + RTMR0/1/2
+        let digest = qw_tpm::sha256(b"some quote payload");
+        let ev = a.tee_evidence(&digest).unwrap();
+        assert!(ev.certs.is_empty());
+        let opts = qw_tee::VerifyOptions {
+            tdx: trust,
+            tdx_at: Some(TDX_NOW),
+            ..Default::default()
+        };
+        let v = qw_tee::verify_evidence(&ev, &digest, &opts);
+        assert!(v.is_ok(), "{v:?}");
+        qw_tee::check_signed_measurements(&signed, Some(&v)).unwrap();
+        assert!(qw_tee::verify_evidence(&ev, &[0; 32], &opts).is_err());
+    }
+
+    #[test]
+    fn tdx_probe_refuses_an_untrusted_root_and_flags_debug_tds() {
+        let id = Arc::new(GatewayIdentity::generate().unwrap());
+        let pki = testpki::intel_pki();
+        let trust = tdx_test_trust(&pki);
+        let dev = FakeTdx { pki, debug: true };
+        let a = TdxAttestor::probe(Box::new(dev), id.clone(), &trust, TDX_NOW).unwrap();
+        assert!(a.note().contains("WARNING: debug TD"));
+        let dev = FakeTdx {
+            pki: testpki::intel_pki(),
+            debug: false,
+        };
+        let r = TdxAttestor::probe(Box::new(dev), id, &tdx::TdxTrust::intel(), TDX_NOW);
+        assert!(r.is_err());
+    }
+
+    #[test]
     fn tee_providers_fall_back_to_software_without_hardware() {
         let id = Arc::new(GatewayIdentity::generate().unwrap());
         // No /dev/nsm or /dev/sev-guest on a test machine.
@@ -469,6 +694,8 @@ mod tests {
             build("sev-snp", id.clone(), "/nonexistent/vcek.pem").kind(),
             "software-ml-dsa-65"
         );
+        // No configfs-tsm TDX provider either.
+        assert_eq!(build("tdx", id.clone(), "").kind(), "software-ml-dsa-65");
         let cfg = crate::config::AttestationConfig {
             provider: "tdx".into(),
             ..Default::default()

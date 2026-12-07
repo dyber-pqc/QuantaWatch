@@ -1,0 +1,181 @@
+name: Live integrations
+
+# Runs the connectors and TEE collectors against real systems
+# (crates/qw-gateway/tests/live.rs):
+#
+# * kubernetes - a real kind cluster on every push to main (no secrets needed).
+# * cloud      - real AWS / Azure / GCP accounts, on demand and weekly, for
+#                whichever providers are configured (see docs/LIVE-TESTING.md):
+#                AWS via GitHub OIDC (vars.QW_LIVE_AWS_ROLE_ARN), GCP via
+#                Workload Identity (vars.QW_LIVE_GCP_WIF_PROVIDER +
+#                vars.QW_LIVE_GCP_SERVICE_ACCOUNT), Azure via a service
+#                principal (secrets.QW_LIVE_AZURE_*).
+# * tee        - on demand, on a self-hosted runner inside an SEV-SNP or TDX
+#                guest labelled qw-sev-snp / qw-tdx.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      cloud:
+        description: Run the cloud-account checks
+        type: boolean
+        default: true
+      tee:
+        description: TEE platform of the self-hosted runner to check
+        type: choice
+        options: [none, sev-snp, tdx]
+        default: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kubernetes:
+    name: Kubernetes (kind)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: live-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            live-${{ runner.os }}-cargo-
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: qw-live
+
+      - name: Seed TLS secrets and a read-only service account
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=rsa.qw-live.test" \
+            -keyout "$t/rsa.key" -out "$t/rsa.crt" 2>/dev/null
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+            -subj "/CN=ecdsa.qw-live.test" -keyout "$t/ec.key" -out "$t/ec.crt" 2>/dev/null
+          kubectl create secret tls qw-live-rsa --cert="$t/rsa.crt" --key="$t/rsa.key"
+          kubectl create secret tls qw-live-ecdsa --cert="$t/ec.crt" --key="$t/ec.key"
+          kubectl create serviceaccount qw-reader
+          kubectl create clusterrole qw-reader --verb=get,list \
+            --resource=secrets,ingresses.networking.k8s.io
+          kubectl create clusterrolebinding qw-reader --clusterrole=qw-reader \
+            --serviceaccount=default:qw-reader
+          echo "KUBE_TOKEN=$(kubectl create token qw-reader --duration=1h)" >> "$GITHUB_ENV"
+          api="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          kubectl config view --minify --raw \
+            -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$t/ca.crt"
+          echo "QW_LIVE_KUBERNETES_ENDPOINTS=$api" >> "$GITHUB_ENV"
+          echo "QW_LIVE_KUBERNETES_TAGS=ca_cert:$t/ca.crt" >> "$GITHUB_ENV"
+
+      - name: Discover from the cluster
+        env:
+          QW_LIVE_CLOUD: kubernetes
+        run: |
+          set -euo pipefail
+          cargo test -p qw-gateway --test live -- --ignored --nocapture live_cloud_connectors \
+            | tee "$RUNNER_TEMP/k8s.log"
+          grep -q "secret:default/qw-live-rsa\|secret:qw-live-rsa" "$RUNNER_TEMP/k8s.log"
+          grep -q "secret:default/qw-live-ecdsa\|secret:qw-live-ecdsa" "$RUNNER_TEMP/k8s.log"
+
+  cloud:
+    name: Cloud accounts
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cloud)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_ROLE: ${{ vars.QW_LIVE_AWS_ROLE_ARN }}
+      GCP_WIF: ${{ vars.QW_LIVE_GCP_WIF_PROVIDER }}
+      AZURE_SET: ${{ secrets.QW_LIVE_AZURE_CLIENT_SECRET != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: AWS temporary credentials (OIDC)
+        if: env.AWS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.QW_LIVE_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.QW_LIVE_AWS_REGION || 'us-east-1' }}
+
+      - name: GCP access token (Workload Identity)
+        id: gcp
+        if: env.GCP_WIF != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.QW_LIVE_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.QW_LIVE_GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - name: Choose providers
+        run: |
+          p=""
+          [ -n "$AWS_ROLE" ] && p="$p,aws"
+          [ -n "$GCP_WIF" ] && p="$p,gcp"
+          [ "$AZURE_SET" = "true" ] && p="$p,azure"
+          p="${p#,}"
+          if [ -z "$p" ]; then
+            echo "::warning::No cloud account is configured for live checks. See docs/LIVE-TESTING.md."
+          fi
+          echo "QW_LIVE_CLOUD=$p" >> "$GITHUB_ENV"
+
+      - name: Discover from the accounts
+        if: env.QW_LIVE_CLOUD != ''
+        env:
+          GCP_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          QW_LIVE_AWS_TAGS: region:${{ vars.QW_LIVE_AWS_REGION || 'us-east-1' }}
+          QW_LIVE_GCP_ENDPOINTS: ${{ vars.QW_LIVE_GCP_ENDPOINTS }}
+          QW_LIVE_GCP_TAGS: ${{ vars.QW_LIVE_GCP_TAGS }}
+          AZURE_TENANT_ID: ${{ secrets.QW_LIVE_AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.QW_LIVE_AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.QW_LIVE_AZURE_CLIENT_SECRET }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.QW_LIVE_AZURE_SUBSCRIPTION_ID }}
+          QW_LIVE_AZURE_ENDPOINTS: ${{ vars.QW_LIVE_AZURE_ENDPOINTS }}
+          QW_LIVE_ALLOW_EMPTY: ${{ vars.QW_LIVE_ALLOW_EMPTY }}
+        run: cargo test -p qw-gateway --test live -- --ignored --nocapture live_cloud_connectors
+
+  tee:
+    name: TEE hardware (${{ inputs.tee }})
+    if: github.event_name == 'workflow_dispatch' && inputs.tee != 'none'
+    runs-on: [self-hosted, linux, "qw-${{ inputs.tee }}"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Build the live checks
+        run: |
+          set -euo pipefail
+          bin="$(cargo test -p qw-gateway --test live --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "live") | .executable' | tail -1)"
+          echo "LIVE_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Collect and verify fresh evidence
+        env:
+          QW_LIVE_TEE: ${{ inputs.tee }}
+        # The attestation devices and configfs-tsm need root.
+        run: sudo -E "$LIVE_BIN" --ignored --nocapture live_tee_evidence
