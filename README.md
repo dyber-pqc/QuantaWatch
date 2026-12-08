@@ -295,17 +295,60 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 
 ## Architecture
 
+![QuantaWatch architecture: AI agents → gateway → LLM providers, with the admin API, dashboard and store behind it](docs/assets/architecture.png)
+
+<details>
+<summary>📟 Plain-text version</summary>
+
+```text
+╔═════════════╗      ╔════════════════════════════════════════════════╗      ╔═════════════════╗
+║ AI agents   ║━━━━━►║ QuantaWatch gateway (:9090)                    ║━━━━━►║ LLM providers   ║
+╚═════════════╝      ║ identity · policy · monitor · resilience       ║      ╚═════════════════╝
+                     ║ tamper-evident audit (ML-DSA-65 + SHA3 chain)  ║
+                     ╚═══════════════════════╤════════════════════════╝
+                                             ┃
+                                             ▼
+                     ╔════════════════════════════════════════════════╗
+                     ║ Admin API + dashboard (:9091 / :3000)          ║
+                     ║ scanners · CBOM · posture · compliance         ║
+                     ║ attack-path graph · remediation · attestation  ║
+                     ╚═══════════════════════╤════════════════════════╝
+                                             ┃
+                                             ▼
+                     ╔════════════════════════════════════════════════╗
+                     ║ SQLite store (per-tenant)                      ║
+                     ║ signed evidence / SIEM export                  ║
+                     ╚════════════════════════════════════════════════╝
 ```
-   AI agents ──▶  QuantaWatch gateway (:9090)  ──▶  LLM providers
-                    │  identity · policy · monitor · resilience
-                    │  tamper-evident audit (ML-DSA-65 + SHA3 chain)
-                    ▼
-                  Admin API + dashboard (:9091 / :3000)
-                    │  scanners · CBOM · posture · compliance
-                    │  attack-path graph · remediation · attestation
-                    ▼
-                  SQLite store (per-tenant)  +  signed evidence / SIEM export
+
+</details>
+
+<details>
+<summary>🧜 Mermaid source</summary>
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Segoe UI, Roboto, Helvetica Neue, Helvetica, Arial, sans-serif","primaryColor":"#2e1065","primaryTextColor":"#fdf4ff","primaryBorderColor":"#f0abfc","lineColor":"#22d3ee","textColor":"#fdf4ff","edgeLabelBackground":"#1e1b4b","clusterBkg":"#140b2e","clusterBorder":"#c084fc","titleColor":"#f5d0fe"},"flowchart":{"curve":"basis","padding":16,"nodeSpacing":45,"rankSpacing":70}}}%%
+flowchart LR
+  n0("🧠 <b>AI agents</b>")
+  n1{{"🛡️ <b>QuantaWatch gateway (:9090)</b><br/>identity · policy · monitor · resilience<br/>tamper-evident audit (ML-DSA-65 + SHA3 chain)"}}
+  n2("🧠 <b>LLM providers</b>")
+  n3("👤 <b>Admin API + dashboard (:9091 / :3000)</b><br/>scanners · CBOM · posture · compliance<br/>attack-path graph · remediation · attestation")
+  n4[("🗄️ <b>SQLite store (per-tenant)</b><br/>signed evidence / SIEM export")]
+  n0 --> n1
+  n1 --> n2
+  n1 --> n3
+  n3 --> n4
+  classDef leaf fill:#2e1065,stroke:#f0abfc,color:#fdf4ff,stroke-width:2px
+  classDef info fill:transparent,stroke:#a855f7,color:#e9d5ff,stroke-dasharray:4 3
+  classDef note fill:#1e1b4b,stroke:#f472b6,color:#fdf4ff,stroke-dasharray:2 2
+  class n0,n1,n2,n3,n4 leaf
+  linkStyle 0 stroke:#22d3ee,stroke-width:2px,color:#fdf4ff
+  linkStyle 1 stroke:#f472b6,stroke-width:2px,color:#fdf4ff
+  linkStyle 2 stroke:#a3e635,stroke-width:2px,color:#fdf4ff
+  linkStyle 3 stroke:#facc15,stroke-width:2px,color:#fdf4ff
 ```
+
+</details>
 
 ### Crates
 
