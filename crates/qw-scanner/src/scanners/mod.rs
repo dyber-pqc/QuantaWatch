@@ -10,6 +10,7 @@ pub mod data_at_rest;
 pub mod dependency;
 pub mod fips;
 pub mod image;
+pub mod jose;
 pub mod keystore;
 pub mod network;
 pub mod oci_registry;

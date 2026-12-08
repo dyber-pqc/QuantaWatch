@@ -1,0 +1,214 @@
+{
+  "value": [
+    {
+      "name": "agw-edge",
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge",
+      "type": "Microsoft.Network/applicationGateways",
+      "location": "westeurope",
+      "etag": "W/\"00000000-0000-0000-0000-000000000001\"",
+      "properties": {
+        "provisioningState": "Succeeded",
+        "operationalState": "Running",
+        "sku": {
+          "name": "WAF_v2",
+          "tier": "WAF_v2"
+        },
+        "defaultPredefinedSslPolicy": "AppGwSslPolicy20220101",
+        "sslPolicy": {
+          "policyType": "Predefined",
+          "policyName": "AppGwSslPolicy20220101S"
+        },
+        "sslCertificates": [
+          {
+            "name": "uploaded-www",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/uploaded-www",
+            "etag": "W/\"1\"",
+            "type": "Microsoft.Network/applicationGateways/sslCertificates",
+            "properties": {
+              "provisioningState": "Succeeded",
+              "publicCertData": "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",
+              "httpListeners": [
+                {
+                  "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/www-https"
+                }
+              ]
+            }
+          },
+          {
+            "name": "kv-api",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/kv-api",
+            "etag": "W/\"1\"",
+            "type": "Microsoft.Network/applicationGateways/sslCertificates",
+            "properties": {
+              "provisioningState": "Succeeded",
+              "keyVaultSecretId": "https://kv-edge.vault.azure.net/secrets/api-cert/",
+              "httpListeners": [
+                {
+                  "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/api-https"
+                }
+              ]
+            }
+          },
+          {
+            "name": "kv-legacy",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/kv-legacy",
+            "etag": "W/\"1\"",
+            "type": "Microsoft.Network/applicationGateways/sslCertificates",
+            "properties": {
+              "provisioningState": "Succeeded",
+              "keyVaultSecretId": "https://kv-locked.vault.azure.net/secrets/legacy-cert/0123456789abcdef0123456789abcdef",
+              "httpListeners": [
+                {
+                  "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/legacy-https"
+                }
+              ]
+            }
+          }
+        ],
+        "trustedRootCertificates": [
+          {
+            "name": "backend-root",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/trustedRootCertificates/backend-root",
+            "etag": "W/\"1\"",
+            "type": "Microsoft.Network/applicationGateways/trustedRootCertificates",
+            "properties": {
+              "provisioningState": "Succeeded",
+              "data": "MIIEJDCCAoygAwIBAgIUU1IWs1typjWeeJZlPqXcAz/1VqswDQYJKoZIhvcNAQELBQAwMjEwMC4GA1UEAwwnUXVhbnRhV2F0Y2ggRml4dHVyZSBSb290IENBIChnZW5lcmF0ZWQpMB4XDTI2MTIwODA3NDcwM1oXDTQ2MTIwMzA3NDcwM1owMjEwMC4GA1UEAwwnUXVhbnRhV2F0Y2ggRml4dHVyZSBSb290IENBIChnZW5lcmF0ZWQpMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAyBZzQIXWRdPjdILtwai0mcnwcLJBL56aFIHQlq+ClUdm/K/N2NVMbLi6w4XJWlXW9tdR9BRF2hG7HGFoP5i0UuykXAPZUuRx6wA+o/Rb4pwPQYr8DxLXMNf8S7EnPJjHefJFc10huII7ZKztndmG68g/DIO4jh4mGR1e+XcPSxG3wfXvnmzhWvpbLxzubZpO0Zyaphudi1cOEu5kGwQNURLuMkd2P0d2e+r5mZo/T95oJtbt5F5jrzA2I1n/iCFVCONQ0xtcSPn2+Kw+9CcqeV0id1puNROkjq2sDZXsi3ssuLpXZY00+axWdrjQ3Y+iusXk9jJk64pzHRhM+cHQm6NN6ahFs2tqN4O388sbqbS93+EzGFOYwfZu+TLBi9s72YV7n+lGBQz9euBuX6XFgZW5jZeBK7I5MAAjXclQ9laat/SJ+6S6wfpEUjf3a/ngBrZ4DaMAIoeo07Umy1b7L+PJevTDEZqEQaLtU4y2za1IogZ8R3h3C65+Vun+kJpxAgMBAAGjMjAwMB0GA1UdDgQWBBTED1cYO2cjNOQLB+g0H/sFay0TXDAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQBK8QKW9sUHOohkun9KWnV5D4LgKl2+FVSP6cCASSdoiBjQakurkmoSroMxU+NbZ3lcTu4KdDRmj/1aRwPA+VaY8nMqMyHK/5G3RFh4OXmUscFOGCRvxoIQ0Z17f/MWij+s/0fUl8oNb6uAVpVkRCxL+3oAd0B1nLr1E3wS1ppz1dtsKto92rJzxi/lwzeCYVp/Iknv2nya04pp1e8FZB6dZgYOVSLgynmUwQRP7cCoLhIC9UsErKMPOGV5cE55TdGJ8Skz3eH8aFmdaZm+MArVWkl+/l3Yb7jadUdg9DEzSBpURueUKkPodJJ+Gng6hlaYzR7+nnpkokdpiMv+YC6mUy/N1yzs503KYwa2vJCzA/HCXoLjnz546qwosEpL1Af0iQPygX7gB3KUQtgwZXd/nPrv45dhgRuzEFL1A5c9dt9VnKrta22GKkB0en6Msnea0Kbj2JaigwRi/qTgc+DAh3f82AZiL4wOcS8HFPHgEcDBqa7vsnkp9UXt3pd+k7A="
+            }
+          }
+        ],
+        "trustedClientCertificates": [
+          {
+            "name": "legacy-client-ca",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/trustedClientCertificates/legacy-client-ca",
+            "etag": "W/\"1\"",
+            "type": "Microsoft.Network/applicationGateways/trustedClientCertificates",
+            "properties": {
+              "provisioningState": "Succeeded",
+              "data": "MIICCTCCAXKgAwIBAgIUKen5mYypWy+tknrq1iVb4GlDiMEwDQYJKoZIhvcNAQEFBQAwJzElMCMGA1UEAwwcTGVnYWN5IENsaWVudCBDQSAoZ2VuZXJhdGVkKTAeFw0yNjEyMDgwNzQ3MDZaFw0zNjEyMDUwNzQ3MDZaMCcxJTAjBgNVBAMMHExlZ2FjeSBDbGllbnQgQ0EgKGdlbmVyYXRlZCkwgZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGBAOTFKYycnRlC+NZCUADBuksa0k8reY9I78LZPm5E7d1H+JxOGx1qXawVcndwcZj7nGkg1WaU6Nktwl0UWdg0+j7/a3fQDhfvw3JGlIZvI0qW8F75uqICdD4zzVKbCPbH5RmIwbW60P91NuFtaLCCTSp8xv0Jy6yyObeLEyyrX3RbAgMBAAGjMjAwMB0GA1UdDgQWBBSXv+8Qw/o0KGWifuCvLICFb0sRxzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBBQUAA4GBAIvYzzUvvY7VhTIFX70i+PKOqpVpmnX6VJvULo9qTa+t4b+SoTFgymP07UNPGg8E6KnOxqfB0y+/GZzPgX4qgbAb6dMp1v0pi/cNlaaFfg/ETPfQZq5WXjBai5Pdr1wQ30s+IT5Gg2Y0say6EqTlblbmHjawnNlsceEuOH/wc/au",
+              "clientCertIssuerDN": "CN=Legacy Client CA (generated)"
+            }
+          }
+        ],
+        "frontendPorts": [
+          {
+            "name": "p443",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p443",
+            "properties": {
+              "port": 443
+            }
+          },
+          {
+            "name": "p8443",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p8443",
+            "properties": {
+              "port": 8443
+            }
+          },
+          {
+            "name": "p80",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p80",
+            "properties": {
+              "port": 80
+            }
+          }
+        ],
+        "sslProfiles": [
+          {
+            "name": "mtls",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslProfiles/mtls",
+            "properties": {
+              "sslPolicy": {
+                "policyType": "CustomV2",
+                "minProtocolVersion": "TLSv1_3"
+              },
+              "clientAuthConfiguration": {
+                "verifyClientCertIssuerDN": true
+              },
+              "trustedClientCertificates": [
+                {
+                  "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/trustedClientCertificates/legacy-client-ca"
+                }
+              ]
+            }
+          }
+        ],
+        "httpListeners": [
+          {
+            "name": "www-https",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/www-https",
+            "properties": {
+              "protocol": "Https",
+              "hostNames": [
+                "www.example.com"
+              ],
+              "frontendPort": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p443"
+              },
+              "sslCertificate": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/uploaded-www"
+              }
+            }
+          },
+          {
+            "name": "api-https",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/api-https",
+            "properties": {
+              "protocol": "Https",
+              "hostName": "api.example.com",
+              "frontendPort": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p8443"
+              },
+              "sslCertificate": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/kv-api"
+              },
+              "sslProfile": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslProfiles/mtls"
+              }
+            }
+          },
+          {
+            "name": "legacy-https",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/legacy-https",
+            "properties": {
+              "protocol": "Https",
+              "hostName": "legacy.example.com",
+              "frontendPort": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p443"
+              },
+              "sslCertificate": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/sslCertificates/kv-legacy"
+              }
+            }
+          },
+          {
+            "name": "www-http",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/httpListeners/www-http",
+            "properties": {
+              "protocol": "Http",
+              "frontendPort": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/frontendPorts/p80"
+              }
+            }
+          }
+        ],
+        "backendHttpSettingsCollection": [
+          {
+            "name": "backend-tls",
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/backendHttpSettingsCollection/backend-tls",
+            "properties": {
+              "protocol": "Https",
+              "port": 443,
+              "trustedRootCertificates": [
+                {
+                  "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-edge/providers/Microsoft.Network/applicationGateways/agw-edge/trustedRootCertificates/backend-root"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "nextLink": null
+}

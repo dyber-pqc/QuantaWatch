@@ -144,6 +144,31 @@ baseline accepts at the observed stage with partial coverage).
 | `VPN gateway <name> · IKE` (`ike`) | hardware devices of class `vpn_gateway`; IPsec/IKE protocol findings | `service` |
 | `QuantaWatch PKI CA … · X.509 issuance` (`x509-issuance`) | certificates issued by the built-in PKI | `service` |
 | `Vault PKI mount … · key management` (`pki-management`) | `vault_pki` connector roles and issuers | `management` |
+| `<issuer> · OIDC / JOSE` (`jose`) | an OpenID Connect issuer the `jose` scanner read (`scanner.jose.issuers`, `qw scan oidc <issuer>`): every algorithm its discovery document advertises (`id_token_signing_alg_values_supported` and the other `*_alg_values_supported` / `*_enc_values_supported` lists) and the keys its JWKS publishes | `service` (roles `issuer` / `relying-party`) |
+
+A `jose` interface answers the JOSE jobs only: JWS signing (or MAC) is
+`entity-authentication`, `data-integrity` and `non-repudiation`; key
+establishment and encryption are served only when the issuer advertises JWE
+algorithms, and otherwise `keyExchange` / `encryption` are the literal `none`.
+An HMAC-only issuer states its MACs as `authentication`. Algorithms are
+`negotiationControl` "issuer-selected per token" (the `alg` header) and
+`coexistence = simultaneous` (a JWKS holds several keys side by side). JOSE
+identifiers resolve through the CBOM catalog (`RS256` → `SHA256withRSA`,
+`PS*` → `RSASSA-PSS`, `ES256/384/512` → `ECDSA-P256/P384/P521`, `EdDSA` →
+`Ed25519`, `HS*` → `HMAC-SHA*`, `RSA-OAEP*` → `RSAES-OAEP`, `RSA1_5` →
+`RSAES-PKCS1-v1_5`, `A*KW` → `AES-*-KW`, `ML-DSA-44/65/87` and `ML-KEM-*`
+from the IETF drafts). `alg: none` is a High finding, never a component.
+JWKS files, saved discovery documents, library configuration and literal JWTs
+found in code are inventory (algorithm and key components with `code`
+sightings), not interfaces: a file says what a service may use, not where it
+answers.
+
+Azure Application Gateway certificates (connector `azure`, source
+`azure-app-gateway`) are certificate components carrying the public-key
+algorithm and size, signature algorithm, expiry and SHA-256 fingerprints, read
+from each certificate's `publicCertData` (PKCS#7) or, for a `keyVaultSecretId`
+reference, from the vault's certificate API; the gateway's TLS policies are
+protocol configurations, as for load balancers.
 
 ### The six questions
 
@@ -166,6 +191,29 @@ unknowns honestly does not conform. How each stated answer is known is in
 recorded as `quantawatch:interface:candidateProvider` but never asserted as the
 implementation. Operators can declare the implementation with an `assets:` (or
 CMDB) tag `implementation:<package URL>` on the asset at that address.
+
+**The implementing library: declared, measured or inferred.** Every interface
+whose implementation is known in any way carries
+`quantawatch:interface:implementation` (`<name> <version>`),
+`quantawatch:interface:implementationConfidence` and
+`quantawatch:interface:implementationSource`. The confidence decides what is
+stated to a profile (rule I9, `implementationPurl`):
+
+| confidence | from | `implementationPurl` |
+|---|---|---|
+| `declared` (always wins) | the operator's `implementation:<purl>` tag, or a library that `provides` the interface (an imported vendor CBOM) | stated, through the `provides` edge (K9) |
+| `measured` | evidence *at* the interface: the SSH identification string an SSH scan received (`ssh-banner`), the `sshd` version or SSH probe banner the host agent read (`host-agent:sshd`, `host-agent:ssh-probe`), the TLS library the listening process has loaded (agent `listeners[].tlsLibrary`, `host-agent:process-modules`) | stated directly as `pkic:profile:implementationPurl`: the evidence's purl, else the inventory's purl for that library on the host, else `pkg:generic/<name>@<version>`; `quantawatch:basis:implementationPurl` says which measurement |
+| `inferred` | exactly one relevant library next to the interface: a TLS library (for TLS; an SSH implementation for SSH; strongSwan / Libreswan for IKE) the cryptolib / binary / host-agent reports place on the same host (`co-located:<source>`), the image or source tree an `assets:` tag `image:<ref>` / `source:<path>` links to the address (`artifact:<ref>`), the runtimes of the container that publishes the port (`host-agent:container-runtime`) or of the runtime the listening process is (`host-agent:process-runtime`), and the host's TLS-library runtimes (`host-agent:runtimes`) | **not stated**: the `pkic:profile:disclosure:implementationPurl = unknown` marker stays, and I9 reports it as not stated; `quantawatch:basis:implementation` lists the evidence |
+| `unknown` | no evidence, or several different candidates at the strongest level (`quantawatch:basis:implementation` names them: "2 inferred candidates, none asserted …") | not stated |
+
+A measured implementation the library knowledge base knows informs Q1–Q3 like a
+declared one (and Q5 looks it up); an inferred one informs them only as answers
+marked "co-located library, inferred". TLS servers expose no reliable stack
+fingerprint on the wire, so a TLS scan alone never measures the implementation.
+Agent evidence is keyed by the hostname the agent reports: it meets a scanned
+interface only when the scan addressed the host by that name. The Interfaces
+view and its CSV show `implementation` and `implementation_confidence`; a
+third-party CBOM's `implementationPurl` reads as `stated`.
 
 **Ownership.** Interface records carry the same context facts as every other
 asset — `quantawatch:owner`, `application`, `businessService`, `criticality`,
@@ -287,6 +335,9 @@ the verdicts.
   dependency edge a rule reads, the provides edge, the lifecycle phase; checked
   against `pqc-migration`, `deployment-disclosure` and
   `pkic-pqc-migration-extended`); unknowns are explicit; judgements are dated
-  annotations dropped by facts-only; byte-stable output; diff and merge.
+  annotations dropped by facts-only; byte-stable output; diff and merge;
+  implementations declared / measured / inferred / ambiguous / unknown, with
+  only declared and measured ones stating `implementationPurl`; an OIDC issuer
+  as a `jose` interface.
 - `tests/cyclonedx_schema.rs`: documents with interface records and a subject
   validate against the official CycloneDX 1.6 schema.

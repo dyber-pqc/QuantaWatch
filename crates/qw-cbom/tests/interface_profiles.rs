@@ -835,3 +835,275 @@ fn register_outcomes_use_dated_wording_only_with_the_index() {
         .get("moduleValidationScheme")
         .is_none_or(|b| !b.contains("not listed")));
 }
+
+/// A TLS interface per host, each with different implementation evidence.
+fn implementation_bom() -> CryptoBom {
+    use qw_cbom::interfaces::{ImplementationConfidence, ImplementationEvidence};
+    let mut b = CbomBuilder::new();
+    let mut f = Vec::new();
+    for (i, h) in ["web-1", "web-2", "web-3", "web-4", "web-5", "web-6"]
+        .iter()
+        .enumerate()
+    {
+        f.extend(tls_findings(
+            &format!("{h}:443"),
+            "X25519",
+            PqcStatus::ClassicalSecure,
+            &format!("{i:02}").repeat(32),
+        ));
+    }
+    b.ingest_scan_results(&scan(f));
+    let lib = |b: &mut CbomBuilder, name: &str, version: &str, at: &str| {
+        b.inventory_mut().add_library(
+            &LibraryFacts {
+                name: name.into(),
+                version: Some(version.into()),
+                ecosystem: None,
+                purl: None,
+            },
+            &Sighting::new("host-agent", "agent", at, "instrumentation", 0.9),
+        )
+    };
+    // web-2: one TLS library on the host (a host agent's library report).
+    lib(&mut b, "openssl", "3.0.13", "host://web-2/crypto_library");
+    // web-3: two different TLS libraries on the host.
+    lib(&mut b, "openssl", "3.0.13", "host://web-3/crypto_library");
+    lib(&mut b, "gnutls", "3.8.3", "host://web-3/crypto_library");
+    // web-4: runs an image the image scanner found rustls in.
+    lib(
+        &mut b,
+        "rustls",
+        "0.23.12",
+        "registry.example/edge:2!/app/server",
+    );
+    // web-6: the operator's tag names BoringSSL.
+    let boring = lib(
+        &mut b,
+        "boringssl",
+        "0.20250101",
+        "host://build/crypto_library",
+    );
+    let measured = |loc: &str, name: &str, version: &str| ImplementationEvidence {
+        location: loc.into(),
+        name: name.into(),
+        version: Some(version.into()),
+        purl: None,
+        confidence: ImplementationConfidence::Measured,
+        source: "host-agent:process-modules".into(),
+        basis: format!("the listening process has {name} {version} loaded"),
+    };
+    b.set_interface_context(InterfaceContext {
+        subject: Some(subject()),
+        implementations: BTreeMap::from([("web-6:443".to_string(), boring)]),
+        implementation_evidence: vec![
+            measured("web-1:443", "OpenSSL", "3.0.13"),
+            measured("web-6:443", "OpenSSL", "3.0.13"),
+        ],
+        artifacts: BTreeMap::from([(
+            "web-4:443".to_string(),
+            vec!["registry.example/edge:2".to_string()],
+        )]),
+        today: chrono::NaiveDate::from_ymd_opt(2026, 12, 1),
+        ..Default::default()
+    });
+    let mut bom = b.build("fp-test");
+    make_deterministic(&mut bom);
+    bom
+}
+
+#[test]
+fn implementations_are_declared_measured_or_inferred_never_guessed() {
+    let doc = implementation_bom().to_cyclonedx_value();
+    let rows = rows(&doc);
+    let row = |h: &str| {
+        rows.iter()
+            .find(|r| r.bom_ref == format!("interface/tls/{h}-443"))
+            .unwrap_or_else(|| panic!("no interface for {h}"))
+    };
+    let purl_stated = |h: &str| {
+        !row(h)
+            .not_stated
+            .contains(&"implementationPurl".to_string())
+    };
+    let ifaces = profile::extract_interfaces(&doc);
+    let purl = |h: &str| {
+        ifaces
+            .iter()
+            .find(|i| i.id == format!("interface/tls/{h}-443"))
+            .and_then(|i| i.text("implementationPurl"))
+    };
+
+    // Measured at the interface: stated, with a generic package URL.
+    let r = row("web-1");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("OpenSSL 3.0.13", "measured")
+    );
+    assert_eq!(
+        r.implementation_source.as_deref(),
+        Some("host-agent:process-modules")
+    );
+    assert!(purl_stated("web-1"));
+    assert_eq!(purl("web-1").as_deref(), Some("pkg:generic/openssl@3.0.13"));
+    assert!(r.basis["implementationPurl"].starts_with("measured"));
+    // A measured library is as good as a declared one for the knowledge base.
+    assert_eq!(r.enablement, "software-update");
+
+    // One TLS library on the same host: inferred, not stated.
+    let r = row("web-2");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("openssl 3.0.13", "inferred")
+    );
+    assert!(r
+        .implementation_source
+        .as_deref()
+        .unwrap()
+        .starts_with("co-located:"));
+    assert!(!purl_stated("web-2"));
+    assert_eq!(purl("web-2"), None);
+
+    // Two candidates: nothing asserted, the reason recorded.
+    let r = row("web-3");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("unknown", "unknown")
+    );
+    assert!(r.basis["implementation"].contains("none asserted"));
+    assert!(r.basis["implementation"].contains("gnutls"));
+    assert!(!purl_stated("web-3"));
+
+    // A library in the image the interface runs: inferred.
+    let r = row("web-4");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("rustls 0.23.12", "inferred")
+    );
+    assert_eq!(
+        r.implementation_source.as_deref(),
+        Some("artifact:registry.example/edge:2")
+    );
+
+    // No evidence: unknown, and said so.
+    let r = row("web-5");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("unknown", "unknown")
+    );
+    assert!(!r.basis.contains_key("implementation"));
+    assert!(!purl_stated("web-5"));
+
+    // An explicit tag wins over a measurement.
+    let r = row("web-6");
+    assert_eq!(
+        (
+            r.implementation.as_str(),
+            r.implementation_confidence.as_str()
+        ),
+        ("boringssl 0.20250101", "declared")
+    );
+    assert_eq!(
+        r.implementation_source.as_deref(),
+        Some("implementation-tag")
+    );
+    assert!(purl_stated("web-6"));
+
+    // The CSV carries the value and its confidence.
+    let csv = qw_cbom::interfaces::rows_to_csv(&rows);
+    assert!(csv
+        .lines()
+        .next()
+        .unwrap()
+        .contains("implementation,implementation_confidence"));
+    assert!(csv.contains("OpenSSL 3.0.13,measured"));
+}
+
+#[test]
+fn oidc_issuers_are_jose_interfaces() {
+    let issuer = "https://login.example.com";
+    let jose = |name: &str, alg: &str, meta: &[(&str, &str)]| {
+        let mut m = vec![("source", "oidc-issuer"), ("analysis", "jose")];
+        m.extend_from_slice(meta);
+        finding(
+            CryptoAssetType::CryptoLibrary,
+            name,
+            Some(alg),
+            "oidc_issuer",
+            issuer,
+            "jose",
+            PqcStatus::ClassicalSecure,
+            &m,
+        )
+    };
+    let key = finding(
+        CryptoAssetType::SigningKey,
+        "JWKS key RSA-2048",
+        Some("RSA-2048"),
+        "oidc_issuer",
+        issuer,
+        "jose",
+        PqcStatus::ClassicalSecure,
+        &[
+            ("source", "oidc-issuer"),
+            ("key_id", "jwk-thumbprint:abc"),
+            ("key_type", "public-key"),
+        ],
+    );
+    let mut b = CbomBuilder::new();
+    b.set_crypto_policy(default_policy());
+    b.ingest_scan_results(&scan(vec![
+        jose("id_token RS256", "SHA256withRSA", &[("jose_alg", "RS256")]),
+        jose("id_token ES256", "ECDSA-P256", &[("jose_alg", "ES256")]),
+        key,
+    ]));
+    b.set_interface_context(InterfaceContext {
+        subject: Some(subject()),
+        today: chrono::NaiveDate::from_ymd_opt(2026, 12, 1),
+        ..Default::default()
+    });
+    let doc = b.build("fp-test").to_cyclonedx_value();
+    let rows = rows(&doc);
+    let r = rows
+        .iter()
+        .find(|r| r.kind == "jose")
+        .expect("a JOSE interface for the issuer");
+    assert_eq!(r.protocol.as_deref(), Some("OIDC"));
+    assert_eq!(r.interface_type, "service");
+    assert_eq!(r.endpoints, vec![issuer.to_string()]);
+    let auth = r
+        .algorithms
+        .get("authentication")
+        .cloned()
+        .unwrap_or_default();
+    assert!(auth.contains(&"SHA256withRSA".to_string()), "{auth:?}");
+    assert!(auth.contains(&"ECDSA-P256".to_string()), "{auth:?}");
+    // JWS only: no key establishment or encryption, and said so.
+    assert_eq!(r.key_exchange, "not-applicable");
+    assert_eq!(
+        r.algorithms.get("key-establishment"),
+        Some(&vec!["none".to_string()])
+    );
+    assert_eq!(r.authentication, "unknown");
+    assert_eq!(r.coexistence, "simultaneous");
+    assert!(
+        r.key_types.iter().any(|k| k.starts_with("RSA")),
+        "{:?}",
+        r.key_types
+    );
+    assert_eq!(r.next_step.as_deref(), Some("investigate"));
+}

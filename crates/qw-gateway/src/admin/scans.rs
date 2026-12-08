@@ -65,6 +65,8 @@ pub async fn trigger_scan(
             "keystore" => ScanTarget::keystore(&input.address),
             "model" | "ai_model" | "models" => ScanTarget::model_path(&input.address),
             "ai_endpoint" | "ai" | "mcp" => ScanTarget::ai_endpoint(&input.address),
+            "jose" | "jwt" => ScanTarget::code_directory(&input.address),
+            "oidc" | "issuer" | "oidc_issuer" => ScanTarget::oidc_issuer(&input.address),
             _ => {
                 tracing::warn!(target_type = %input.target_type, "Unknown target type");
                 continue;

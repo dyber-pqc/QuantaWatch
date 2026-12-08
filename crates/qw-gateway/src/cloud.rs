@@ -1,7 +1,8 @@
 //! Agentless cloud connectors — discover cryptographic assets directly from
 //! cloud provider APIs: AWS (KMS, ACM, Private CA, ELBv2 listeners, CloudFront
-//! distributions) via SigV4, Azure (Key Vault, Application Gateway listeners)
-//! via OAuth, GCP (Cloud KMS, load-balancer SSL policies and target proxies).
+//! distributions) via SigV4, Azure (Key Vault, Application Gateway listeners
+//! and the certificates they hold) via OAuth, GCP (Cloud KMS, load-balancer
+//! SSL policies and target proxies).
 //!
 //! Network calls are thin; parsing and PQC classification live in pure
 //! functions (`*_pqc`, `*_rows`) unit-tested against fixtures shaped like the
@@ -1983,10 +1984,19 @@ async fn discover_azure_key_vault(
     out
 }
 
-/// Application Gateways in a subscription, via ARM.
+/// Application Gateways in a subscription, via ARM, with the key algorithm,
+/// size / curve, signature algorithm and expiry of every certificate they
+/// hold: listener certificates (`sslCertificates`), backend trusted roots
+/// (`trustedRootCertificates`) and mTLS client CAs
+/// (`trustedClientCertificates`).
 ///
 /// RBAC: `Microsoft.Network/applicationGateways/read` at subscription (or
-/// resource-group) scope; the built-in **Reader** role is sufficient.
+/// resource-group) scope; the built-in **Reader** role is sufficient. A
+/// listener certificate kept in Key Vault (`keyVaultSecretId`) is read from
+/// the vault's *certificate* object (its public part only, never the
+/// secret), which needs `Microsoft.KeyVault/vaults/certificates/read` on that
+/// vault (e.g. "Key Vault Certificate User", or a `get` certificate access
+/// policy). Without it the certificate row says so instead of guessing.
 async fn discover_azure_appgw(
     client: &reqwest::Client,
     tenant: &str,
@@ -2007,7 +2017,7 @@ async fn discover_azure_appgw(
         tracing::warn!(connector = %c.name, "Azure Resource Manager token acquisition failed");
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut pages = Vec::new();
     let mut url = Some(format!(
         "https://management.azure.com/subscriptions/{}/providers/Microsoft.Network/applicationGateways?api-version=2024-05-01",
         urlencode(subscription.trim())
@@ -2031,14 +2041,242 @@ async fn discover_azure_appgw(
         let Ok(json) = r.json::<serde_json::Value>().await else {
             break;
         };
-        out.extend(appgw_listener_rows(&json, c));
         // Only follow ARM's own nextLink, so the bearer token never leaves ARM.
         url = json["nextLink"]
             .as_str()
             .filter(|n| n.starts_with("https://management.azure.com/"))
             .map(str::to_string);
+        pages.push(json);
     }
-    out
+
+    // Key Vault-referenced listener certificates: their public part, with
+    // one vault token (the Key Vault connector's scope) for the whole run.
+    let mut kv: std::collections::HashMap<String, KvCert> = Default::default();
+    let secret_ids: std::collections::BTreeSet<String> =
+        pages.iter().flat_map(appgw_keyvault_secret_ids).collect();
+    let mut kv_token: Option<Option<String>> = None;
+    for sid in secret_ids {
+        let outcome = match keyvault_certificate_url(&sid) {
+            Err(why) => KvCert::Unavailable(why),
+            Ok(cert_url) => {
+                if kv_token.is_none() {
+                    kv_token = Some(
+                        azure_token(
+                            client,
+                            tenant,
+                            cid,
+                            secret,
+                            "https://vault.azure.net/.default",
+                        )
+                        .await,
+                    );
+                }
+                match kv_token.as_ref().and_then(|t| t.as_deref()) {
+                    None => KvCert::Unavailable(
+                        "no Key Vault token for the connector's credentials".into(),
+                    ),
+                    Some(t) => fetch_keyvault_certificate(client, t, &cert_url).await,
+                }
+            }
+        };
+        if let KvCert::Unavailable(why) = &outcome {
+            tracing::warn!(connector = %c.name, secret_id = %sid, reason = %why, "Key Vault certificate not readable");
+        }
+        kv.insert(sid, outcome);
+    }
+
+    pages.iter().flat_map(|p| appgw_rows(p, c, &kv)).collect()
+}
+
+/// A Key Vault certificate read for an Application Gateway listener: the
+/// data-plane `GET certificates/{name}` body, or why it could not be read.
+#[derive(Debug, Clone)]
+pub(crate) enum KvCert {
+    Read(serde_json::Value),
+    Unavailable(String),
+}
+
+/// Key Vault hosts the connector sends its vault token to (Azure public
+/// cloud, the scope it requests). Anything else is reported, not fetched.
+const KEYVAULT_HOST_SUFFIX: &str = ".vault.azure.net";
+
+/// The certificate object behind an Application Gateway `keyVaultSecretId`:
+/// `https://kv.vault.azure.net/secrets/name[/version]` ->
+/// `https://kv.vault.azure.net/certificates/name[/version]?api-version=7.4`
+/// (a Key Vault certificate's secret and certificate share name and version).
+pub(crate) fn keyvault_certificate_url(secret_id: &str) -> Result<String, String> {
+    let rest = secret_id
+        .trim()
+        .strip_prefix("https://")
+        .ok_or_else(|| "keyVaultSecretId is not an https URL".to_string())?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.to_ascii_lowercase();
+    let label = host.strip_suffix(KEYVAULT_HOST_SUFFIX).unwrap_or("");
+    if label.is_empty() || label.contains(['.', '@', ':']) {
+        return Err(format!(
+            "vault host {host} is not an Azure public-cloud Key Vault (*{KEYVAULT_HOST_SUFFIX}); not fetched"
+        ));
+    }
+    let parts: Vec<&str> = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let ok = |s: &str| {
+        !s.is_empty() && s.len() <= 127 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    match parts.as_slice() {
+        ["secrets", name] if ok(name) => Ok(format!(
+            "https://{host}/certificates/{name}?api-version=7.4"
+        )),
+        ["secrets", name, version] if ok(name) && ok(version) => Ok(format!(
+            "https://{host}/certificates/{name}/{version}?api-version=7.4"
+        )),
+        _ => Err("keyVaultSecretId is not a Key Vault secret identifier".into()),
+    }
+}
+
+async fn fetch_keyvault_certificate(client: &reqwest::Client, token: &str, url: &str) -> KvCert {
+    let r = match client
+        .get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return KvCert::Unavailable(format!("Key Vault unreachable: {e}")),
+    };
+    let status = r.status();
+    if !status.is_success() {
+        return KvCert::Unavailable(keyvault_status_reason(status.as_u16()));
+    }
+    match r.json::<serde_json::Value>().await {
+        Ok(j) => KvCert::Read(j),
+        Err(_) => KvCert::Unavailable("Key Vault answered with a non-JSON body".into()),
+    }
+}
+
+/// What a Key Vault status code means for reading a certificate.
+pub(crate) fn keyvault_status_reason(status: u16) -> String {
+    match status {
+        401 | 403 => format!(
+            "Key Vault denied the read (HTTP {status}): the connector's identity lacks \
+             Microsoft.KeyVault/vaults/certificates/read (or a 'get' certificate access \
+             policy) on this vault"
+        ),
+        404 => "Key Vault has no certificate object for this secret (HTTP 404): a PFX stored \
+                as a plain secret has no public part QuantaWatch can read without the secret"
+            .into(),
+        s => format!("Key Vault returned HTTP {s}"),
+    }
+}
+
+/// Every `keyVaultSecretId` an ARM `applicationGateways` page references.
+fn appgw_keyvault_secret_ids(json: &serde_json::Value) -> Vec<String> {
+    json["value"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|gw| {
+            gw["properties"]["sslCertificates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|c| c["properties"]["keyVaultSecretId"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// A certificate read from an Application Gateway (or the Key Vault behind
+/// it), classified.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AppGwCert {
+    /// Signature algorithm (OID-resolved, e.g. `RSA-SHA256`).
+    pub signature: String,
+    /// Public-key algorithm, curve-qualified (`ECDSA P-256`, `RSA`).
+    pub key: String,
+    /// RSA modulus size, or the curve's field size for EC keys.
+    pub key_bits: Option<u32>,
+    pub not_after: Option<String>,
+    pub subject: String,
+    pub pqc: PqcStatus,
+    /// Identity tags (`cert_sha256:`, `spki_sha256:`).
+    pub ids: Vec<String>,
+    /// A CA certificate (issues another certificate in the same bag, or is
+    /// self-signed in a multi-certificate bag).
+    pub ca: bool,
+}
+
+/// Classify every certificate in an Application Gateway blob (base64 PKCS#7
+/// `publicCertData`, base64 DER `data`, or a Key Vault `cer`).
+pub(crate) fn appgw_certs_from_b64(b64: &str) -> Vec<AppGwCert> {
+    let compact: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(compact.as_bytes()) else {
+        return Vec::new();
+    };
+    let ders = qw_scanner::certinfo::certificates_in(&bytes);
+    let parsed: Vec<(String, String)> = ders.iter().filter_map(|d| x509_names(d)).collect();
+    ders.iter()
+        .filter_map(|der| {
+            let summary = qw_scanner::classify_cert(der)?;
+            let m = qw_scanner::certinfo::cert_metadata(der);
+            use qw_scanner::certinfo::meta;
+            let key = m
+                .get(meta::PUBLIC_KEY_ALGORITHM)
+                .cloned()
+                .unwrap_or_else(|| "unknown".into());
+            let key_bits = m
+                .get(meta::PUBLIC_KEY_BITS)
+                .and_then(|b| b.parse().ok())
+                .or_else(|| curve_bits(&key));
+            let (subject, issuer) = x509_names(der).unwrap_or_default();
+            // CA: it issued another certificate in the bag, or it is the
+            // self-signed top of a multi-certificate bag.
+            let issues_other = parsed.iter().any(|(s, i)| *i == subject && *s != subject);
+            let ca = issues_other || (ders.len() > 1 && subject == issuer);
+            let ids = [meta::CERT_SHA256, meta::SPKI_SHA256]
+                .iter()
+                .filter_map(|k| m.get(*k).map(|v| format!("{k}:{v}")))
+                .collect();
+            Some(AppGwCert {
+                signature: summary.algorithm,
+                key,
+                key_bits,
+                not_after: m.get(meta::NOT_AFTER).cloned(),
+                subject,
+                pqc: summary.pqc_status,
+                ids,
+                ca,
+            })
+        })
+        .collect()
+}
+
+/// `(subject, issuer)` of a DER certificate.
+fn x509_names(der: &[u8]) -> Option<(String, String)> {
+    let m = qw_scanner::certinfo::cert_metadata(der);
+    use qw_scanner::certinfo::meta;
+    Some((m.get(meta::SUBJECT)?.clone(), m.get(meta::ISSUER)?.clone()))
+}
+
+/// Field size of a named curve in a resolved key algorithm (`ECDSA P-384`).
+fn curve_bits(key: &str) -> Option<u32> {
+    let k = key.to_ascii_uppercase();
+    [
+        ("P-256", 256),
+        ("P-384", 384),
+        ("P-521", 521),
+        ("SECP256K1", 256),
+        ("ED25519", 256),
+        ("ED448", 448),
+    ]
+    .iter()
+    .find(|(n, _)| k.contains(n))
+    .map(|(_, b)| *b)
 }
 
 /// Classify an Application Gateway `sslPolicy` (gateway-wide or from an SSL
@@ -2132,20 +2370,228 @@ pub fn appgw_policy_pqc(
     (s, t, format!("default:{n}"))
 }
 
-/// One row per HTTPS listener from an ARM `applicationGateways` list page,
-/// classified by its effective policy (listener SSL profile, else gateway).
-fn appgw_listener_rows(json: &serde_json::Value, c: &ConnectorConfig) -> Vec<AssetRow> {
-    fn by_id<'a>(
-        props: &'a serde_json::Value,
-        list: &str,
-        id: Option<&str>,
-    ) -> Option<&'a serde_json::Value> {
-        let id = id?;
-        props[list]
-            .as_array()?
-            .iter()
-            .find(|x| x["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(id)))
+fn appgw_by_id<'a>(
+    props: &'a serde_json::Value,
+    list: &str,
+    id: Option<&str>,
+) -> Option<&'a serde_json::Value> {
+    let id = id?;
+    props[list]
+        .as_array()?
+        .iter()
+        .find(|x| x["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(id)))
+}
+
+/// The certificates behind one Application Gateway certificate entry, or
+/// why their key algorithms cannot be read.
+fn appgw_cert_entry(
+    entry: &serde_json::Value,
+    kv: &std::collections::HashMap<String, KvCert>,
+) -> Result<Vec<AppGwCert>, String> {
+    let p = &entry["properties"];
+    if let Some(sid) = p["keyVaultSecretId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return match kv.get(sid) {
+            Some(KvCert::Read(j)) => {
+                let certs = j["cer"]
+                    .as_str()
+                    .map(appgw_certs_from_b64)
+                    .unwrap_or_default();
+                if certs.is_empty() {
+                    Err("Key Vault certificate has no parsable public part (cer)".into())
+                } else {
+                    Ok(certs)
+                }
+            }
+            Some(KvCert::Unavailable(why)) => Err(why.clone()),
+            None => Err("Key Vault certificate not fetched".into()),
+        };
     }
+    // Listener certificates carry `publicCertData` (base64 PKCS#7); trusted
+    // root / client certificates carry `data` (base64 DER or PKCS#7).
+    let blob = p["publicCertData"]
+        .as_str()
+        .or_else(|| p["data"].as_str())
+        .filter(|s| !s.trim().is_empty());
+    match blob {
+        None => Err("the ARM response carries no certificate data for this entry".into()),
+        Some(b) => {
+            let certs = appgw_certs_from_b64(b);
+            if certs.is_empty() {
+                Err("certificate data did not parse as PKCS#7 or X.509".into())
+            } else {
+                Ok(certs)
+            }
+        }
+    }
+}
+
+/// The leaf of a certificate bag: the first non-CA certificate, else the
+/// first one.
+fn appgw_leaf(certs: &[AppGwCert]) -> Option<&AppGwCert> {
+    certs.iter().find(|c| !c.ca).or_else(|| certs.first())
+}
+
+/// Rows for one ARM `applicationGateways` list page: one per HTTPS listener
+/// ([`appgw_listener_rows`]) and one per certificate the gateway holds
+/// ([`appgw_certificate_rows`]).
+fn appgw_rows(
+    json: &serde_json::Value,
+    c: &ConnectorConfig,
+    kv: &std::collections::HashMap<String, KvCert>,
+) -> Vec<AssetRow> {
+    let mut out = appgw_listener_rows(json, c, kv);
+    out.extend(appgw_certificate_rows(json, c, kv));
+    out
+}
+
+/// One `certificate` row per certificate an Application Gateway holds —
+/// listener certificates (`role:listener`, uploaded PKCS#7 or Key Vault),
+/// backend trusted roots (`role:trusted-root`) and mTLS client CAs
+/// (`role:trusted-client`) — with key algorithm, size / curve, signature
+/// algorithm, expiry and fingerprints. A certificate whose public part
+/// cannot be read gets one row saying why (`key-algorithm:unavailable`,
+/// `cert-read:<reason>`), never a guess.
+fn appgw_certificate_rows(
+    json: &serde_json::Value,
+    c: &ConnectorConfig,
+    kv: &std::collections::HashMap<String, KvCert>,
+) -> Vec<AssetRow> {
+    let mut out = Vec::new();
+    for gw in json["value"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let gw_name = gw["name"].as_str().unwrap_or("appgw");
+        let props = &gw["properties"];
+        for (list, role) in [
+            ("sslCertificates", "listener"),
+            ("trustedRootCertificates", "trusted-root"),
+            ("trustedClientCertificates", "trusted-client"),
+        ] {
+            for entry in props[list].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+                let name = entry["name"].as_str().unwrap_or("certificate");
+                let res_id = entry["id"].as_str().unwrap_or_default().to_string();
+                let mut base = c.tags.clone();
+                base.push(format!("gateway:{gw_name}"));
+                base.push(format!("cert:{name}"));
+                base.push(format!("role:{role}"));
+                let kv_ref = entry["properties"]["keyVaultSecretId"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty());
+                base.push(format!(
+                    "cert-source:{}",
+                    if kv_ref { "keyvault" } else { "uploaded" }
+                ));
+                if let Some(loc) = gw["location"].as_str() {
+                    base.push(format!("location:{loc}"));
+                }
+                // Which listeners / SSL profiles / backends use it.
+                let users = |coll: &str, field: &str| -> Vec<String> {
+                    props[coll]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|x| {
+                            let f = &x["properties"][field];
+                            let hit = |v: &serde_json::Value| {
+                                v["id"]
+                                    .as_str()
+                                    .is_some_and(|i| i.eq_ignore_ascii_case(&res_id))
+                            };
+                            hit(f) || f.as_array().is_some_and(|a| a.iter().any(hit))
+                        })
+                        .filter_map(|x| x["name"].as_str().map(str::to_string))
+                        .collect()
+                };
+                for l in users("httpListeners", "sslCertificate") {
+                    base.push(format!("listener:{l}"));
+                }
+                for p in users("sslProfiles", "trustedClientCertificates") {
+                    base.push(format!("ssl-profile:{p}"));
+                }
+                for b in users("backendHttpSettingsCollection", "trustedRootCertificates") {
+                    base.push(format!("backend:{b}"));
+                }
+                let slug = |s: &str| s.replace(['/', ' '], "-");
+                match appgw_cert_entry(entry, kv) {
+                    Ok(certs) => {
+                        // The leaf (listener) or first certificate is the
+                        // entry itself; the rest of a bag are `#<n>`.
+                        let primary = appgw_leaf(&certs)
+                            .and_then(|l| certs.iter().position(|x| x == l))
+                            .filter(|_| role == "listener")
+                            .unwrap_or(0);
+                        for (i, cert) in certs.iter().enumerate() {
+                            let mut tags = base.clone();
+                            let chain = if role != "listener" || cert.ca {
+                                "ca"
+                            } else {
+                                "leaf"
+                            };
+                            tags.push(format!("chain:{chain}"));
+                            tags.push(format!("subject:{}", cert.subject));
+                            tags.push(format!("algo:{}", cert.signature));
+                            tags.push(format!("key:{}", cert.key));
+                            if let Some(b) = cert.key_bits {
+                                tags.push(format!("key_bits:{b}"));
+                            }
+                            if let Some(n) = &cert.not_after {
+                                tags.push(format!("not_after:{n}"));
+                            }
+                            tags.extend(cert.ids.iter().cloned());
+                            let (suffix, address) = if i == primary {
+                                (String::new(), res_id.clone())
+                            } else {
+                                (format!("-{i}"), format!("{res_id}#{i}"))
+                            };
+                            out.push(AssetRow {
+                                id: format!("azure-appgw-{gw_name}-{role}-{}{suffix}", slug(name)),
+                                kind: "certificate".into(),
+                                address,
+                                environment: c.environment.clone(),
+                                tags,
+                                pqc_status: cert.pqc.to_string(),
+                                tls_version: None,
+                                last_scanned: Some(chrono::Utc::now()),
+                                source: "azure".into(),
+                            });
+                        }
+                    }
+                    Err(why) => {
+                        let mut tags = base.clone();
+                        tags.push("key-algorithm:unavailable".into());
+                        tags.push(format!("cert-read:{why}"));
+                        out.push(AssetRow {
+                            id: format!("azure-appgw-{gw_name}-{role}-{}", slug(name)),
+                            kind: "certificate".into(),
+                            address: res_id.clone(),
+                            environment: c.environment.clone(),
+                            tags,
+                            pqc_status: PqcStatus::Unknown.to_string(),
+                            tls_version: None,
+                            last_scanned: Some(chrono::Utc::now()),
+                            source: "azure".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One row per HTTPS listener from an ARM `applicationGateways` list page,
+/// classified by its effective policy (listener SSL profile, else gateway),
+/// tagged with its certificate's key and signature algorithms and expiry
+/// (`cert-key:`, `cert-sig:`, `cert-not-after:`; `cert-key:unavailable` when
+/// the certificate's public part could not be read).
+fn appgw_listener_rows(
+    json: &serde_json::Value,
+    c: &ConnectorConfig,
+    kv_certs: &std::collections::HashMap<String, KvCert>,
+) -> Vec<AssetRow> {
+    let by_id = appgw_by_id;
     let mut out = Vec::new();
     for gw in json["value"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
         let gw_name = gw["name"].as_str().unwrap_or("appgw");
@@ -2201,6 +2647,39 @@ fn appgw_listener_rows(json: &serde_json::Value, c: &ConnectorConfig) -> Vec<Ass
                     "cert-source:{}",
                     if kv { "keyvault" } else { "uploaded" }
                 ));
+                match appgw_cert_entry(cert, kv_certs) {
+                    Ok(certs) => {
+                        if let Some(leaf) = appgw_leaf(&certs) {
+                            tags.push(format!(
+                                "cert-key:{}{}",
+                                leaf.key,
+                                leaf.key_bits
+                                    .filter(|_| leaf.key.eq_ignore_ascii_case("RSA"))
+                                    .map(|b| format!("-{b}"))
+                                    .unwrap_or_default()
+                            ));
+                            tags.push(format!("cert-sig:{}", leaf.signature));
+                            if let Some(n) = &leaf.not_after {
+                                tags.push(format!("cert-not-after:{n}"));
+                            }
+                        }
+                    }
+                    Err(_) => tags.push("cert-key:unavailable".into()),
+                }
+            }
+            // mTLS: the client CAs the listener's SSL profile trusts.
+            if let Some(p) = profile {
+                for t in p["properties"]["trustedClientCertificates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(n) = by_id(props, "trustedClientCertificates", t["id"].as_str())
+                        .and_then(|x| x["name"].as_str())
+                    {
+                        tags.push(format!("client-ca:{n}"));
+                    }
+                }
             }
             let mut hosts: Vec<&str> = lp["hostNames"]
                 .as_array()
@@ -2844,7 +3323,7 @@ mod tests {
           }],
           "nextLink": null
         });
-        let rows = appgw_listener_rows(&json, &cfg("azure", vec![], vec![]));
+        let rows = appgw_listener_rows(&json, &cfg("azure", vec![], vec![]), &Default::default());
         assert_eq!(rows.len(), 2, "HTTP listener is skipped");
         let public = &rows[0];
         assert_eq!(public.id, "azure-appgw-agw1-public");
@@ -2867,6 +3346,159 @@ mod tests {
         assert_eq!(api.tls_version.as_deref(), Some("TLS1.3"));
         assert!(has(api, "ssl-profile:strict"));
         assert!(has(api, "port:8443"));
+        // The Key Vault certificate was never fetched: said, not guessed.
+        assert!(has(public, "cert-key:unavailable"));
+    }
+
+    /// The generated fixtures in `testdata/azure` (see its README).
+    fn appgw_fixture() -> (serde_json::Value, std::collections::HashMap<String, KvCert>) {
+        let list: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/azure/appgw-list.json")).unwrap();
+        let kv_body: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/azure/keyvault-certificate.json"))
+                .unwrap();
+        let kv = std::collections::HashMap::from([
+            (
+                "https://kv-edge.vault.azure.net/secrets/api-cert/".to_string(),
+                KvCert::Read(kv_body),
+            ),
+            (
+                "https://kv-locked.vault.azure.net/secrets/legacy-cert/0123456789abcdef0123456789abcdef"
+                    .to_string(),
+                KvCert::Unavailable(keyvault_status_reason(403)),
+            ),
+        ]);
+        (list, kv)
+    }
+
+    #[test]
+    fn appgw_secret_ids_map_to_keyvault_certificates() {
+        let (list, _) = appgw_fixture();
+        let ids = appgw_keyvault_secret_ids(&list);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            keyvault_certificate_url("https://kv-edge.vault.azure.net/secrets/api-cert/").unwrap(),
+            "https://kv-edge.vault.azure.net/certificates/api-cert?api-version=7.4"
+        );
+        assert_eq!(
+            keyvault_certificate_url("https://KV-1.vault.azure.net/secrets/c/0123abcd").unwrap(),
+            "https://kv-1.vault.azure.net/certificates/c/0123abcd?api-version=7.4"
+        );
+        // The vault token is only ever sent to a Key Vault host.
+        for bad in [
+            "http://kv.vault.azure.net/secrets/c",
+            "https://evil.example.com/secrets/c",
+            "https://evil.example.com@kv.vault.azure.net/secrets/c",
+            "https://a.b.vault.azure.net/secrets/c",
+            "https://kv.vault.azure.net:8443/secrets/c",
+            "https://kv.vault.azure.net/keys/c",
+            "https://kv.vault.azure.net/secrets/../../x",
+        ] {
+            assert!(keyvault_certificate_url(bad).is_err(), "{bad}");
+        }
+        assert!(keyvault_status_reason(403).contains("certificates/read"));
+        assert!(keyvault_status_reason(404).contains("404"));
+    }
+
+    #[test]
+    fn appgw_certificates_are_read_from_pkcs7_der_and_key_vault() {
+        let (list, kv) = appgw_fixture();
+        let rows = appgw_rows(&list, &cfg("azure", vec![], vec![]), &kv);
+        let row = |id: &str| {
+            rows.iter().find(|r| r.id == id).unwrap_or_else(|| {
+                panic!(
+                    "no row {id}: {:?}",
+                    rows.iter().map(|r| &r.id).collect::<Vec<_>>()
+                )
+            })
+        };
+
+        // Uploaded PKCS#7 bag: the leaf and its root, each classified.
+        let leaf = row("azure-appgw-agw-edge-listener-uploaded-www");
+        assert_eq!(leaf.kind, "certificate");
+        assert!(leaf.address.ends_with("/sslCertificates/uploaded-www"));
+        for t in [
+            "role:listener",
+            "chain:leaf",
+            "cert-source:uploaded",
+            "subject:CN=www.example.com",
+            "algo:RSA-SHA256",
+            "key:ECDSA P-256",
+            "key_bits:256",
+            "not_after:2028-01-09T07:47:05+00:00",
+            "cert_sha256:bf02e67800318d1e8b25b59a8d434a6b2634b7066a36fb7451983a9d71211da2",
+            "listener:www-https",
+            "gateway:agw-edge",
+        ] {
+            assert!(has(leaf, t), "missing {t}: {:?}", leaf.tags);
+        }
+        assert_eq!(leaf.pqc_status, "classical_secure");
+        let root = rows
+            .iter()
+            .find(|r| {
+                r.id.starts_with("azure-appgw-agw-edge-listener-uploaded-www-")
+            })
+            .expect("root in the bag");
+        assert!(has(root, "chain:ca"));
+        assert!(has(root, "key:RSA"));
+        assert!(has(root, "key_bits:3072"));
+        assert!(root.address.contains("#"));
+
+        // Key Vault reference, readable: the vault certificate's public part.
+        let api = row("azure-appgw-agw-edge-listener-kv-api");
+        for t in [
+            "cert-source:keyvault",
+            "key:ECDSA P-384",
+            "key_bits:384",
+            "algo:ECDSA-SHA384",
+            "not_after:2027-12-08T07:47:07+00:00",
+            "cert_sha256:58071500be9060b3b9dd88ade4fdf16ac63e74bd196c0992805a6487fc5095a3",
+        ] {
+            assert!(has(api, t), "missing {t}: {:?}", api.tags);
+        }
+
+        // Key Vault reference, not readable: one row per certificate saying so.
+        let legacy = row("azure-appgw-agw-edge-listener-kv-legacy");
+        assert_eq!(legacy.pqc_status, "unknown");
+        assert!(has(legacy, "key-algorithm:unavailable"));
+        assert!(legacy
+            .tags
+            .iter()
+            .any(|t| t.starts_with("cert-read:Key Vault denied the read (HTTP 403)")));
+        assert!(!legacy.tags.iter().any(|t| t.starts_with("key:")));
+
+        // Backend trusted root (DER) and mTLS client CA (RSA-1024 / SHA-1).
+        let tr = row("azure-appgw-agw-edge-trusted-root-backend-root");
+        assert!(has(tr, "backend:backend-tls"));
+        assert!(has(tr, "chain:ca"));
+        assert!(has(tr, "key_bits:3072"));
+        let client = row("azure-appgw-agw-edge-trusted-client-legacy-client-ca");
+        assert!(has(client, "ssl-profile:mtls"));
+        assert!(has(client, "algo:RSA-SHA1"));
+        assert!(has(client, "key_bits:1024"));
+        assert_eq!(client.pqc_status, "classical_weak");
+        assert!(has(
+            client,
+            "cert_sha256:d8ce83b7e0b0958e0eb3d2d092e6bc1228db0d5353586583a6225163cadd459e"
+        ));
+
+        // Listeners carry their certificate's algorithms (or say they can't).
+        let l = |n: &str| row(&format!("azure-appgw-agw-edge-{n}"));
+        assert_eq!(l("www-https").kind, "app_gateway_listener");
+        assert!(has(l("www-https"), "cert-key:ECDSA P-256"));
+        assert!(has(l("www-https"), "cert-sig:RSA-SHA256"));
+        assert!(has(l("api-https"), "cert-key:ECDSA P-384"));
+        assert!(has(l("api-https"), "client-ca:legacy-client-ca"));
+        assert_eq!(l("api-https").tls_version.as_deref(), Some("TLS1.3"));
+        assert!(has(l("legacy-https"), "cert-key:unavailable"));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.kind == "app_gateway_listener")
+                .count(),
+            3,
+            "the HTTP listener is skipped"
+        );
+        assert_eq!(rows.iter().filter(|r| r.kind == "certificate").count(), 6);
     }
 
     #[test]

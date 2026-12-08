@@ -138,6 +138,11 @@ pub fn build_scanner_registry(config: &ScannerConfig) -> ScannerRegistry {
     registry.register(Box::new(
         crate::scanners::ai_endpoint::AiEndpointScanner::new(config.ai_endpoint.clone()),
     ));
+    // JWS / JWT discovery: code directories it is given and OIDC issuers
+    // named explicitly; `jose.enabled` gates the scheduled scan.
+    registry.register(Box::new(crate::scanners::jose::JoseScanner::new(
+        config.jose.clone(),
+    )));
     if config.starttls.enabled {
         registry.register(Box::new(crate::scanners::starttls::StartTlsScanner::new(
             config.starttls.clone(),

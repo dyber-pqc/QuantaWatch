@@ -99,8 +99,8 @@ pub const ALGORITHMS: &[AlgorithmInfo] = &[
     alg("ECDSA", "signature", None, None, None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, None, 0, CS, &["ecdsa", "ec", "ecpublickey", "idecpublickey"]),
     alg("ECDSA-P256", "signature", None, Some("secp256r1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(128), 0, CS, &["ecdsap256", "ecdsasecp256r1", "p256", "es256", "prime256v1", "ecprime256v1", "eccnistp256", "ecsignp256sha256"]),
     alg("ECDSA-P384", "signature", None, Some("secp384r1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(192), 0, CS, &["ecdsap384", "ecdsasecp384r1", "p384", "es384", "ecsecp384r1", "eccnistp384", "ecsignp384sha384"]),
-    alg("ECDSA-P521", "signature", None, Some("secp521r1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(256), 0, CS, &["ecdsap521", "ecdsasecp521r1", "p521"]),
-    alg("ECDSA-secp256k1", "signature", None, Some("secp256k1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(128), 0, CS, &["ecdsasecp256k1", "secp256k1"]),
+    alg("ECDSA-P521", "signature", None, Some("secp521r1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(256), 0, CS, &["ecdsap521", "ecdsasecp521r1", "p521", "es512"]),
+    alg("ECDSA-secp256k1", "signature", None, Some("secp256k1"), None, None, Some("1.2.840.10045.2.1"), SIG_KEYGEN, Some(128), 0, CS, &["ecdsasecp256k1", "secp256k1", "es256k"]),
     alg("SHA256withECDSA", "signature", None, None, None, None, Some("1.2.840.10045.4.3.2"), SIG, Some(128), 0, CS, &["sha256withecdsa", "ecdsasha256", "ecdsawithsha256"]),
     alg("SHA384withECDSA", "signature", None, None, None, None, Some("1.2.840.10045.4.3.3"), SIG, Some(192), 0, CS, &["sha384withecdsa", "ecdsasha384", "ecdsawithsha384"]),
     alg("SHA512withECDSA", "signature", None, None, None, None, Some("1.2.840.10045.4.3.4"), SIG, Some(256), 0, CS, &["sha512withecdsa", "ecdsasha512", "ecdsawithsha512"]),
@@ -115,8 +115,9 @@ pub const ALGORITHMS: &[AlgorithmInfo] = &[
     alg("SHA512withRSA", "signature", None, None, None, Some("pkcs1v15"), Some("1.2.840.113549.1.1.13"), SIG, Some(112), 0, CS, &["sha512withrsa", "sha512withrsaencryption", "rsasha512", "rs512"]),
     alg("SHA1withRSA", "signature", None, None, None, Some("pkcs1v15"), Some("1.2.840.113549.1.1.5"), SIG, Some(63), 0, CW, &["sha1withrsa", "sha1withrsaencryption", "rsasha1"]),
     alg("MD5withRSA", "signature", None, None, None, Some("pkcs1v15"), Some("1.2.840.113549.1.1.4"), SIG, Some(18), 0, CW, &["md5withrsa", "md5withrsaencryption", "rsamd5"]),
-    alg("RSASSA-PSS", "signature", None, None, None, Some("other"), Some("1.2.840.113549.1.1.10"), SIG, Some(112), 0, CS, &["rsassapss", "rsapss", "ps256"]),
-    alg("RSAES-OAEP", "pke", None, None, None, Some("oaep"), Some("1.2.840.113549.1.1.7"), ENC, Some(112), 0, CS, &["rsaesoaep", "rsaoaep"]),
+    alg("RSASSA-PSS", "signature", None, None, None, Some("other"), Some("1.2.840.113549.1.1.10"), SIG, Some(112), 0, CS, &["rsassapss", "rsapss", "ps256", "ps384", "ps512"]),
+    alg("RSAES-OAEP", "pke", None, None, None, Some("oaep"), Some("1.2.840.113549.1.1.7"), ENC, Some(112), 0, CS, &["rsaesoaep", "rsaoaep", "rsaoaep256", "rsaoaep384", "rsaoaep512"]),
+    alg("RSAES-PKCS1-v1_5", "pke", None, None, None, Some("pkcs1v15"), Some("1.2.840.113549.1.1.1"), ENC, Some(112), 0, CW, &["rsaespkcs1v15", "rsa15", "rsapkcs1v15"]),
     alg("DSA", "signature", None, None, None, None, Some("1.2.840.10040.4.1"), SIG_KEYGEN, Some(80), 0, CW, &["dsa", "dsasha1"]),
     // ---- Classical key agreement ----
     alg("X25519", "key-agree", None, Some("Curve25519"), None, None, Some("1.3.101.110"), KA, Some(128), 0, CS, &["x25519", "ecdhx25519", "curve25519", "curve25519sha256", "curve25519sha256libsshorg"]),
@@ -132,6 +133,10 @@ pub const ALGORITHMS: &[AlgorithmInfo] = &[
     alg("AES-128-CCM", "ae", Some("128"), None, Some("ccm"), None, Some("2.16.840.1.101.3.4.1.7"), AE, Some(128), 1, CS, &["aes128ccm", "aes128ccm8"]),
     alg("AES-128-CBC", "block-cipher", Some("128"), None, Some("cbc"), Some("pkcs7"), Some("2.16.840.1.101.3.4.1.2"), ENC, Some(128), 1, CS, &["aes128cbc"]),
     alg("AES-256-CBC", "block-cipher", Some("256"), None, Some("cbc"), Some("pkcs7"), Some("2.16.840.1.101.3.4.1.42"), ENC, Some(256), 5, CS, &["aes256cbc"]),
+    alg("AES-192-CBC", "block-cipher", Some("192"), None, Some("cbc"), Some("pkcs7"), Some("2.16.840.1.101.3.4.1.22"), ENC, Some(192), 3, CS, &["aes192cbc"]),
+    alg("AES-128-KW", "block-cipher", Some("128"), None, Some("other"), None, Some("2.16.840.1.101.3.4.1.5"), ENC, Some(128), 1, CS, &["aes128kw", "aeskw128", "a128kw"]),
+    alg("AES-192-KW", "block-cipher", Some("192"), None, Some("other"), None, Some("2.16.840.1.101.3.4.1.25"), ENC, Some(192), 3, CS, &["aes192kw", "a192kw"]),
+    alg("AES-256-KW", "block-cipher", Some("256"), None, Some("other"), None, Some("2.16.840.1.101.3.4.1.45"), ENC, Some(256), 5, CS, &["aes256kw", "aeskw256", "a256kw"]),
     alg("AES-256-CTR", "block-cipher", Some("256"), None, Some("ctr"), None, None, ENC, Some(256), 5, CS, &["aes256ctr", "aesctr"]),
     alg("AES-128-ECB", "block-cipher", Some("128"), None, Some("ecb"), None, Some("2.16.840.1.101.3.4.1.1"), ENC, Some(128), 1, CW, &["aes128ecb", "aesecb"]),
     alg("ChaCha20-Poly1305", "ae", Some("256"), None, None, None, Some("1.2.840.113549.1.9.16.3.18"), AE, Some(256), 5, CS, &["chacha20poly1305", "chacha20", "xchacha20poly1305"]),
@@ -155,6 +160,7 @@ pub const ALGORITHMS: &[AlgorithmInfo] = &[
     // ---- MACs ----
     alg("HMAC-SHA256", "mac", Some("256"), None, None, None, Some("1.2.840.113549.2.9"), TAG, Some(256), 5, CS, &["hmacsha256", "hs256"]),
     alg("HMAC-SHA384", "mac", Some("384"), None, None, None, Some("1.2.840.113549.2.10"), TAG, Some(384), 5, CS, &["hmacsha384", "hs384"]),
+    alg("HMAC-SHA512", "mac", Some("512"), None, None, None, Some("1.2.840.113549.2.11"), TAG, Some(512), 5, CS, &["hmacsha512", "hs512"]),
     alg("HMAC-SHA1", "mac", Some("160"), None, None, None, Some("1.2.840.113549.2.7"), TAG, Some(160), 1, CS, &["hmacsha1"]),
     alg("Poly1305", "mac", None, None, None, None, None, TAG, Some(128), 1, CS, &["poly1305"]),
     // ---- KDFs / password hashing ----
@@ -496,6 +502,36 @@ mod tests {
         );
         assert!(lookup("mystery-cipher").is_none());
         assert!(lookup("").is_none());
+    }
+
+    /// The JWS / JWT discovery source names algorithms by canonical catalog
+    /// name: each must resolve, to the same quantum-safety the scanner
+    /// classifies it with, and a JOSE identifier resolves to it too.
+    #[test]
+    fn every_jose_identifier_resolves_in_the_catalog() {
+        use qw_scanner::algorithms::{jose_algorithms, JoseUse};
+        use qw_scanner::scanners::jose::base_pqc;
+        for a in jose_algorithms() {
+            if a.usage == JoseUse::Unsecured {
+                assert!(lookup(a.canonical).is_none(), "`none` is not an algorithm");
+                continue;
+            }
+            let e = lookup(a.canonical)
+                .unwrap_or_else(|| panic!("{} -> {} not in the catalog", a.jose, a.canonical));
+            assert_eq!(e.name, a.canonical, "{} is not canonical", a.canonical);
+            assert_eq!(e.pqc, base_pqc(a), "{}: pqc disagrees", a.jose);
+        }
+        for (jose, canonical) in [
+            ("RS256", "SHA256withRSA"),
+            ("ES384", "ECDSA-P384"),
+            ("EdDSA", "Ed25519"),
+            ("PS256", "RSASSA-PSS"),
+            ("HS512", "HMAC-SHA512"),
+            ("RSA-OAEP-256", "RSAES-OAEP"),
+            ("ML-DSA-65", "ML-DSA-65"),
+        ] {
+            assert_eq!(lookup(jose).map(|e| e.name), Some(canonical), "{jose}");
+        }
     }
 
     #[test]

@@ -236,6 +236,20 @@ pub async fn run_full_scan(state: &AppState, tenant: &str, trigger: &str) {
             targets.push(ScanTarget::ai_endpoint(t));
         }
     }
+    // JWS / JWT discovery: source trees (the JOSE scanner also reads every
+    // code directory above, so those are not queued twice) and OIDC issuers.
+    let jose = &state.config.scanner.jose;
+    if jose.enabled {
+        let code = &state.config.scanner.code;
+        for p in &jose.paths {
+            if !(code.enabled && code.paths.contains(p)) {
+                targets.push(ScanTarget::code_directory(p));
+            }
+        }
+        for i in &jose.issuers {
+            targets.push(ScanTarget::oidc_issuer(i));
+        }
+    }
 
     // Declared data stores (at-rest posture).
     if state.config.scanner.data_at_rest.enabled {

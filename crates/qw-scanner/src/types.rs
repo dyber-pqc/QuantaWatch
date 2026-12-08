@@ -67,6 +67,10 @@ pub enum TargetType {
     /// servers, OpenAI-compatible APIs, vector databases and MCP servers.
     /// Probed with read-only requests for transport security and auth.
     AiEndpoint,
+    /// An OpenID Connect issuer URL: its discovery document
+    /// (`/.well-known/openid-configuration`) and JWKS are fetched for the
+    /// JWS / JWE algorithms and keys it uses.
+    OidcIssuer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +213,16 @@ impl ScanTarget {
         }
     }
 
+    /// An OpenID Connect issuer (`https://idp.example.com/realms/prod`).
+    pub fn oidc_issuer(issuer: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::OidcIssuer,
+            address: issuer.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
     /// A STARTTLS target. `protocol` is "postgres" | "smtp" | "" (empty infers
     /// from the port).
     pub fn starttls(address: &str, protocol: &str) -> Self {
@@ -225,7 +239,7 @@ impl ScanTarget {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingCategory {
     WeakAlgorithm,
@@ -486,6 +500,13 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
         // `scanners::fips`), so module assurance can read them from a
         // stored finding.
         FIPS_SIGNALS_KEY,
+        // The SSH identification string: which server software answered.
+        "server_ident",
+        // JWS / JWT discovery: the JOSE identifier, key identity and issuer.
+        "jose_alg",
+        "key_id",
+        "key_type",
+        "issuer",
     ]
     .iter()
     .chain(AI_EVIDENCE_KEYS)
@@ -576,6 +597,8 @@ pub struct ScannerConfig {
     pub ai_model: AiModelScannerConfig,
     #[serde(default)]
     pub ai_endpoint: AiEndpointScannerConfig,
+    #[serde(default)]
+    pub jose: JoseScannerConfig,
 }
 
 impl Default for ScannerConfig {
@@ -596,6 +619,7 @@ impl Default for ScannerConfig {
             keystore: KeystoreScannerConfig::default(),
             ai_model: AiModelScannerConfig::default(),
             ai_endpoint: AiEndpointScannerConfig::default(),
+            jose: JoseScannerConfig::default(),
         }
     }
 }
@@ -808,6 +832,43 @@ impl Default for AiEndpointScannerConfig {
             enabled: false,
             targets: vec![],
             timeout_secs: 10,
+        }
+    }
+}
+
+/// JWS / JWT discovery (the `jose` scanner). Always registered: it reads
+/// every code directory it is given (JWKS files, saved OIDC discovery
+/// documents, JWT library configuration, literal compact JWTs — only their
+/// headers are decoded) and fetches OIDC issuers named explicitly.
+/// `enabled` gates the scheduled scan of `paths` and `issuers`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoseScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Source trees / config directories to search.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// OIDC issuer URLs (`https://login.example.com/realms/prod`): the
+    /// scanner fetches `<issuer>/.well-known/openid-configuration` and its
+    /// `jwks_uri`, anonymously (both are public documents).
+    #[serde(default)]
+    pub issuers: Vec<String>,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+    /// Permit `http://` issuers and JWKS URIs (lab / loopback only; a
+    /// discovery document fetched over plaintext can be forged in transit).
+    #[serde(default)]
+    pub allow_http: bool,
+}
+
+impl Default for JoseScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            paths: vec![],
+            issuers: vec![],
+            timeout_secs: 10,
+            allow_http: false,
         }
     }
 }

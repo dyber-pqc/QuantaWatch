@@ -130,6 +130,15 @@ function InterfaceDetail({ r }: { r: InterfaceRow }) {
           {r.contextSource.length > 0 && <> · context from <span className="font-mono">{r.contextSource.join(", ")}</span></>}
         </Text>
       )}
+      <Text size="xs" c="gray.3">
+        Implementation <span className="font-mono">{r.implementation}</span>
+        {r.implementationConfidence !== "unknown" && (
+          <> · <b>{r.implementationConfidence}</b>
+            {r.implementationSource && <> from <span className="font-mono">{r.implementationSource}</span></>}
+            {r.implementationConfidence === "inferred" && <> (not stated as implementationPurl)</>}
+          </>
+        )}
+      </Text>
       {(r.keyTypes.length > 0 || r.keyTypesSupported.length > 0 || r.keyWrapping) && (
         <Text size="xs" c="gray.3">
           Keys (Q6): in use <span className="font-mono">{r.keyTypes.join(", ") || "-"}</span>

@@ -200,6 +200,7 @@ fn asset_source(row: &AssetRow) -> String {
         ("aws", "private_ca") => "aws-acm-pca".into(),
         ("aws", "kms_key") => "aws-kms".into(),
         ("aws", "load_balancer_listener") => "aws-elb".into(),
+        ("azure", "certificate" | "app_gateway_listener") => "azure-app-gateway".into(),
         ("azure", _) => "azure-key-vault".into(),
         ("gcp", "kms_key") => "gcp-kms".into(),
         (s, k) => qw_cbom::correlate::slug(&format!("{s}-{k}")),
@@ -227,10 +228,19 @@ fn ingest_assets(b: &mut CbomBuilder, rows: &[AssetRow]) {
                 } else {
                     (algo, None)
                 };
+                // Connectors that parse the certificate (Azure Application
+                // Gateway) also tag its key, size, subject and expiry.
                 let facts = CertFacts {
-                    subject: (!row.address.starts_with("arn:")).then(|| row.address.clone()),
+                    subject: tag(row, "subject").map(str::to_string).or_else(|| {
+                        (!row.address.starts_with("arn:") && !row.address.starts_with('/'))
+                            .then(|| row.address.clone())
+                    }),
                     signature_algorithm: sig,
-                    public_key_algorithm: pk,
+                    public_key_algorithm: pk.or_else(|| known(tag(row, "key"))),
+                    public_key_bits: tag(row, "key_bits").and_then(|b| b.parse().ok()),
+                    not_after: tag(row, "not_after")
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.with_timezone(&chrono::Utc)),
                     sha256: tag(row, "cert_sha256").map(str::to_string),
                     spki_sha256: tag(row, "spki_sha256").map(str::to_string),
                     ..Default::default()
@@ -267,7 +277,7 @@ fn ingest_assets(b: &mut CbomBuilder, rows: &[AssetRow]) {
                 };
                 Some(inv.add_key(&facts, &s))
             }
-            "load_balancer_listener" => {
+            "load_balancer_listener" | "app_gateway_listener" => {
                 // A TLS security policy is a protocol configuration: listeners
                 // sharing a policy are one asset with many occurrences.
                 let policy = tag(row, "policy").unwrap_or(&row.address).to_string();
@@ -935,6 +945,55 @@ mod tests {
             .collect();
         assert_eq!(lbs.len(), 1, "one TLS policy, two listeners");
         assert_eq!(lbs[0].occurrences().len(), 2);
+    }
+
+    #[test]
+    fn app_gateway_certificates_carry_key_size_and_expiry() {
+        let fp = "cd".repeat(32);
+        let mut b = CbomBuilder::new();
+        let cert_tag = format!("cert_sha256:{fp}");
+        ingest_assets(
+            &mut b,
+            &[
+                row(
+                    "certificate",
+                    "azure",
+                    "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/applicationGateways/agw/sslCertificates/www",
+                    &[
+                        "subject:CN=www.example.com",
+                        "algo:RSA-SHA256",
+                        "key:RSA",
+                        "key_bits:2048",
+                        "not_after:2028-01-09T07:47:05+00:00",
+                        &cert_tag,
+                    ],
+                ),
+                row(
+                    "app_gateway_listener",
+                    "azure",
+                    "/subscriptions/s/.../httpListeners/www",
+                    &["policy:AppGwSslPolicy20220101S"],
+                ),
+            ],
+        );
+        let bom = b.build("gw");
+        let cert = bom
+            .component(&format!("crypto/certificate/sha256:{fp}"))
+            .unwrap();
+        assert_eq!(cert.sources(), vec!["azure-app-gateway"]);
+        let cp = cert
+            .crypto_properties
+            .as_ref()
+            .unwrap()
+            .certificate_properties
+            .as_ref()
+            .unwrap();
+        assert_eq!(cp.subject_name.as_deref(), Some("CN=www.example.com"));
+        assert!(cp.not_valid_after.is_some());
+        assert!(bom
+            .components
+            .iter()
+            .any(|c| c.sources() == vec!["azure-app-gateway"] && c.asset_type() == "protocol"));
     }
 
     #[test]

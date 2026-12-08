@@ -82,6 +82,16 @@ pub const PROP_BASIS: &str = "quantawatch:basis:";
 /// `quantawatch:interface:candidateProvider`: a library seen on the same
 /// host, *not* asserted as the implementation (see `implementationPurl`).
 pub const PROP_CANDIDATE: &str = "quantawatch:interface:candidateProvider";
+/// `quantawatch:interface:implementation`: the library or server software
+/// that implements the interface (`<name> [<version>]`), however known.
+pub const PROP_IMPLEMENTATION: &str = "quantawatch:interface:implementation";
+/// `quantawatch:interface:implementationConfidence`: `declared` (an
+/// `implementation:` tag or a `provides` edge), `measured` (observed at the
+/// interface itself) or `inferred` (co-located evidence; never stated as the
+/// WG `implementationPurl`).
+pub const PROP_IMPLEMENTATION_CONFIDENCE: &str = "quantawatch:interface:implementationConfidence";
+/// `quantawatch:interface:implementationSource`: where the value came from.
+pub const PROP_IMPLEMENTATION_SOURCE: &str = "quantawatch:interface:implementationSource";
 
 /// The WG's cryptographic purposes (`cryptographicPurposeVocabulary`).
 pub const PURPOSES: &[&str] = &[
@@ -251,6 +261,38 @@ pub struct SubjectInfo {
     pub description: Option<String>,
 }
 
+/// How a piece of implementation evidence relates to the interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImplementationConfidence {
+    /// Observed at the interface itself: the SSH identification string the
+    /// server sent, the `sshd` binary the host agent ran, the TLS library
+    /// the listening process has loaded.
+    Measured,
+    /// Seen next to the interface (the same host, container or linked
+    /// image / source tree), not at it.
+    Inferred,
+}
+
+/// One piece of evidence about which library or server software implements
+/// an interface, gathered outside the inventory (agent reports, SSH
+/// identification strings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementationEvidence {
+    /// The interface location (`host:port`) or the host it is about.
+    pub location: String,
+    /// Library or server software name (`OpenSSL`, `OpenSSH`, `rustls`).
+    pub name: String,
+    pub version: Option<String>,
+    /// Package URL, when the evidence names one.
+    pub purl: Option<String>,
+    pub confidence: ImplementationConfidence,
+    /// Short source id (`ssh-banner`, `host-agent:sshd`, ...).
+    pub source: String,
+    /// Human-readable basis.
+    pub basis: String,
+}
+
 /// Inputs to interface derivation beyond the components themselves.
 #[derive(Clone, Default)]
 pub struct InterfaceContext {
@@ -265,6 +307,13 @@ pub struct InterfaceContext {
     /// (declared by the operator). Stated as the library's
     /// `dependencies[].provides` edge, the WG's `implementationPurl`.
     pub implementations: BTreeMap<String, String>,
+    /// Evidence about implementing libraries beyond the inventory's library
+    /// components (agent listeners and runtimes, SSH identification strings).
+    pub implementation_evidence: Vec<ImplementationEvidence>,
+    /// Artifacts an interface location or host runs (declared tags
+    /// `image:<ref>` / `source:<path>`): libraries found in them are
+    /// implementation candidates.
+    pub artifacts: BTreeMap<String, Vec<String>>,
     /// Date the library knowledge base is evaluated at (default: today).
     pub today: Option<NaiveDate>,
 }
@@ -278,6 +327,11 @@ impl std::fmt::Debug for InterfaceContext {
             .field("management", &self.management.len())
             .field("assurance", &self.assurance.is_some())
             .field("implementations", &self.implementations)
+            .field(
+                "implementation_evidence",
+                &self.implementation_evidence.len(),
+            )
+            .field("artifacts", &self.artifacts)
             .finish()
     }
 }
@@ -365,6 +419,29 @@ struct Rec {
     /// Q5 facts: established certificates and not-established candidates.
     assurance_validated: Vec<String>,
     assurance_candidates: Vec<String>,
+    /// The implementing library or software, however known.
+    implementation: Option<Implementation>,
+}
+
+/// The implementation of an interface and how it is known.
+#[derive(Debug, Clone, Default)]
+struct Implementation {
+    name: String,
+    version: Option<String>,
+    purl: Option<String>,
+    /// `declared` | `measured` | `inferred`.
+    confidence: &'static str,
+    source: String,
+    basis: String,
+}
+
+impl Implementation {
+    fn label(&self) -> String {
+        match &self.version {
+            Some(v) => format!("{} {v}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 impl Rec {
@@ -485,6 +562,256 @@ fn kb_id(name: &str) -> Option<&'static str> {
         "liboqs" => ids::LIBOQS,
         _ => return None,
     })
+}
+
+/// Identity of a library name for comparing evidence: the knowledge-base id
+/// when catalogued, else the lower-cased first word.
+fn lib_key(name: &str) -> String {
+    if let Some(id) = kb_id(name) {
+        return id.to_string();
+    }
+    let n = name.trim().to_lowercase();
+    n.split([' ', '@']).next().unwrap_or(&n).to_string()
+}
+
+/// A library or server software that can implement an interface of `kind`
+/// (a co-located crypto library that cannot is not a candidate: OpenSSL
+/// next to an SSH server is not the SSH implementation).
+fn implements_kind(kind: &str, name: &str) -> bool {
+    let k = lib_key(name);
+    match kind {
+        "tls" => {
+            (kb_id(name).is_some() && k != cryptolib::ids::LIBOQS)
+                || matches!(
+                    k.as_str(),
+                    "rustls" | "s2n" | "s2n-tls" | "mbedtls" | "schannel" | "securetransport"
+                )
+        }
+        "ssh" => matches!(
+            k.as_str(),
+            "openssh" | "dropbear" | "libssh" | "libssh2" | "wolfssh" | "russh" | "tinyssh"
+        ),
+        "ike" => matches!(
+            k.as_str(),
+            "strongswan" | "libreswan" | "openswan" | "racoon" | "ipsec-tools"
+        ),
+        _ => false,
+    }
+}
+
+/// One piece of evidence for an implementation.
+#[derive(Debug, Clone)]
+struct ImplCandidate {
+    key: String,
+    name: String,
+    version: Option<String>,
+    purl: Option<String>,
+    source: String,
+    basis: String,
+}
+
+impl ImplCandidate {
+    fn of_evidence(e: &ImplementationEvidence) -> Self {
+        Self {
+            key: lib_key(&e.name),
+            name: e.name.clone(),
+            version: e.version.clone(),
+            purl: e.purl.clone(),
+            source: e.source.clone(),
+            basis: e.basis.clone(),
+        }
+    }
+    fn of_component(c: &CryptoComponent, source: String, basis: String) -> Self {
+        Self {
+            key: lib_key(&c.name),
+            name: c.name.clone(),
+            version: c.version.clone(),
+            purl: c.purl.clone(),
+            source,
+            basis,
+        }
+    }
+}
+
+/// The single implementation all `cands` agree on, or (when they name
+/// several) why none is asserted.
+fn agree(cands: &[ImplCandidate], confidence: &'static str) -> Result<Implementation, String> {
+    let keys: BTreeSet<&str> = cands.iter().map(|c| c.key.as_str()).collect();
+    if keys.len() != 1 {
+        let mut seen = BTreeSet::new();
+        let list: Vec<String> = cands
+            .iter()
+            .filter(|c| seen.insert((c.key.clone(), c.source.clone())))
+            .map(|c| format!("{} ({})", c.name, c.source))
+            .collect();
+        return Err(format!(
+            "{} {confidence} candidates, none asserted: {}",
+            keys.len(),
+            list.join("; ")
+        ));
+    }
+    let versions: BTreeSet<&str> = cands.iter().filter_map(|c| c.version.as_deref()).collect();
+    let sources: BTreeSet<&str> = cands.iter().map(|c| c.source.as_str()).collect();
+    let bases: BTreeSet<&str> = cands.iter().map(|c| c.basis.as_str()).collect();
+    let name = cands
+        .iter()
+        .find(|c| kb_id(&c.name).is_some())
+        .unwrap_or(&cands[0])
+        .name
+        .clone();
+    Ok(Implementation {
+        name,
+        version: (versions.len() == 1).then(|| versions.iter().next().unwrap().to_string()),
+        purl: cands.iter().find_map(|c| c.purl.clone()),
+        confidence,
+        source: sources.into_iter().collect::<Vec<_>>().join(", "),
+        basis: bases.into_iter().collect::<Vec<_>>().join("; "),
+    })
+}
+
+/// A package URL for a measured implementation that no evidence gave one:
+/// the `generic` type, which names software without a package ecosystem.
+fn generic_purl(name: &str, version: Option<&str>) -> String {
+    let n: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    match version {
+        Some(v) => format!(
+            "pkg:generic/{n}@{}",
+            v.replace('%', "%25").replace(' ', "%20")
+        ),
+        None => format!("pkg:generic/{n}"),
+    }
+}
+
+/// Lower-cased, forward-slashed path or reference for prefix matching.
+fn norm_loc(s: &str) -> String {
+    s.trim().replace('\\', "/").to_lowercase()
+}
+
+/// How the implementation of `rec` is known, from the strongest evidence:
+///
+/// 1. *measured*: evidence at the interface itself (its exact location; for
+///    SSH, the host) that names one implementation;
+/// 2. *inferred*: one implementation agreed by everything next to it —
+///    relevant crypto libraries on the same host, in an image or source tree
+///    the interface is declared to run (`image:` / `source:` tags), and
+///    agent evidence for the host or container.
+///
+/// Several different candidates at a level assert nothing (the reason is
+/// returned instead). A declared implementation is handled by the caller
+/// and always wins.
+fn infer_implementation(
+    rec: &Rec,
+    libraries: &[&CryptoComponent],
+    ctx: &InterfaceContext,
+) -> Result<Option<Implementation>, String> {
+    let exact = |loc: &str| loc.eq_ignore_ascii_case(&rec.location);
+    let relevant = |name: &str| implements_kind(rec.kind, name);
+    // 1. Measured.
+    let measured: Vec<ImplCandidate> = ctx
+        .implementation_evidence
+        .iter()
+        .filter(|e| e.confidence == ImplementationConfidence::Measured)
+        .filter(|e| {
+            exact(&e.location)
+                || (rec.kind == "ssh"
+                    && !rec.host.is_empty()
+                    && host_of(&e.location) == rec.host
+                    && relevant(&e.name))
+        })
+        .map(ImplCandidate::of_evidence)
+        .collect();
+    if !measured.is_empty() {
+        let mut im = agree(&measured, "measured")?;
+        if im.purl.is_none() {
+            // The inventory's own record of that library on the host.
+            im.purl = libraries
+                .iter()
+                .filter(|l| lib_key(&l.name) == lib_key(&im.name))
+                .filter(|l| {
+                    l.occurrences()
+                        .iter()
+                        .any(|o| host_of(&o.location) == rec.host)
+                })
+                .find_map(|l| l.purl.clone())
+                .or_else(|| Some(generic_purl(&im.name, im.version.as_deref())));
+        }
+        return Ok(Some(im));
+    }
+    if !matches!(rec.kind, "tls" | "ssh" | "ike") {
+        return Ok(None);
+    }
+    // 2. Inferred.
+    let mut cands: Vec<ImplCandidate> = ctx
+        .implementation_evidence
+        .iter()
+        .filter(|e| {
+            exact(&e.location)
+                || (!rec.host.is_empty()
+                    && !is_network(&e.location)
+                    && host_of(&e.location) == rec.host)
+        })
+        .filter(|e| relevant(&e.name))
+        .map(ImplCandidate::of_evidence)
+        .collect();
+    if !rec.host.is_empty() {
+        for l in libraries.iter().filter(|l| relevant(&l.name)) {
+            if let Some(o) = l
+                .occurrences()
+                .iter()
+                .find(|o| host_of(&o.location) == rec.host)
+            {
+                let src = occurrence_source(o).unwrap_or_else(|| "inventory".into());
+                cands.push(ImplCandidate::of_component(
+                    l,
+                    format!("co-located:{src}"),
+                    format!("{} found on {} ({})", l.name, rec.host, o.location),
+                ));
+            }
+        }
+    }
+    let linked: Vec<&String> = [rec.location.as_str(), rec.host.as_str()]
+        .iter()
+        .filter(|k| !k.is_empty())
+        .filter_map(|k| ctx.artifacts.get(*k))
+        .flatten()
+        .collect();
+    for a in linked {
+        let prefix = norm_loc(a);
+        if prefix.is_empty() {
+            continue;
+        }
+        for l in libraries.iter().filter(|l| relevant(&l.name)) {
+            if let Some(o) = l
+                .occurrences()
+                .iter()
+                .find(|o| norm_loc(&o.location).starts_with(&prefix))
+            {
+                cands.push(ImplCandidate::of_component(
+                    l,
+                    format!("artifact:{a}"),
+                    format!(
+                        "{} found in {a}, which this interface runs ({})",
+                        l.name, o.location
+                    ),
+                ));
+            }
+        }
+    }
+    if cands.is_empty() {
+        return Ok(None);
+    }
+    agree(&cands, "inferred").map(Some)
 }
 
 fn add_used(rec: &mut Rec, comps: &BTreeMap<&str, &CryptoComponent>, r: &str) {
@@ -727,6 +1054,71 @@ pub fn derive(
         }
     }
 
+    // --- OIDC issuers: the JWS / JWE algorithms and keys they publish ------
+    // A published RSA key's own algorithm (RSA-2048, classed as `pke`) is
+    // its key type, not RSA key transport: JWE is only what is advertised
+    // (RSA-OAEP is a different component). Keys whose algorithm is itself
+    // a JOSE algorithm (ECDSA-P256, ML-DSA-65) stay.
+    let key_algorithms: BTreeSet<String> = components
+        .iter()
+        .filter(|c| c.asset_type() == "related-crypto-material")
+        .filter_map(key_algorithm_ref)
+        .filter(|r| {
+            comps
+                .get(r.as_str())
+                .and_then(|a| a.crypto_properties.as_ref())
+                .and_then(|p| p.algorithm_properties.as_ref())
+                .is_some_and(|a| a.primitive == "pke")
+        })
+        .collect();
+    for c in components {
+        let at = c.asset_type();
+        if at != "algorithm" && at != "related-crypto-material" {
+            continue;
+        }
+        if at == "algorithm" && key_algorithms.contains(&c.bom_ref) {
+            continue;
+        }
+        for o in c.occurrences() {
+            if occurrence_source(o).as_deref() != Some("oidc-issuer") || o.location.is_empty() {
+                continue;
+            }
+            let loc = o.location.clone();
+            let r = format!("{INTERFACE_REF_PREFIX}jose/{}", slug(&loc));
+            let rec = recs.entry(r.clone()).or_insert_with(|| Rec {
+                bom_ref: r.clone(),
+                name: format!("{loc} · OIDC / JOSE"),
+                kind: "jose",
+                location: loc.clone(),
+                // OpenID Connect Discovery 1.0 is what was read.
+                protocol: Some("OIDC".into()),
+                protocol_version: Some("1.0".into()),
+                interface_type: "service",
+                roles: vec![
+                    ("issuer".into(), format!("endpoint:{loc}")),
+                    ("relying-party".into(), "endpoint:token-verifiers".into()),
+                ],
+                host: host_of(&loc),
+                endpoints: [loc.clone()].into(),
+                ..Default::default()
+            });
+            rec.sources.insert("oidc-issuer".into());
+            if at == "algorithm" {
+                add_used(rec, &comps, &c.bom_ref);
+            } else {
+                // A published key is a key type, not an algorithm in use:
+                // what tokens are signed / encrypted with is the advertised
+                // `alg` list (an RSA key is not RSA key transport).
+                rec.depends.insert(c.bom_ref.clone());
+                if let Some(a) = key_algorithm_ref(c) {
+                    if let Some(n) = comps.get(a.as_str()).map(|x| x.name.clone()) {
+                        rec.list("keyTypes", n);
+                    }
+                }
+            }
+        }
+    }
+
     // --- Certificate issuance: the built-in PKI, private CAs ----------------
     for c in components
         .iter()
@@ -888,23 +1280,63 @@ pub fn derive(
         }
         // A library that declares it provides this interface (an imported
         // vendor CBOM) is the implementation.
-        rec.provider = dependencies
+        let edge = dependencies
             .iter()
             .find(|d| d.provides.contains(&rec.bom_ref))
-            .map(|d| d.reference.clone())
-            .or_else(|| {
-                ctx.implementations
-                    .get(&rec.location)
-                    .or_else(|| ctx.implementations.get(&rec.host))
-                    .filter(|l| {
-                        comps
-                            .get(l.as_str())
-                            .is_some_and(|c| c.component_type == "library")
-                    })
-                    .cloned()
-            });
+            .map(|d| d.reference.clone());
+        let tagged = ctx
+            .implementations
+            .get(&rec.location)
+            .or_else(|| ctx.implementations.get(&rec.host))
+            .filter(|l| {
+                comps
+                    .get(l.as_str())
+                    .is_some_and(|c| c.component_type == "library")
+            })
+            .cloned();
+        rec.provider = edge.clone().or(tagged);
         if let Some(l) = &rec.provider {
             provides.push((l.clone(), rec.bom_ref.clone()));
+        }
+        // How the implementation is known: declared (always wins), else
+        // measured or inferred from evidence, else not stated.
+        rec.implementation = match rec.provider.as_ref().and_then(|p| comps.get(p.as_str())) {
+            Some(c) => Some(Implementation {
+                name: c.name.clone(),
+                version: c.version.clone(),
+                purl: c.purl.clone(),
+                confidence: "declared",
+                source: if edge.is_some() {
+                    "provides".into()
+                } else {
+                    "implementation-tag".into()
+                },
+                basis: if edge.is_some() {
+                    format!("{} declares it provides this interface", c.bom_ref)
+                } else {
+                    format!("operator tag implementation:{}", c.bom_ref)
+                },
+            }),
+            None => match infer_implementation(rec, &libraries, ctx) {
+                Ok(im) => im,
+                Err(why) => {
+                    rec.basis.insert("implementation".into(), why);
+                    None
+                }
+            },
+        };
+        if let Some(im) = &rec.implementation {
+            let attr = if im.confidence == "measured" {
+                "implementationPurl"
+            } else {
+                "implementation"
+            };
+            if im.confidence != "declared" {
+                rec.basis.insert(
+                    attr.into(),
+                    format!("{} ({}): {}", im.confidence, im.source, im.basis),
+                );
+            }
         }
         answer(rec, &comps, ctx, canary_of(&rec.location), today);
         let plan = plan_for(rec);
@@ -995,7 +1427,7 @@ fn answer(
     // RSA key transport and other non-native key-exchange values: the WG
     // mapping reads only `kem` / `key-agree` primitives, so name them.
     let pke: Vec<String> = rec.uses(&["pke"]).iter().map(|u| u.name.clone()).collect();
-    if !pke.is_empty() && kex.is_empty() && rec.kind == "tls" {
+    if !pke.is_empty() && kex.is_empty() && matches!(rec.kind, "tls" | "jose") {
         rec.literal.insert("keyExchange", pke.join(","));
     }
     for g in &kex {
@@ -1012,12 +1444,26 @@ fn answer(
 
     // Library knowledge base on the implementation (or the co-located
     // candidate, which only ever informs answers marked as such).
+    // Measured implementations are as certain as declared ones; inferred
+    // ones only inform answers marked as inferred.
+    let from_impl = |want: &str| {
+        rec.implementation
+            .as_ref()
+            .filter(|im| im.confidence == want && kb_id(&im.name).is_some())
+            .map(|im| (im.source.clone(), im.name.clone(), im.version.clone()))
+    };
     let lib = rec
         .provider
         .as_ref()
         .and_then(|p| comps.get(p.as_str()))
         .map(|c| (c.bom_ref.clone(), c.name.clone(), c.version.clone(), true))
+        .or_else(|| from_impl("measured").map(|(r, n, v)| (r, n, v, true)))
+        .or_else(|| from_impl("inferred").map(|(r, n, v)| (r, n, v, false)))
         .or_else(|| rec.candidate.clone().map(|(r, n, v)| (r, n, v, false)));
+    let lib_is_candidate = rec
+        .candidate
+        .as_ref()
+        .is_some_and(|(r, _, _)| lib.as_ref().is_some_and(|l| &l.0 == r));
     let kb = lib.as_ref().and_then(|(_, n, v, certain)| {
         kb_id(n).map(|id| {
             (
@@ -1036,7 +1482,7 @@ fn answer(
             );
         }
     }
-    if let Some((r, n, _, false)) = &lib {
+    if let Some((r, n, _, false)) = lib.as_ref().filter(|_| lib_is_candidate) {
         rec.basis.insert(
             "candidateProvider".into(),
             format!("{n} ({r}) is the only catalogued crypto library seen on {}; not asserted as the implementation", rec.host),
@@ -1063,7 +1509,22 @@ fn answer(
         )
     };
 
+    // JOSE: JWS signs (or MACs) tokens; only JWE algorithms (key
+    // management + content encryption) establish keys and encrypt.
+    let jwe = rec.kind == "jose" && (!kex.is_empty() || !pke.is_empty() || !enc.is_empty());
+    let jose_served: &[&str] = if jwe {
+        &[
+            "key-establishment",
+            "encryption",
+            "entity-authentication",
+            "data-integrity",
+            "non-repudiation",
+        ]
+    } else {
+        &["entity-authentication", "data-integrity", "non-repudiation"]
+    };
     let served: &[&str] = match rec.kind {
+        "jose" => jose_served,
         "tls" | "ssh" | "ike" => &[
             "key-establishment",
             "encryption",
@@ -1391,6 +1852,31 @@ fn answer(
                 "a CA can issue classical and hybrid certificates side by side",
             );
         }
+        "jose" => {
+            if !jwe {
+                rec.literal.insert("keyExchange", "none".into());
+                rec.literal.insert("encryption", "none".into());
+            }
+            // HMAC-signed tokens: the MAC is the authentication.
+            let macs: Vec<String> = rec.uses(&["mac"]).iter().map(|u| u.name.clone()).collect();
+            if rec.uses(SIG).is_empty() && !macs.is_empty() {
+                rec.literal.insert("authentication", macs.join(","));
+            }
+            for m in macs {
+                rec.list("authenticationSupported", m);
+            }
+            rec.list("protocolVersionsSupported", "1.0");
+            rec.fact(
+                "negotiationControl",
+                "Issuer-selected per token: the JWS / JWE `alg` header names the algorithm; relying parties accept only the algorithms they are configured to accept",
+                "RFC 7515 section 4.1.1; OpenID Connect Discovery 1.0 section 3",
+            );
+            rec.fact(
+                "coexistence",
+                "simultaneous",
+                "a JWKS publishes several keys and algorithms side by side, chosen per token by kid / alg (RFC 7517 section 5)",
+            );
+        }
         _ => {}
     }
     if rec
@@ -1404,7 +1890,7 @@ fn answer(
     if rec
         .sources
         .iter()
-        .any(|s| s == "tls-endpoint" || s == "ssh-endpoint")
+        .any(|s| s == "tls-endpoint" || s == "ssh-endpoint" || s == "oidc-issuer")
     {
         rec.list("observationMethod", "active-probe");
     }
@@ -1444,6 +1930,23 @@ fn answer(
             manufacturer: None,
             fips_signals: fips_signals_of(c),
         }),
+        (None, _)
+            if rec
+                .implementation
+                .as_ref()
+                .is_some_and(|im| im.confidence == "measured") =>
+        {
+            rec.implementation.as_ref().map(|im| AssuranceQuery {
+                kind: "library".into(),
+                name: im.name.clone(),
+                version: im.version.clone(),
+                purl: im.purl.clone(),
+                manufacturer: None,
+                // A measured implementation (an SSH banner, a listener's
+                // TLS library) carries no FIPS-build evidence of its own.
+                fips_signals: Vec::new(),
+            })
+        }
         (None, &"pkcs11") | (None, &"ike") => ctx
             .hardware
             .iter()
@@ -1710,7 +2213,7 @@ impl Plan {
 fn plan_for(rec: &Rec) -> Plan {
     let focus = match rec.kind {
         "storage" | "kms" | "keystore" => "key-protection",
-        "x509-issuance" | "pki-management" => "entity-authentication",
+        "x509-issuance" | "pki-management" | "jose" => "entity-authentication",
         _ => "key-establishment",
     };
     let a = rec.purposes.get(focus).cloned().unwrap_or_default();
@@ -1760,7 +2263,9 @@ fn plan_for(rec: &Rec) -> Plan {
         ),
         (Some("available"), _, _) => (
             "switch-on",
-            if signing {
+            if rec.kind == "jose" {
+                "Switch on now: publish an ML-DSA signing key and sign tokens with it".to_string()
+            } else if signing {
                 "Switch on now: issue hybrid ML-DSA certificates".to_string()
             } else {
                 "Switch on now: enable the hybrid group (X25519MLKEM768)".to_string()
@@ -1793,6 +2298,10 @@ fn plan_for(rec: &Rec) -> Plan {
                 }
                 "storage" | "kms" | "keystore" => {
                     "Establish how the keys at rest are wrapped".to_string()
+                }
+                "jose" => {
+                    "Establish whether the token issuer and its relying parties support ML-DSA (draft JOSE identifiers)"
+                        .to_string()
                 }
                 _ => "Establish the interface's post-quantum capability".to_string(),
             },
@@ -1856,7 +2365,17 @@ fn required_markers(rec: &Rec) -> Vec<String> {
         "encryption",
         has_native(ENC) || rec.literal.contains_key("encryption"),
     );
-    need("implementationPurl", rec.provider.is_some());
+    // Only a declared or measured implementation states the WG attribute;
+    // an inferred one stays not stated (it is in
+    // `quantawatch:interface:implementation*` instead).
+    need(
+        "implementationPurl",
+        rec.provider.is_some()
+            || rec
+                .implementation
+                .as_ref()
+                .is_some_and(|im| im.confidence == "measured" && im.purl.is_some()),
+    );
     for f in [
         "enablementMethod",
         "providerLocation",
@@ -1968,6 +2487,18 @@ fn to_service(rec: &Rec) -> (CryptoService, Dependency) {
     if let Some((r, _, _)) = &rec.candidate {
         props.push(Property::new(PROP_CANDIDATE, r.clone()));
     }
+    if let Some(im) = &rec.implementation {
+        // A provider states `implementationPurl` through its `provides`
+        // edge (K9); a measured implementation states it directly.
+        if im.confidence == "measured" {
+            if let Some(purl) = &im.purl {
+                props.push(Property::new(p("implementationPurl"), purl.clone()));
+            }
+        }
+        props.push(Property::new(PROP_IMPLEMENTATION, im.label()));
+        props.push(Property::new(PROP_IMPLEMENTATION_CONFIDENCE, im.confidence));
+        props.push(Property::new(PROP_IMPLEMENTATION_SOURCE, im.source.clone()));
+    }
     for (k, v) in &rec.basis {
         props.push(Property::new(format!("{PROP_BASIS}{k}"), v.clone()));
     }
@@ -2062,6 +2593,19 @@ pub struct InterfaceRow {
     pub key_types: Vec<String>,
     pub key_types_supported: Vec<String>,
     pub key_wrapping: Option<String>,
+    /// The implementing library or software (`unknown` when nothing
+    /// states or evidences one).
+    #[serde(default = "unknown_label")]
+    pub implementation: String,
+    /// How [`Self::implementation`] is known: `declared` (operator tag or
+    /// `provides` edge), `measured` (observed at the interface), `inferred`
+    /// (co-located evidence, not stated as `implementationPurl`), `stated`
+    /// (a third-party document's `implementationPurl`) or `unknown`.
+    #[serde(default = "unknown_label")]
+    pub implementation_confidence: String,
+    /// Where the implementation value came from.
+    #[serde(default)]
+    pub implementation_source: Option<String>,
     /// Judgements (latest plan annotation), if any.
     pub next_step: Option<String>,
     pub next_step_text: Option<String>,
@@ -2093,6 +2637,10 @@ pub struct EvidenceRef {
     pub name: String,
     pub asset_type: String,
     pub locations: Vec<String>,
+}
+
+fn unknown_label() -> String {
+    "unknown".into()
 }
 
 fn capability_label(status: Option<&str>) -> String {
@@ -2308,6 +2856,16 @@ fn row_of(
                 .collect(),
         })
         .collect();
+    let first = |name: &str| prop_values(el, name).into_iter().next();
+    let (implementation, implementation_confidence) = match (
+        first(PROP_IMPLEMENTATION),
+        first(PROP_IMPLEMENTATION_CONFIDENCE),
+        i.text("implementationPurl"),
+    ) {
+        (Some(n), Some(c), _) => (n, c),
+        (_, _, Some(purl)) => (purl, "stated".to_string()),
+        _ => (unknown_label(), unknown_label()),
+    };
     InterfaceRow {
         bom_ref: i.id.clone(),
         name: i.name.clone(),
@@ -2345,6 +2903,9 @@ fn row_of(
             .map(|v| v.list())
             .unwrap_or_default(),
         key_wrapping: i.text("keyWrapping"),
+        implementation,
+        implementation_confidence,
+        implementation_source: first(PROP_IMPLEMENTATION_SOURCE),
         next_step: plan.map(|p| p.2.next_step.clone()),
         next_step_text: plan.map(|p| p.2.next_step_text.clone()),
         who_acts: plan.map(|p| p.2.who_acts.clone()),
@@ -2374,7 +2935,7 @@ fn csv_field(s: &str) -> String {
 /// The Interfaces table as CSV.
 pub fn rows_to_csv(rows: &[InterfaceRow]) -> String {
     let mut s = String::from(
-        "interface,kind,type,key_exchange,authentication,enablement,next_step,who_acts,blocker,coexistence,assurance,owner,priority,bom_ref\n",
+        "interface,kind,type,key_exchange,authentication,enablement,next_step,who_acts,blocker,coexistence,assurance,implementation,implementation_confidence,owner,priority,bom_ref\n",
     );
     for r in rows {
         let fields = [
@@ -2389,6 +2950,8 @@ pub fn rows_to_csv(rows: &[InterfaceRow]) -> String {
             r.blocker.clone(),
             r.coexistence.clone(),
             r.assurance.clone(),
+            r.implementation.clone(),
+            r.implementation_confidence.clone(),
             r.owner.join("; "),
             r.priority.clone().unwrap_or_default(),
             r.bom_ref.clone(),

@@ -67,7 +67,11 @@ also exercises temporary-credential signing.
 1. Create an app registration and a client secret. Give it the **Reader** role
    on the subscription, plus Key Vault read access (the **Key Vault Reader**
    and **Key Vault Certificate User** roles, or an access policy that allows
-   list and get on keys and certificates).
+   list and get on keys and certificates). Application Gateway certificates
+   stored in Key Vault (`keyVaultSecretId`) are read through the vault's
+   certificate API, so the Certificate User role is needed on every vault a
+   gateway references; without it those certificates report
+   `key-algorithm:unavailable` with the reason.
 2. Set the repository secrets `QW_LIVE_AZURE_TENANT_ID`,
    `QW_LIVE_AZURE_CLIENT_ID` and `QW_LIVE_AZURE_CLIENT_SECRET`.
 3. Set the repository variables `QW_LIVE_AZURE_SUBSCRIPTION_ID` and

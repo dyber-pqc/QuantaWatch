@@ -475,6 +475,11 @@ pub struct Listener {
     /// Container that publishes this port, if any.
     #[serde(default)]
     pub container: Option<String>,
+    /// TLS library the listening process has loaded ("OpenSSL 3.0.13"),
+    /// when the agent can read the process's modules. Optional: it makes
+    /// the interface's implementing library a measured fact.
+    #[serde(default)]
+    pub tls_library: Option<String>,
     #[serde(default)]
     pub probe: Option<Probe>,
 }

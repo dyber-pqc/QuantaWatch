@@ -77,6 +77,166 @@ pub fn resolve(raw: &str) -> String {
     t.to_string()
 }
 
+/// What a JOSE algorithm identifier does (RFC 7518 sections 3-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoseUse {
+    /// JWS `alg`: a digital signature.
+    Signature,
+    /// JWS `alg`: a MAC (HS256 ...).
+    Mac,
+    /// JWE `alg`: key management (key transport, agreement, wrapping).
+    KeyManagement,
+    /// JWE `enc`: content encryption.
+    ContentEncryption,
+    /// `none`: an unsecured JWS (RFC 7515 section 6, RFC 7518 3.6).
+    Unsecured,
+}
+
+/// A JOSE algorithm identifier (`alg` / `enc`) resolved to the canonical
+/// algorithm name the CBOM catalog (`qw_cbom::catalog`) uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoseAlgorithm {
+    /// The JOSE identifier as registered (`RS256`, `ES256`, `ML-DSA-65`).
+    pub jose: &'static str,
+    /// Canonical catalog name (`SHA256withRSA`, `ECDSA-P256`, ...); `none`
+    /// for the unsecured JWS.
+    pub canonical: &'static str,
+    pub usage: JoseUse,
+    /// Family, for key-size rules: `rsa`, `ec`, `eddsa`, `hmac`, `aes`,
+    /// `pbes2`, `ml-dsa`, `ml-kem`, `none`.
+    pub family: &'static str,
+}
+
+/// IANA "JSON Web Signature and Encryption Algorithms" (RFC 7518, RFC 8037,
+/// RFC 8812), plus the post-quantum identifiers of the IETF drafts:
+/// `ML-DSA-44/65/87` (draft-ietf-cose-dilithium, JOSE and COSE) and the
+/// ML-KEM key-management identifiers of draft-ietf-jose-pqc-kem.
+const JOSE: &[JoseAlgorithm] = &[
+    // --- JWS signatures ---
+    ja("RS256", "SHA256withRSA", JoseUse::Signature, "rsa"),
+    ja("RS384", "SHA384withRSA", JoseUse::Signature, "rsa"),
+    ja("RS512", "SHA512withRSA", JoseUse::Signature, "rsa"),
+    ja("PS256", "RSASSA-PSS", JoseUse::Signature, "rsa"),
+    ja("PS384", "RSASSA-PSS", JoseUse::Signature, "rsa"),
+    ja("PS512", "RSASSA-PSS", JoseUse::Signature, "rsa"),
+    ja("ES256", "ECDSA-P256", JoseUse::Signature, "ec"),
+    ja("ES384", "ECDSA-P384", JoseUse::Signature, "ec"),
+    ja("ES512", "ECDSA-P521", JoseUse::Signature, "ec"),
+    ja("ES256K", "ECDSA-secp256k1", JoseUse::Signature, "ec"),
+    ja("EdDSA", "Ed25519", JoseUse::Signature, "eddsa"),
+    ja("Ed25519", "Ed25519", JoseUse::Signature, "eddsa"),
+    ja("Ed448", "Ed448", JoseUse::Signature, "eddsa"),
+    ja("ML-DSA-44", "ML-DSA-44", JoseUse::Signature, "ml-dsa"),
+    ja("ML-DSA-65", "ML-DSA-65", JoseUse::Signature, "ml-dsa"),
+    ja("ML-DSA-87", "ML-DSA-87", JoseUse::Signature, "ml-dsa"),
+    // --- JWS MACs ---
+    ja("HS256", "HMAC-SHA256", JoseUse::Mac, "hmac"),
+    ja("HS384", "HMAC-SHA384", JoseUse::Mac, "hmac"),
+    ja("HS512", "HMAC-SHA512", JoseUse::Mac, "hmac"),
+    // --- Unsecured ---
+    ja("none", "none", JoseUse::Unsecured, "none"),
+    // --- JWE key management ---
+    ja("RSA1_5", "RSAES-PKCS1-v1_5", JoseUse::KeyManagement, "rsa"),
+    ja("RSA-OAEP", "RSAES-OAEP", JoseUse::KeyManagement, "rsa"),
+    ja("RSA-OAEP-256", "RSAES-OAEP", JoseUse::KeyManagement, "rsa"),
+    ja("RSA-OAEP-384", "RSAES-OAEP", JoseUse::KeyManagement, "rsa"),
+    ja("RSA-OAEP-512", "RSAES-OAEP", JoseUse::KeyManagement, "rsa"),
+    ja("ECDH-ES", "ECDH", JoseUse::KeyManagement, "ec"),
+    ja("ECDH-ES+A128KW", "ECDH", JoseUse::KeyManagement, "ec"),
+    ja("ECDH-ES+A192KW", "ECDH", JoseUse::KeyManagement, "ec"),
+    ja("ECDH-ES+A256KW", "ECDH", JoseUse::KeyManagement, "ec"),
+    ja("A128KW", "AES-128-KW", JoseUse::KeyManagement, "aes"),
+    ja("A192KW", "AES-192-KW", JoseUse::KeyManagement, "aes"),
+    ja("A256KW", "AES-256-KW", JoseUse::KeyManagement, "aes"),
+    ja("A128GCMKW", "AES-128-GCM", JoseUse::KeyManagement, "aes"),
+    ja("A192GCMKW", "AES-192-GCM", JoseUse::KeyManagement, "aes"),
+    ja("A256GCMKW", "AES-256-GCM", JoseUse::KeyManagement, "aes"),
+    ja(
+        "PBES2-HS256+A128KW",
+        "PBKDF2-HMAC-SHA256",
+        JoseUse::KeyManagement,
+        "pbes2",
+    ),
+    ja(
+        "PBES2-HS384+A192KW",
+        "PBKDF2-HMAC-SHA256",
+        JoseUse::KeyManagement,
+        "pbes2",
+    ),
+    ja(
+        "PBES2-HS512+A256KW",
+        "PBKDF2-HMAC-SHA256",
+        JoseUse::KeyManagement,
+        "pbes2",
+    ),
+    ja("ML-KEM-512", "ML-KEM-512", JoseUse::KeyManagement, "ml-kem"),
+    ja("ML-KEM-768", "ML-KEM-768", JoseUse::KeyManagement, "ml-kem"),
+    ja(
+        "ML-KEM-1024",
+        "ML-KEM-1024",
+        JoseUse::KeyManagement,
+        "ml-kem",
+    ),
+    // --- JWE content encryption ---
+    ja("A128GCM", "AES-128-GCM", JoseUse::ContentEncryption, "aes"),
+    ja("A192GCM", "AES-192-GCM", JoseUse::ContentEncryption, "aes"),
+    ja("A256GCM", "AES-256-GCM", JoseUse::ContentEncryption, "aes"),
+    ja(
+        "A128CBC-HS256",
+        "AES-128-CBC",
+        JoseUse::ContentEncryption,
+        "aes",
+    ),
+    ja(
+        "A192CBC-HS384",
+        "AES-192-CBC",
+        JoseUse::ContentEncryption,
+        "aes",
+    ),
+    ja(
+        "A256CBC-HS512",
+        "AES-256-CBC",
+        JoseUse::ContentEncryption,
+        "aes",
+    ),
+];
+
+const fn ja(
+    jose: &'static str,
+    canonical: &'static str,
+    usage: JoseUse,
+    family: &'static str,
+) -> JoseAlgorithm {
+    JoseAlgorithm {
+        jose,
+        canonical,
+        usage,
+        family,
+    }
+}
+
+/// Every JOSE identifier QuantaWatch resolves.
+pub fn jose_algorithms() -> &'static [JoseAlgorithm] {
+    JOSE
+}
+
+/// Resolve a JOSE `alg` / `enc` identifier. JOSE identifiers are
+/// case-sensitive; the lookup tolerates case and `_` for `-` (library
+/// constants such as `RSA_OAEP_256` or `ML_DSA_65`). Unknown identifiers
+/// are `None`, never guessed.
+pub fn jose(id: &str) -> Option<&'static JoseAlgorithm> {
+    let t = id.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(a) = JOSE.iter().find(|a| a.jose == t) {
+        return Some(a);
+    }
+    let norm = |s: &str| s.to_ascii_uppercase().replace('_', "-");
+    let n = norm(t);
+    JOSE.iter().find(|a| norm(a.jose) == n)
+}
+
 /// True if the string looks like a dotted OID.
 ///
 /// Requires at least 4 arcs: every real cryptographic OID has many, and the
@@ -142,6 +302,26 @@ mod tests {
         let out = resolve("1.2.3.4.5.6.7.8");
         assert_eq!(out, "unknown (1.2.3.4.5.6.7.8)");
         assert!(out.contains("1.2.3.4.5.6.7.8"), "the raw OID is preserved");
+    }
+
+    #[test]
+    fn jose_identifiers_resolve() {
+        assert_eq!(jose("RS256").unwrap().canonical, "SHA256withRSA");
+        assert_eq!(jose("ES512").unwrap().canonical, "ECDSA-P521");
+        assert_eq!(jose("EdDSA").unwrap().family, "eddsa");
+        assert_eq!(jose("none").unwrap().usage, JoseUse::Unsecured);
+        assert_eq!(jose("ML-DSA-65").unwrap().usage, JoseUse::Signature);
+        // Library constant spellings.
+        assert_eq!(jose("RSA_OAEP_256").unwrap().jose, "RSA-OAEP-256");
+        assert_eq!(jose("ml_dsa_44").unwrap().jose, "ML-DSA-44");
+        assert_eq!(jose("A256CBC_HS512").unwrap().canonical, "AES-256-CBC");
+        assert!(jose("RS1").is_none());
+        assert!(jose("").is_none());
+        // Identifiers are unique.
+        let mut ids: Vec<&str> = jose_algorithms().iter().map(|a| a.jose).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), jose_algorithms().len());
     }
 
     #[test]

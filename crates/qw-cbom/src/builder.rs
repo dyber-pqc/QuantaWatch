@@ -586,6 +586,7 @@ fn sighting_for(f: &Finding, scanner_id: &str) -> Sighting {
         "data_store" => ("data-store".to_string(), "other"),
         "model_file" => ("model-file".to_string(), "binary-analysis"),
         "ai_endpoint" => ("ai-endpoint".to_string(), "dynamic-analysis"),
+        "oidc_issuer" => ("oidc-issuer".to_string(), "dynamic-analysis"),
         other => (slug(other), "other"),
     };
     // An explicit source (connector / CT log / agent) wins.
@@ -765,6 +766,9 @@ const RECORD_META_KEYS: &[&str] = &[
     "tls_version",
     "cipher_suite",
     qw_scanner::FIPS_SIGNALS_KEY,
+    // JWS / JWT discovery: key identity (RFC 7638 thumbprint) and kind.
+    "key_id",
+    "key_type",
 ];
 
 /// The FIPS signals a library finding carries, as
@@ -799,6 +803,10 @@ fn finding_from_record(r: &FindingRecord) -> Finding {
         (CryptoAssetType::CryptoLibrary, "image") => "container_image",
         (CryptoAssetType::CryptoLibrary, "binary") => "binary",
         (_, "code") => "code",
+        (_, "jose") if r.location.starts_with("https://") || r.location.starts_with("http://") => {
+            "oidc_issuer"
+        }
+        (_, "jose") => "code",
         (_, "ssh") => "ssh_endpoint",
         (_, "certificate") => "file",
         (CryptoAssetType::DataStore, _) => "data_store",

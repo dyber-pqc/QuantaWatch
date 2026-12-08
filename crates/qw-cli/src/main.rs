@@ -56,10 +56,12 @@ enum Commands {
     /// Scan a target for cryptographic assets and PQC readiness
     Scan {
         /// What to scan: tls, deps, code, cert, image, binary, keystore,
-        /// model (AI/ML model files) or ai (an AI service endpoint)
+        /// model (AI/ML model files), ai (an AI service endpoint), jose (JWKS,
+        /// OIDC documents, JWT configuration and literals in a directory) or
+        /// oidc (an OpenID Connect issuer's published algorithms and keys)
         kind: String,
         /// Target: host[:port] for tls, file path for deps/cert, directory for
-        /// code; for image a `docker save` tarball, OCI layout dir, or registry
+        /// code / jose, issuer URL for oidc; for image a `docker save` tarball, OCI layout dir, or registry
         /// ref (registry auth from QW_REGISTRY_AUTH="user:pass"); for binary
         /// and keystore a file or directory (keystore passwords are tried from
         /// QW_KEYSTORE_PASSWORD).
@@ -2073,8 +2075,10 @@ async fn run_scan(kind: &str, target: &str) -> Result<Vec<qw_scanner::ScanResult
         "keystore" | "keys" => qw_scanner::ScanTarget::keystore(target),
         "model" | "models" | "ai_model" => qw_scanner::ScanTarget::model_path(target),
         "ai" | "ai_endpoint" | "mcp" => qw_scanner::ScanTarget::ai_endpoint(target),
+        "jose" | "jwt" => qw_scanner::ScanTarget::code_directory(target),
+        "oidc" | "issuer" => qw_scanner::ScanTarget::oidc_issuer(target),
         other => anyhow::bail!(
-            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore, model, ai)"
+            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore, model, ai, jose, oidc)"
         ),
     };
     Ok(registry.scan_all(&scan_target).await)

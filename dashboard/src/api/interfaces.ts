@@ -38,6 +38,12 @@ export interface InterfaceRow {
   keyTypes: string[];
   keyTypesSupported: string[];
   keyWrapping: string | null;
+  /** Implementing library or software; "unknown" when nothing states or evidences one. */
+  implementation: string;
+  /** declared | measured | inferred | stated | unknown. Only declared, measured and
+   *  stated values are the CBOM's implementationPurl; inferred ones are not. */
+  implementationConfidence: string;
+  implementationSource: string | null;
   nextStep: string | null;
   nextStepText: string | null;
   whoActs: string | null;

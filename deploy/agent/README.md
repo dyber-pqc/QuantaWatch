@@ -136,3 +136,24 @@ Those are reported as unavailable, and the rest of the inventory still works.
   measured when `openssl list -providers` reports it active; a `fips.so` /
   `fips.dll` file alone is inferred. macOS has no FIPS mode switch, and the
   report says so instead of guessing.
+
+## Which library implements an interface
+
+The gateway uses the report to fill each interface's implementing library
+(`docs/CBOM-PROFILES.md`, "declared, measured or inferred"):
+
+- **measured**: the `sshd` version (`serviceConfig.sshd.version`) and an SSH
+  probe's banner name the SSH server; a listener's optional
+  `tlsLibrary` field (the TLS library the listening process has loaded, e.g.
+  `"OpenSSL 3.0.13 30 Jan 2024"`) names the TLS implementation of
+  `<hostname>:<port>`. The current scripts do not fill `tlsLibrary` yet; a
+  collector that reads the process's loaded modules can.
+- **inferred**: the TLS libraries of the container that publishes a port
+  (`containers.items[].runtimes[]`), of the runtime the listening process is
+  (`listeners[].process` = `runtimes[].name`, e.g. `node` and its bundled
+  OpenSSL), and the host's OpenSSL / LibreSSL / BoringSSL runtimes. These
+  are reported as inferred and never stated as the CBOM's
+  `implementationPurl`.
+
+Evidence is keyed by the hostname in the report, so it meets an interface the
+gateway scanned only when the scan used the same name.

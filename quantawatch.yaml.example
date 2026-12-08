@@ -302,6 +302,23 @@ scanner:
       - "https://vllm.internal:8000"      # OpenAI-compatible
       - "https://tools.internal/mcp"      # MCP server
     timeout_secs: 10
+  # JWS / JWT discovery: the signing and encryption algorithms tokens use.
+  # Static (paths): JWKS files, saved OIDC discovery documents, explicit JWT
+  # library configuration in code (jsonwebtoken, jose, PyJWT, java-jwt, jjwt,
+  # Nimbus, golang-jwt, Microsoft.IdentityModel) and literal compact JWTs
+  # (only the header is decoded; payloads are never read or logged).
+  # Network (issuers): fetch <issuer>/.well-known/openid-configuration and its
+  # jwks_uri; records id_token_signing_alg_values_supported and the published
+  # key types and sizes. `alg: none` is flagged High.
+  jose:
+    enabled: false
+    paths:
+      - "/srv/app"
+    issuers:
+      - "https://login.example.com"
+      # - "https://login.microsoftonline.com/<tenant-id>/v2.0"
+    timeout_secs: 10
+    allow_http: false                     # true only for a lab issuer on plain http
   # Data-at-rest posture. Declares the data stores to evaluate (no data is ever
   # read). The KEY insight vs. a plain "is it encrypted?" check: a store can use
   # AES-256 at rest and STILL be harvest-now-decrypt-later exposed if the data
@@ -442,6 +459,20 @@ assets:
     application: dev-sandbox
     criticality: low
     owner: platform-team
+  # Interface implementations (the CBOM's implementationPurl). An explicit
+  # `implementation:<package URL>` tag always wins. Otherwise QuantaWatch
+  # fills the implementing library from evidence and says how it knows it:
+  # "measured" (observed at the interface: SSH identification string, the
+  # TLS library the listening process loaded) or "inferred" (one TLS library
+  # on the host, in the publishing container, or in the image / source tree
+  # named by an `image:` / `source:` tag). Inferred values never satisfy the
+  # profile's implementationPurl; with no evidence it stays "unknown".
+  # - id: api-edge
+  #   address: "api.example.com:443"
+  #   tags:
+  #     - "implementation:pkg:generic/openssl@3.5.1"
+  #     - "image:registry.example/api:7"       # libraries the image scanner found
+  #     - "source:/srv/app"                    # libraries the dependency scanner found
   # Federal agencies: fields for the OMB M-23-02 inventory export
   # (GET /api/migration/export/m-23-02, `qw migration export-m2302`).
   # - id: benefits-portal
@@ -486,6 +517,20 @@ connectors:
       - "ca_cert:/etc/quantawatch/cluster-ca.crt"
       # Dev only — skip API-server certificate verification entirely:
       # - "insecure"
+  # Azure: Key Vault keys / certificates (vault URL in endpoints[0]) and, with
+  # a subscription, Application Gateways. Service principal from
+  # AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET. For each gateway
+  # certificate (listener sslCertificates, trustedRootCertificates,
+  # trustedClientCertificates) the key algorithm, size / curve, signature
+  # algorithm and expiry are read from publicCertData; certificates held in
+  # Key Vault (keyVaultSecretId) are read from the vault's certificate API,
+  # which needs Microsoft.KeyVault/vaults/certificates/read (Key Vault
+  # Certificate User, or a `get certificates` access policy) on each vault.
+  # Without it each such certificate says why its key algorithm is unknown.
+  # - name: azure-prod
+  #   connector_type: azure
+  #   endpoints: ["https://kv-prod.vault.azure.net"]
+  #   tags: ["subscription:00000000-0000-0000-0000-000000000000"]
   # HashiCorp Vault PKI: CA issuers, role key types (an agility signal) and,
   # with `issued_certs`, the certificates it issued. Token from an env var.
   # - name: vault
