@@ -963,8 +963,8 @@ impl EkTrustStore {
             let Ok((_, c)) = X509Certificate::from_der(&der) else {
                 continue;
             };
-            let self_signed =
-                names_match(c.subject(), c.issuer()) && c.verify_signature(None).is_ok();
+            let self_signed = names_match(c.subject(), c.issuer())
+                && crate::x509sig::verify_cert_signature(&c, None);
             if self_signed {
                 s.roots.push(der);
             } else {
@@ -1242,7 +1242,7 @@ pub fn verify_ek_certificate(
 
     let issued_by = |child: &X509Certificate, parent: &X509Certificate| {
         names_match(child.issuer(), parent.subject())
-            && child.verify_signature(Some(parent.public_key())).is_ok()
+            && crate::x509sig::verify_cert_signature(child, Some(parent.public_key()))
     };
 
     let mut chain = Vec::new();

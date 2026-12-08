@@ -12,8 +12,8 @@ serde_json = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"] }
-p384 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
-p521 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+p521 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"] }
 sha2 = "0.10"
 hmac = "0.12"
 aes = "0.8"

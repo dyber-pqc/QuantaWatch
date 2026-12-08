@@ -380,12 +380,12 @@ pub fn import(source: &Path, out: &Path, vendor: Option<&str>) -> Result<ImportR
             }
             let (_, cert) = X509Certificate::from_der(&der).map_err(|e| format!("{path}: {e}"))?;
             let self_issued = cert.subject().as_raw() == cert.issuer().as_raw();
-            let self_signed = self_issued && cert.verify_signature(None).is_ok();
+            let self_signed = self_issued && crate::x509sig::verify_cert_signature(&cert, None);
             let subject = cert.subject().to_string();
             if self_issued && !self_signed {
                 notes.push(format!(
                     "{path}: '{subject}' is self-issued but its signature does not verify with \
-                     a supported algorithm (RSA, ECDSA P-256/P-384, Ed25519); it cannot act as a \
+                     a supported algorithm (RSA, ECDSA P-256/P-384/P-521, Ed25519); it cannot act as a \
                      trust anchor (stored as an intermediate)"
                 ));
             }

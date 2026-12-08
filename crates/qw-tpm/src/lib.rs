@@ -38,6 +38,7 @@ pub mod cab;
 pub mod client;
 pub mod ek;
 pub mod pcr;
+mod x509sig;
 
 pub use client::{activate_credential, produce_quote, read_endorsement, Tpm};
 pub use ek::{
