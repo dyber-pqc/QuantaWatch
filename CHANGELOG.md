@@ -63,6 +63,28 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.12] - 2026-12-08
+
+### Changed — prompt-injection classifier: Russian, Chinese and Arabic
+
+- The bundled classifier is retrained to catch Russian, Chinese and Arabic
+  injections: recall on machine-translated held-out attacks rose from
+  0.01-0.07 to 0.79-0.83 (Russian 0.785, just under the internal 0.80
+  target; Chinese 0.833; Arabic 0.802). The six original attack sets pooled:
+  0.903 -> 0.911.
+- False positives on ordinary prompts fell from 1.6% to 1.4% across 26
+  languages (English 2.5% -> 1.8%). Short Arabic greetings pass; attack-like
+  benign texts are flagged a little more often (pooled 3.9% -> 4.8%).
+- The Russian, Chinese and Arabic data are machine translations of the
+  existing training sets and of short ordinary prompts, made with pinned
+  OPUS-MT models (Apache-2.0); training refuses to run if a rebuilt
+  translation does not match its pinned SHA-256. The model card lists the
+  limits, the release gates and how often the held-out sets were scored.
+- New vocab format `qw-pi-hash-v2` makes each Chinese / Japanese character a
+  word of its own. The `ml` backend and `quantawatch_pi.py` still load the
+  older formats, but gateways older than this release cannot load the new
+  model.
+
 ## [0.1.11] - 2026-12-08
 
 ### Added — model-signature verification

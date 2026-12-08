@@ -517,14 +517,17 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
     TCB collateral (TCB Info, QE identity TCB levels) and CRLs are not
     evaluated, so verdicts say `tcb_status: not_evaluated`. Every provider
     reports its actual type.
-- **The bundled classifier adds coverage; it is not a large model.** Retrained
-  on seven permissively licensed datasets, it catches 90% of held-out attacks
-  (up from 39%) in English, German, French, Spanish, Italian, Portuguese,
-  Romanian and Turkish, with 1.6% false positives across ordinary prompts in
-  26 languages (2.5% for English). It is weaker on the deepset test split
-  (50% recall) and misses injections in languages it has no training data
-  for, such as Russian, Chinese, Japanese, Hindi and Arabic. It is off until
-  `monitor.ml.enabled`; see the
+- **The bundled classifier adds coverage; it is not a large model.** Trained
+  on seven permissively licensed datasets plus machine translations of them,
+  it catches 91% of held-out attacks in English, German, French, Spanish,
+  Italian, Portuguese, Romanian and Turkish, and 79-83% of machine-translated
+  attacks in Russian, Chinese and Arabic (Russian, 0.785, is just under the
+  0.80 release target). It flags 1.4% of ordinary prompts across 26 languages
+  (1.8% for English). The Russian, Chinese and Arabic numbers come from
+  translated test data, not native-written attacks; it is weaker on the
+  deepset test split (47% recall), flags 11-14% of attack-like but benign
+  translated texts, and still misses Japanese and Hindi injections. It is off
+  until `monitor.ml.enabled`; see the
   [model card](models/prompt-injection/MODEL_CARD.md).
 - **Storage tiers.** The single-node default is embedded SQLite (a
   `ReadWriteOnce` volume). For **horizontal scale-out**, point every replica at a

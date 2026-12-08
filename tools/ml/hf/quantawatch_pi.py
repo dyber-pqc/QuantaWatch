@@ -40,7 +40,17 @@ def _is_separator(cp: int) -> bool:
     )
 
 
-def _words(text: str, max_chars: int) -> list[str]:
+def _is_cjk(cp: int) -> bool:
+    return (
+        0x3040 <= cp <= 0x30FF
+        or 0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0x20000 <= cp <= 0x2FA1F
+    )
+
+
+def _words(text: str, max_chars: int, cjk: bool = False) -> list[str]:
     out, cur = [], []
     for ch in text[:max_chars].lower():
         cp = ord(ch)
@@ -50,6 +60,11 @@ def _words(text: str, max_chars: int) -> list[str]:
             if cur:
                 out.append("".join(cur))
                 cur = []
+        elif cjk and _is_cjk(cp):
+            if cur:
+                out.append("".join(cur))
+                cur = []
+            out.append(ch)
         else:
             cur.append(ch)
     if cur:
@@ -66,8 +81,11 @@ def _fnv1a64(s: str) -> int:
 
 class PromptInjectionClassifier:
     def __init__(self, weights: dict, meta: dict, max_chars: int = 4000):
-        if meta.get("format") != "qw-pi-hash-v1":
-            raise ValueError(f"unsupported vocab format: {meta.get('format')}")
+        fmt = meta.get("format")
+        if fmt not in ("qw-pi-hash-v1", "qw-pi-hash-v2"):
+            raise ValueError(f"unsupported vocab format: {fmt}")
+        # v2: every kana / CJK ideograph is a word of its own.
+        self.cjk = fmt == "qw-pi-hash-v2" and bool(meta.get("cjk_chars"))
         self.vocab: dict[str, int] = meta["vocab"]
         self.buckets = int(meta["buckets"])
         self.ngrams = tuple(meta["char_ngrams"])
@@ -85,7 +103,7 @@ class PromptInjectionClassifier:
         return cls(load_file(os.path.join(path, "model.safetensors")), meta, max_chars)
 
     def _ids(self, text: str) -> list[int]:
-        ws = _words(text, self.max_chars)
+        ws = _words(text, self.max_chars, self.cjk)
         v, b = len(self.vocab), self.buckets
         ids = [self.vocab[w] for w in ws if w in self.vocab]
         if self.bigrams:
