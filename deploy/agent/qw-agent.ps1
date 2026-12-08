@@ -1038,6 +1038,12 @@ function Invoke-ListenerProbe($l) {  $addr = "$($l.address)"
       if ($isTds) { return (Invoke-TdsProbe $addr $port) }
       $probe.error = $(if ($h) { $h.error } else { $hErr }); return $probe
     }
+    # SQL Server 2022+ also accepts TLS first (TDS 8.0), so a successful
+    # direct handshake does not rule SQL Server out on an unrecognised port:
+    # confirm with a plaintext PRELOGIN, which anything but TDS rejects.
+    $isTds = $false
+    try { $t = Open-TdsPrelogin $addr $port; $t.client.Close(); $isTds = $true } catch { }
+    if ($isTds) { return (Invoke-TdsProbe $addr $port) }
     $probe.kind = 'tls'; $probe.ok = $true
     $probe.tlsVersion = $h.version; $probe.keyExchange = $h.keyExchange; $probe.cipher = $h.suite
     try {
