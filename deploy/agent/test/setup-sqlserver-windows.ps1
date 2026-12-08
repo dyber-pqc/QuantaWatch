@@ -37,7 +37,11 @@ function Invoke-Download([string]$url, [string]$out) {
 function Invoke-Timed([string]$exe, [string[]]$argv, [int]$minutes) {
   Write-Host "> $exe $($argv -join ' ')"
   $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru -NoNewWindow
+  # Read the handle now: without it, Windows PowerShell's Process object
+  # reports an empty ExitCode once the process has exited.
+  $null = $p.Handle
   if (-not $p.WaitForExit($minutes * 60 * 1000)) { try { $p.Kill() } catch { }; throw "$exe timed out after $minutes minutes" }
+  $p.WaitForExit()
   return $p.ExitCode
 }
 function Show-SetupLogs {

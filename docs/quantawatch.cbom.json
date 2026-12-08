@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:3e742099-4312-572f-b16a-7c3235d9287c",
+  "serialNumber": "urn:uuid:afa005ac-b872-5161-b7e2-1b61a0fbcf7c",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -50,6 +50,80 @@
     ]
   },
   "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/3des-ede-cbc",
+      "name": "3DES-EDE-CBC",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "block-cipher",
+          "parameterSetIdentifier": "168",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "mode": "cbc",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ],
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.2.840.113549.3.7"
+      },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/des"
+              }
+            ]
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_weak"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "20"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/des"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/des"
+        }
+      ]
+    },
     {
       "type": "cryptographic-asset",
       "bom-ref": "crypto/algorithm/aes-128-gcm",
@@ -354,6 +428,80 @@
         {
           "name": "quantawatch:providedBy",
           "value": "pkg:cargo/rustls"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/des-cbc",
+      "name": "DES-CBC",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "block-cipher",
+          "parameterSetIdentifier": "56",
+          "executionEnvironment": "unknown",
+          "implementationPlatform": "unknown",
+          "certificationLevel": [
+            "unknown"
+          ],
+          "mode": "cbc",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ],
+          "classicalSecurityLevel": 56,
+          "nistQuantumSecurityLevel": 0
+        },
+        "oid": "1.3.14.3.2.7"
+      },
+      "evidence": {
+        "identity": [
+          {
+            "field": "name",
+            "confidence": 0.3,
+            "methods": [
+              {
+                "technique": "other",
+                "confidence": 0.3,
+                "value": "inferred-from-library:pkg:cargo/des"
+              }
+            ]
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_weak"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "20"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:provenance",
+          "value": "inferred-from-library:pkg:cargo/des"
+        },
+        {
+          "name": "quantawatch:providedBy",
+          "value": "pkg:cargo/des"
         }
       ]
     },
@@ -2099,6 +2247,63 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/des",
+      "name": "des",
+      "purl": "pkg:cargo/des",
+      "evidence": {
+        "identity": [
+          {
+            "field": "purl",
+            "confidence": 0.7,
+            "methods": [
+              {
+                "technique": "manifest-analysis",
+                "confidence": 0.7,
+                "value": "dependency-manifest"
+              }
+            ]
+          }
+        ],
+        "occurrences": [
+          {
+            "location": "crates/qw-scanner/Cargo.toml",
+            "additionalContext": "source=dependency-manifest; scanner=dependency"
+          }
+        ]
+      },
+      "properties": [
+        {
+          "name": "quantawatch:pqcStatus",
+          "value": "classical_weak"
+        },
+        {
+          "name": "quantawatch:postureScore",
+          "value": "5"
+        },
+        {
+          "name": "quantawatch:application",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:criticality",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:environment",
+          "value": "unknown"
+        },
+        {
+          "name": "quantawatch:owner",
+          "value": "unassigned"
+        },
+        {
+          "name": "quantawatch:source",
+          "value": "dependency-manifest"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/ed25519-dalek",
       "name": "ed25519-dalek",
       "purl": "pkg:cargo/ed25519-dalek",
@@ -2734,6 +2939,13 @@
       ]
     },
     {
+      "ref": "pkg:cargo/des",
+      "provides": [
+        "crypto/algorithm/3des-ede-cbc",
+        "crypto/algorithm/des-cbc"
+      ]
+    },
+    {
       "ref": "pkg:cargo/ed25519-dalek",
       "provides": [
         "crypto/algorithm/ed25519"
@@ -2842,6 +3054,7 @@
       "assemblies": [
         "pkg:cargo/argon2",
         "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/des",
         "pkg:cargo/ed25519-dalek",
         "pkg:cargo/hmac",
         "pkg:cargo/jsonwebtoken",
@@ -2892,6 +3105,7 @@
       "dependencies": [
         "pkg:cargo/argon2",
         "pkg:cargo/chacha20poly1305",
+        "pkg:cargo/des",
         "pkg:cargo/ed25519-dalek",
         "pkg:cargo/hmac",
         "pkg:cargo/jsonwebtoken",
@@ -2906,6 +3120,20 @@
     }
   ],
   "annotations": [
+    {
+      "subjects": [
+        "crypto/algorithm/3des-ede-cbc",
+        "crypto/algorithm/des-cbc"
+      ],
+      "annotator": {
+        "service": {
+          "name": "QuantaWatch policy evaluation",
+          "version": "0.1.12"
+        }
+      },
+      "timestamp": "1970-01-01T00:00:00Z",
+      "text": "{\"type\":\"quantawatch:lifecycle/v1\",\"summary\":\"Forbidden under policy quantawatch-default: replace immediately; replace with AES-256-GCM\",\"lifecycle\":\"forbidden\",\"policyStatus\":\"forbidden\",\"policy\":{\"name\":\"quantawatch-default\",\"version\":\"50151333eead6c5b\",\"deadline\":\"2035-01-01\"},\"replaceWith\":\"AES-256-GCM\"}"
+    },
     {
       "subjects": [
         "crypto/algorithm/aes-128-gcm",
@@ -2971,11 +3199,11 @@
   "properties": [
     {
       "name": "quantawatch:posture:overallScore",
-      "value": "91.7"
+      "value": "90.5"
     },
     {
       "name": "quantawatch:posture:totalAssets",
-      "value": "12"
+      "value": "13"
     },
     {
       "name": "quantawatch:posture:calculatedAt",
@@ -2984,6 +3212,10 @@
     {
       "name": "quantawatch:posture:status:classical_secure",
       "value": "10"
+    },
+    {
+      "name": "quantawatch:posture:status:classical_weak",
+      "value": "1"
     },
     {
       "name": "quantawatch:posture:status:pqc_ready",
@@ -3007,11 +3239,11 @@
     },
     {
       "name": "quantawatch:posture:category:Dependencies:score",
-      "value": "66.66666666666667"
+      "value": "61.92307692307692"
     },
     {
       "name": "quantawatch:posture:category:Dependencies:assetCount",
-      "value": "12"
+      "value": "13"
     },
     {
       "name": "quantawatch:posture:category:Keys & Code:score",
