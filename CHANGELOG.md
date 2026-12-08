@@ -63,6 +63,25 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.14] - 2026-12-08
+
+### Fixed — TPM
+
+- EK certificate chains signed with ECDSA P-521 (with SHA-256, SHA-384 or
+  SHA-512) now verify. TPM vendors' ECC roots commonly use P-521 / SHA-512
+  (STMicro STSAFE ECC Root CA 02, Infineon OPTIGA ECC Root CA 2 and 3,
+  Nuvoton NPCTxxx ECC521, Nations Technologies, Qualcomm), so ECC EK
+  certificates from those TPMs were rejected, and `qw tpm-ca import` stored
+  those roots as intermediates.
+
+### Tested
+
+- `qw tpm-enroll --device tbs` run end to end on a physical
+  STMicroelectronics ST33KTPM2X under Windows: RSA 2048, ECC P-256 and
+  ECC P-384 EK certificates verified to STMicro's roots from Microsoft's
+  `TrustedTpm.cab`, credential activation succeeded with each EK, and a PCR
+  baseline was recorded from a fresh quote.
+
 ## [0.1.13] - 2026-12-08
 
 ### Changed — prompt-injection classifier: Japanese and Hindi

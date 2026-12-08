@@ -492,16 +492,22 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Hardware roots of trust are tested against software, not yet physical
-  hardware.**
+- **Hardware roots of trust: the TPM path has run on a physical TPM; the TEE
+  paths have only run against generated evidence.**
   - *TPM 2.0:* EK certification and credential activation cover the TCG
     low-range templates and the high-range RSA 2048/3072/4096, ECC
     P-256/P-384/P-521 and SM2 P-256 (H-5) templates. CI runs it end to end
     against swtpm, including the P-384 EK; RSA 4096 and H-5 are untested end
     to end because swtpm can't create them (H-5 is checked against the TCG
-    spec values in unit tests). On real hardware, reading an Infineon SLB
-    9672's EK certificates is verified; credential activation has not yet been
-    run on a physical TPM. No TPM vendor CA bundle ships, but
+    spec values in unit tests). On real hardware, enrollment has run end to
+    end on an STMicroelectronics ST33KTPM2X (firmware 9.258) under Windows
+    TBS: its RSA 2048, ECC P-256 and ECC P-384 EK certificates verified to
+    STMicro's roots (the ECC root is ECDSA P-521 / SHA-512), credential
+    activation succeeded with each EK, and a PCR baseline was recorded from a
+    fresh quote. Reading an Infineon SLB 9672's EK certificates is also
+    verified. Other vendors' TPMs, Linux `/dev/tpmrm0` on real hardware and the
+    high-range P-521, RSA 3072/4096 and SM2 EKs haven't run on a physical TPM.
+    No TPM vendor CA bundle ships, but
     `qw tpm-ca import TrustedTpm.cab` builds one from Microsoft's published
     cabinet (check its Authenticode signature first); firmware TPMs often keep
     no EK certificate in NV (pass `--ek-cert`); on Windows the gateway must run
