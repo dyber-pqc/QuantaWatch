@@ -1,0 +1,3 @@
+# SYNTHETIC test fixture (QuantaWatch): /etc/crypto-policies/config after
+# `update-crypto-policies --set FIPS` (or `fips-mode-setup --enable`).
+FIPS

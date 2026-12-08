@@ -1,0 +1,10 @@
+# SYNTHETIC test fixture (QuantaWatch): the layout `openssl fipsinstall`
+# writes. The MAC values are placeholders, not a real module's.
+[fips_sect]
+activate = 1
+install-version = 1
+conditional-errors = 1
+security-checks = 1
+module-mac = 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF
+install-mac = FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00:FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00
+install-status = INSTALL_SELF_TEST_KATS_RUN

@@ -1,0 +1,24 @@
+# SYNTHETIC test fixture (QuantaWatch): FIPS provider activated in-line and
+# FIPS-approved algorithms made the default (fips_module(7), "Making all
+# applications use the FIPS provider by default").
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+.include = /usr/local/ssl/fipsmodule.cnf
+
+[openssl_init]
+providers = provider_sect
+alg_section = algorithm_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[fips_sect]
+activate = 1
+
+[base_sect]
+activate = 1
+
+[algorithm_sect]
+default_properties = fips=yes

@@ -283,6 +283,52 @@ public static class QwBcrypt {
 }
 $report.osCrypto = $osCrypto
 
+# --------------------------------------------------------------------- FIPS --
+# Raw facts only; the gateway parses them. The OS policy flag is context: it
+# does not show which crypto module (or which version) a process uses.
+$fipsKey = 'HKLM:\System\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy'
+$fipsVal = Get-Reg $fipsKey 'Enabled'
+$fipsPolicy = [ordered]@{
+  platform     = 'windows'
+  source       = 'HKLM\System\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy\Enabled'
+  configurable = $true
+}
+if ($null -ne $fipsVal) {
+  $fipsPolicy.value = "$fipsVal"
+  $fipsPolicy.enabled = ([int]$fipsVal -ne 0)
+} elseif (Test-Path $fipsKey) {
+  # The value is absent until someone sets the policy: the default is off.
+  $fipsPolicy.enabled = $false
+  $fipsPolicy.note = 'FipsAlgorithmPolicy\Enabled not set (default: off)'
+} else {
+  $fipsPolicy.note = 'FipsAlgorithmPolicy key not readable'
+}
+$fips = [ordered]@{ osPolicy = $fipsPolicy; opensslConfig = @(); providerFiles = @() }
+if (Test-Cmd 'openssl') {
+  $prov = (Invoke-Native 'openssl' @('list', '-providers') | Select-Object -First 60) -join "`n"
+  if ($prov -match '(?i)fips') { $fips.opensslProviders = $prov }
+  $dir = Invoke-Native 'openssl' @('version', '-d') | Select-Object -First 1
+  $mod = Invoke-Native 'openssl' @('version', '-m') | Select-Object -First 1
+  $cfgs = @()
+  if ($dir -match '^OPENSSLDIR:\s*"(.*)"') { $d = $Matches[1]; $cfgs += [IO.Path]::Combine($d, 'openssl.cnf'); $cfgs += [IO.Path]::Combine($d, 'fipsmodule.cnf') }
+  if ($env:OPENSSL_CONF) { $cfgs += $env:OPENSSL_CONF }
+  $cfgOut = @()
+  foreach ($f in ($cfgs | Select-Object -Unique)) {
+    if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+    # Section headers and the FIPS-relevant keys only (no comments), and only
+    # from a file that mentions FIPS at all.
+    $lines = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*(\[|\.include|fips|activate|default_properties|module-mac|install-|providers|alg_section|openssl_conf)' } | Select-Object -First 200)
+    $text = $lines -join "`n"
+    if ($text -match '(?i)fips') { $cfgOut += [ordered]@{ path = $f; text = $text } }
+  }
+  $fips.opensslConfig = $cfgOut
+  if ($mod -match '^MODULESDIR:\s*"(.*)"') {
+    $fdll = [IO.Path]::Combine($Matches[1], 'fips.dll')
+    if (Test-Path -LiteralPath $fdll -PathType Leaf -ErrorAction SilentlyContinue) { $fips.providerFiles = @($fdll) }
+  }
+}
+$report.fips = $fips
+
 # --------------------------------------------------- SChannel TLS settings --
 $schRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
 $protoDefaults = [ordered]@{

@@ -27,6 +27,7 @@ the gateway, which classifies its post-quantum posture.
 | Peers | established connections to TLS / SSH ports | same |
 | Containers | engines, running containers, runtime versions from image `ENV` | **+ read-only version probe inside running containers** (`QW_CONTAINER_EXEC=0` to skip) |
 | Runtimes | OpenSSL (incl. copies bundled in apps), .NET, Java, Node.js, Python, Go | same |
+| FIPS | OS FIPS policy (`/proc/sys/crypto/fips_enabled`, RHEL `crypto-policies`, Windows `FipsAlgorithmPolicy`), `openssl list -providers`, the FIPS lines of `openssl.cnf` / `fipsmodule.cnf`, the FIPS provider file | same |
 
 Active mode never touches another host. Remote targets are scanned by the
 gateway's own network / TLS / SSH scanners, scoped to authorized targets.
@@ -129,3 +130,9 @@ Those are reported as unavailable, and the rest of the inventory still works.
   Network.framework) is inferred from the macOS version (26+).
 - **Bundled OpenSSL 3.x** found only by file name (no version resource) is
   reported without a version rather than guessed.
+- **FIPS**: the OS policy flag is read, but it only says the OS asks for FIPS
+  mode; it does not show which module (or version) a process uses, so it never
+  upgrades a module's assurance on its own. The OpenSSL FIPS provider counts as
+  measured when `openssl list -providers` reports it active; a `fips.so` /
+  `fips.dll` file alone is inferred. macOS has no FIPS mode switch, and the
+  report says so instead of guessing.

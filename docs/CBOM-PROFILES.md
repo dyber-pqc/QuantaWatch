@@ -153,7 +153,7 @@ baseline accepts at the observed stage with partial coverage).
 | Q2 enablement | `enablementMethod`, `minimumProductVersion` | already in use → `already-enabled`; library offers it → `configuration`; library too old → `software-update` to the knowledge base's named version ("OpenSSL 3.5.0"); hardware verdict `replace` → `hardware-change`, `software-upgradable` → `software-update` |
 | Q3 blocker | `capabilityByPurpose:<p>:blockedBy` (`provider` = the library, `product`, `hardware`, `standard`, `certification`) | library knowledge base, hardware verdicts, and vendor statements carried by imported CBOMs (a library that `provides` an interface and states its own capability) |
 | Q4 peers | `coexistence`, `negotiationControl`, `integrationConstraints` | interop canary: `ready` → simultaneous, `already required` → exclusive, `path intolerant` / `server not hybrid` → the constraint, with "who acts: you then peers" |
-| Q5 assurance | `moduleValidationScheme`, `moduleValidationRef`, `validatedModeAvailability` | the `qw-assurance` snapshot (NIST CMVP with its CAVP references, Common Criteria portal, ENISA EUCC) through `qw_cbom::interfaces::SnapshotAssurance` — in the gateway the same snapshot `GET /api/assurance` serves, including refreshed CMVP status — for the interface's implementing library (or the HSM / VPN device, or the KMS service). Only a **high-confidence** match that claims validation is a fact: `moduleValidationScheme` (`fips-140-3` / `fips-140-2`), `moduleValidationRef` (the certificate page) and `quantawatch:assurance:validated` (certificate number, standard, status, source URL, retrieval date; Common Criteria / EUCC certificates too). Every weaker match is `quantawatch:assurance:candidate` — "not established", with the matcher's `notClaimedBecause` reasons — and the scheme stays `unknown`. When the curated snapshot has no certificate for the module, its full register index (every NIST CMVP certificate, the CMVP Modules In Process / Implementation Under Test lists, every Common Criteria portal product and the EUCC register, as of the index's retrieval date) is searched by name: a listing becomes a `quantawatch:assurance:candidate` (registers state no versions, so it is never established), and `quantawatch:basis:moduleValidationScheme` records the register outcome — `listed`, `in process`, or "not listed … as of <date>", wording used only when that index was consulted. `validatedModeAvailability` (whether the deployment runs the module in its validated mode) is not something a certificate tells, so it stays `unknown` |
+| Q5 assurance | `moduleValidationScheme`, `moduleValidationRef`, `validatedModeAvailability` | the `qw-assurance` snapshot (NIST CMVP with its CAVP references, Common Criteria portal, ENISA EUCC) through `qw_cbom::interfaces::SnapshotAssurance` — in the gateway the same snapshot `GET /api/assurance` serves, including refreshed CMVP status — for the interface's implementing library (or the HSM / VPN device, or the KMS service). Only a **high-confidence** match that claims validation is a fact: `moduleValidationScheme` (`fips-140-3` / `fips-140-2`), `moduleValidationRef` (the certificate page) and `quantawatch:assurance:validated` (certificate number, standard, status, source URL, retrieval date; Common Criteria / EUCC certificates too). Every weaker match is `quantawatch:assurance:candidate` — "not established", with the matcher's `notClaimedBecause` reasons — and the scheme stays `unknown`. When the curated snapshot has no certificate for the module, its full register index (every NIST CMVP certificate, the CMVP Modules In Process / Implementation Under Test lists, every Common Criteria portal product and the EUCC register, as of the index's retrieval date) is searched by name: a listing becomes a `quantawatch:assurance:candidate` (registers state no versions, so it is never established), and `quantawatch:basis:moduleValidationScheme` records the register outcome — `listed`, `in process`, or "not listed … as of <date>", wording used only when that index was consulted. A library's FIPS-build signals (`quantawatch:fips:signal`, see [FIPS-build signals](#fips-build-signals)) take the place of the module's name marker: a **measured**, module-scoped signal for the matched family, at the queried version when the signal states one, lets an exact-version certificate match reach high confidence. An OS FIPS policy flag, an inferred signal or a signal of another version never does; each is stated among the `notClaimedBecause` reasons. `validatedModeAvailability` (whether the deployment runs the module in its validated mode) is not something a certificate tells, so it stays `unknown` |
 | Q6 depth | `keyTypes`, `keyTypesSupported`, `keyOperations`, `keyStoreLocation`, `keyManagementFunction`, `keyWrapping`, `keyWrappingSupported`, `externalDependencies` | KMS key specs, Vault PKI role key types and issuer keys, HSM-declared algorithms, data-at-rest keys |
 
 **Unknowns are stated, never omitted.** Every attribute a baseline or
@@ -173,6 +173,67 @@ asset — `quantawatch:owner`, `application`, `businessService`, `criticality`,
 `assets:` config plus CMDB sources, `GET /api/context/assets`), with
 `quantawatch:contextSource` naming where it came from (`config`,
 `cmdb:<name>`, `config+cmdb:<name>`).
+
+### FIPS-build signals
+
+The binary, dependency and image scanners, and the host agents, report what
+shows that a library is a FIPS build, or that FIPS mode is on. Each signal is a
+JSON object in a `quantawatch:fips:signal` property on the library component
+(and in the finding's `fips_signals` evidence line):
+
+```json
+{ "kind": "openssl-fips-provider", "scope": "module", "module": "openssl",
+  "name": "OpenSSL FIPS Provider", "version": "3.1.2", "basis": "measured",
+  "evidence": "provider binary names itself \"OpenSSL FIPS Provider\" and carries version 3.1.2",
+  "source": "usr/lib64/ossl-modules/fips.so" }
+```
+
+`basis` is `measured` when the module itself said it (its own name and version
+strings, `openssl list -providers` showing it active, a configuration that
+activates it) and `inferred` when the signal is indirect (a file named
+`fips.so` without the provider's strings, a lockfile entry, a `-fips` version
+suffix, a provider listed but not active). `scope` is `module` or `os-policy`.
+
+| Signal (`kind`) | Detected from | Basis |
+|---|---|---|
+| `openssl-fips-provider` | `fips.so` / `fips.dll` / `fips.dylib` carrying "OpenSSL FIPS Provider" and one standalone release string (3.x); `openssl list -providers` (host agent) | measured (file named so without the strings, or listed but not active: inferred) |
+| `openssl-fips-config` | `openssl.cnf` with `.include …fipsmodule.cnf` and/or `fips = <section>` with `activate = 1` | measured (listed only: inferred) |
+| `openssl-fips-default-properties` | `openssl.cnf` `default_properties = fips=yes` | measured |
+| `openssl-fips-module-config` | `fipsmodule.cnf` with `module-mac` (written by `openssl fipsinstall`) | measured |
+| `openssl-fips-object-module` | 1.0.x builds: "OpenSSL FIPS Object Module x.y.z"; `FIPS_mode_set` + `FIPS_mode` alone; a `-fips` version suffix | measured / inferred / inferred |
+| `boringcrypto` | BoringSSL `BORINGSSL_bcm_*` / FIPS self-test markers | measured, without a version |
+| `go-boringcrypto` | Go buildinfo `GOEXPERIMENT=boringcrypto`, or the `crypto/internal/boring/sig.BoringCrypto` marker | measured, without a version |
+| `go-fips140` | Go 1.24+ buildinfo `GOFIPS140=vX.Y.Z`, the frozen `crypto/internal/fips140/vX.Y.Z` package path, `DefaultGODEBUG` `fips140=` | measured (`GOFIPS140=latest`: no module version) |
+| `aws-lc-fips` | "AWS-LC FIPS x.y.z" or `aws_lc_fips_N_N_N_` symbol prefixes; `aws-lc-fips-sys` in `Cargo.lock` | measured / inferred |
+| `wolfssl-fips` | wolfCrypt FIPS markers (`wolfCrypt_GetStatus_fips`, `wolfCrypt_SetCb_fips`, the in-core integrity check string) | measured, without a version |
+| `nss-fips-mode` | NSS `pkcs11.txt` naming "NSS Internal FIPS PKCS #11 Module" or carrying the `fips` flag | measured, without a version |
+| `bc-fips` / `bctls-fips` | the jar's own metadata (`pom.properties`, or the manifest's bundle symbolic name and version); `pom.xml` dependencies | measured from the jar, inferred from `pom.xml` |
+| `sunpkcs11-nss-fips` | `java.security` `security.provider.N=SunPKCS11 …nss-fips…` (`fips.provider.N` alone: inferred) | measured / inferred |
+| `os-fips-policy` | Linux `/proc/sys/crypto/fips_enabled`; RHEL-family `crypto-policies/config` `FIPS`; Windows `HKLM\System\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy\Enabled` (Windows agent); macOS: not configurable, stated as such | measured, OS scope |
+
+Modules versioned apart from the library that loads them are their own
+components, so their version is never confused with the host library's:
+`openssl-fips-provider` (a 3.1.2 provider loaded by a 3.5 libcrypto),
+`go-fips140` (the Go Cryptographic Module version, not the toolchain's) and
+`aws-lc`.
+
+**How signals move a module match.** No new trust level is added; signals feed
+the existing confidence model in `qw-assurance`:
+
+- A measured, module-scoped signal for the matched certificate family counts as
+  the module's FIPS marker (the same marker a name such as `bc-fips` carries).
+  With an **exact** version match that reaches high confidence, and a high
+  match to an active or historical certificate is established as validated.
+- A signal that states a version must agree with the queried version (same
+  release); otherwise it is rejected and the reason stated.
+- A measured signal's self-reported name ("Red Hat Enterprise Linux 9 - OpenSSL
+  FIPS Provider", "Go Cryptographic Module") is used to identify the module, so
+  a platform-specific certificate can match when the module names its platform.
+- An OS FIPS policy flag is context only: it never sets the marker, never
+  upgrades a module, and a match with only that is stated as "an OS policy flag
+  alone does not show this module is the validated build".
+- Inferred signals never upgrade.
+- A register-only listing (no version) stays a candidate whatever the signals.
 
 ### Judgements
 

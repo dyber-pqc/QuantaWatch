@@ -165,6 +165,54 @@ elif [ -n "$OPENSSL_BIN" ]; then
   if [ -n "$G" ]; then TLS_JSON="{\"stack\":\"OpenSSL\",\"groups\":[$G],\"policy\":$(jstr "$POL")}"; fi
 fi
 
+# ------------------------------------------------------------------ FIPS --
+# Raw facts only; the gateway parses them. The OS flag is context: it does
+# not show which crypto module (or which version) a process actually uses.
+# JSON string that keeps line breaks (as \n) for multi-line command output.
+jtext() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\t' ' ' | tr -d '\000-\011\013-\037' | awk 'BEGIN { ORS = "" } { if (NR > 1) printf "%s", "\\n"; print }'; }
+FP_PLAT="$OSKIND"; FP_EN=null; FP_SRC=""; FP_VAL=""; FP_CP=""; FP_CONF=true; FP_NOTE=""
+if [ "$OSKIND" = linux ]; then
+  if [ -r /proc/sys/crypto/fips_enabled ]; then
+    FP_SRC=/proc/sys/crypto/fips_enabled
+    FP_VAL=$(tr -d ' \n' < /proc/sys/crypto/fips_enabled 2>/dev/null)
+    case "$FP_VAL" in 1) FP_EN=true ;; 0) FP_EN=false ;; esac
+  else
+    FP_NOTE="no /proc/sys/crypto/fips_enabled: the kernel was built without FIPS mode support"
+  fi
+  if [ -r /etc/crypto-policies/config ]; then
+    FP_CP=$(grep -v '^[[:space:]]*#' /etc/crypto-policies/config 2>/dev/null | grep -v '^[[:space:]]*$' | head -1)
+  elif [ -n "${POL:-}" ]; then FP_CP=$POL; fi
+elif [ "$OSKIND" = macos ]; then
+  FP_CONF=false
+  FP_NOTE="macOS has no FIPS mode to switch on or off: Apple validates corecrypto per OS release and system services always use it; nothing on the host shows which validated version is in use"
+fi
+FP_PROV=""; FP_CFG=""; FP_FILES=""
+if [ -n "$OPENSSL_BIN" ]; then
+  _p=$(run_to 10 openssl list -providers 2>/dev/null | head -60)
+  case "$_p" in *[Ff][Ii][Pp][Ss]*) FP_PROV=$_p ;; esac
+  _dir=$(openssl version -d 2>/dev/null | sed -n 's/^OPENSSLDIR: *"\(.*\)"$/\1/p')
+  _mod=$(openssl version -m 2>/dev/null | sed -n 's/^MODULESDIR: *"\(.*\)"$/\1/p')
+  _seen=""
+  for _f in "${_dir:+$_dir/openssl.cnf}" "${_dir:+$_dir/fipsmodule.cnf}" "${OPENSSL_CONF:-}"; do
+    { [ -n "$_f" ] && [ -r "$_f" ]; } || continue
+    case " $_seen " in *" $_f "*) continue ;; esac
+    _seen="$_seen $_f"
+    # Section headers and the FIPS-relevant keys only (no comments), and only
+    # from a file that mentions FIPS at all.
+    _t=$(grep -iE '^[[:space:]]*(\[|\.include|fips|activate|default_properties|module-mac|install-|providers|alg_section|openssl_conf)' "$_f" 2>/dev/null | head -200)
+    case "$_t" in
+      *[Ff][Ii][Pp][Ss]*) jadd FP_CFG "{\"path\":$(jstr "$_f"),\"text\":\"$(jtext "$_t")\"}" ;;
+    esac
+  done
+  if [ -n "${_mod:-}" ]; then
+    for _f in "$_mod/fips.so" "$_mod/fips.dylib"; do
+      [ -f "$_f" ] && jadd FP_FILES "$(jstr "$_f")"
+    done
+  fi
+fi
+FP_PROV_JSON=null; [ -n "$FP_PROV" ] && FP_PROV_JSON="\"$(jtext "$FP_PROV")\""
+FIPS_JSON="{\"osPolicy\":{\"platform\":$(jstr "$FP_PLAT"),\"enabled\":$FP_EN,\"source\":$(jstr "$FP_SRC"),\"value\":$(jstr "$FP_VAL"),\"cryptoPolicy\":$(jstr "$FP_CP"),\"configurable\":$FP_CONF,\"note\":$(jstr "$FP_NOTE")},\"opensslProviders\":$FP_PROV_JSON,\"opensslConfig\":[$FP_CFG],\"providerFiles\":[$FP_FILES]}"
+
 # -------------------------------------------------------- sshd + host keys --
 SSHD_JSON=""
 if have sshd || [ -x /usr/sbin/sshd ]; then
@@ -688,6 +736,7 @@ $MB_PART
 \"diskEncryption\":$DE_JSON,
 $OSC_PART
 $TLS_PART
+\"fips\":$FIPS_JSON,
 $SVC_JSON
 $CONTAINERS_JSON
 $HW_JSON

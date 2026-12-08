@@ -183,6 +183,18 @@ pub struct AssuranceQuery {
     pub version: Option<String>,
     pub purl: Option<String>,
     pub manufacturer: Option<String>,
+    /// FIPS-build / FIPS-mode signals the scanners and host agents recorded
+    /// on the library ([`PROP_FIPS_SIGNAL`]).
+    pub fips_signals: Vec<qw_assurance::FipsSignal>,
+}
+
+/// The FIPS signals recorded on a component ([`PROP_FIPS_SIGNAL`]).
+pub fn fips_signals_of(c: &CryptoComponent) -> Vec<qw_assurance::FipsSignal> {
+    c.properties
+        .iter()
+        .filter(|p| p.name == PROP_FIPS_SIGNAL)
+        .filter_map(|p| serde_json::from_str(&p.value).ok())
+        .collect()
 }
 
 /// Hook for Q5 (FIPS 140-3 / CMVP / CAVP / Common Criteria lookups). The
@@ -1430,6 +1442,7 @@ fn answer(
             version: c.version.clone(),
             purl: c.purl.clone(),
             manufacturer: None,
+            fips_signals: fips_signals_of(c),
         }),
         (None, &"pkcs11") | (None, &"ike") => ctx
             .hardware
@@ -1441,6 +1454,7 @@ fn answer(
                 version: d.firmware_version.clone(),
                 purl: None,
                 manufacturer: d.manufacturer.clone(),
+                fips_signals: Vec::new(),
             }),
         (None, &"kms") => rec.sources.iter().next().map(|s| AssuranceQuery {
             kind: "service".into(),
@@ -1448,6 +1462,7 @@ fn answer(
             version: None,
             purl: None,
             manufacturer: None,
+            fips_signals: Vec::new(),
         }),
         _ => None,
     };
@@ -1609,6 +1624,7 @@ impl AssuranceSource for SnapshotAssurance {
             vendor: q.manufacturer.clone(),
             platform: None,
             markers,
+            signals: q.fips_signals.clone(),
         };
         let a = self.snapshot.assess(&query, self.today);
         let mut out = ModuleValidation {

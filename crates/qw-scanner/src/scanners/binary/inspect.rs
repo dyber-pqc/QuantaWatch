@@ -7,6 +7,7 @@
 
 use super::{dotnet, goinfo, pkgdb, zipread};
 use crate::scanners::cryptolib::ids;
+use crate::scanners::fips::{self, FipsSignal};
 use regex::bytes::Regex;
 use std::sync::OnceLock;
 
@@ -48,12 +49,32 @@ impl Detection {
         self.extra.push((k.to_string(), v.into()));
         self
     }
+    fn with_signal(self, s: &FipsSignal) -> Self {
+        self.with(fips::EXTRA_KEY, signal_json(s))
+    }
+    /// The FIPS signals attached to this detection.
+    pub fn fips_signals(&self) -> Vec<FipsSignal> {
+        self.extra
+            .iter()
+            .filter(|(k, _)| k == fips::EXTRA_KEY)
+            .filter_map(|(_, v)| serde_json::from_str(v).ok())
+            .collect()
+    }
+}
+
+fn signal_json(s: &FipsSignal) -> String {
+    serde_json::to_string(s).unwrap_or_default()
 }
 
 /// Normalize version spellings so the same release from different sources
 /// aggregates: "go1.22.5" / "1.22.5", "jdk-21.0.5+11" / "21.0.5",
 /// "v0.31.0" / "0.31.0". OpenSSL letter releases ("1.1.1w") keep the letter.
 pub fn canonical_version(component: &str, raw: &str) -> String {
+    if component == ids::OPENSSL_FIPS_PROVIDER {
+        // Vendor provider versions carry a build hash that is part of the
+        // validated version (RHEL: "3.0.7-cda111b5812c30d4").
+        return raw.trim().to_string();
+    }
     let mut s = raw.trim();
     for p in ["go", "jdk-", "jdk", "v", "V"] {
         if let Some(r) = s.strip_prefix(p) {
@@ -106,6 +127,7 @@ pub fn wanted_by_name(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let name = basename(&lower);
     is_pkg_db(&lower)
+        || fips::is_config_path(&lower)
         || [
             ".jar",
             ".war",
@@ -136,6 +158,9 @@ fn inspect_depth(path: &str, data: &[u8], out: &mut Vec<Detection>, depth: u8) {
     }
     if name == "release" {
         return jdk_release(path, data, out);
+    }
+    if fips::is_config_path(&lower) {
+        return fips_config(path, data, out);
     }
     if name.ends_with(".deps.json") || name.ends_with(".runtimeconfig.json") {
         return dotnet_json(path, &name, data, out);
@@ -168,6 +193,24 @@ fn package_db(path: &str, lower: &str, data: &[u8], out: &mut Vec<Detection>) {
                     .with("package", pkg),
             );
         }
+    }
+}
+
+/// FIPS configuration (openssl.cnf, fipsmodule.cnf, java.security, NSS
+/// pkcs11.txt, crypto-policies, fips_enabled): signal-only detections with
+/// linkage "config", which attach to the module's findings (or, for an OS
+/// policy, to the libraries that follow it) rather than standing alone.
+fn fips_config(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    if data.len() > 1 << 20 {
+        return;
+    }
+    let text = String::from_utf8_lossy(data);
+    for s in fips::config_signals(path, &text) {
+        let comp = s
+            .module
+            .clone()
+            .unwrap_or_else(|| fips::OS_POLICY_COMPONENT.to_string());
+        out.push(Detection::new(&comp, None, path, "fips-config", "config").with_signal(&s));
     }
 }
 
@@ -290,17 +333,21 @@ fn archive(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>, depth:
         };
         let (g, a, v) = (get("groupId="), get("artifactId="), get("version="));
         if let (Some(g), Some(a)) = (g, a) {
+            let sig = fips::bouncycastle_maven(&g, &a, v.as_deref(), true);
+            let entry = format!("{path}!/{}", e.name);
             if let Some(c) = java_component(&g, &a) {
                 found_meta = true;
+                let mut d = Detection::new(c, v, &entry, "pom.properties", "package")
+                    .with("maven", format!("{g}:{a}"));
+                if let Some(s) = &sig {
+                    d = d.with_signal(s);
+                }
+                out.push(d);
+            } else if let Some(s) = sig {
+                // bctls-fips: a signal for the bc-fips module next to it.
                 out.push(
-                    Detection::new(
-                        c,
-                        v,
-                        &format!("{path}!/{}", e.name),
-                        "pom.properties",
-                        "package",
-                    )
-                    .with("maven", format!("{g}:{a}")),
+                    Detection::new(ids::BOUNCYCASTLE, None, &entry, "pom.properties", "config")
+                        .with_signal(&s),
                 );
             }
         }
@@ -331,15 +378,23 @@ fn archive(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>, depth:
                 Some(s) if s.contains("conscrypt") => Some(ids::CONSCRYPT),
                 _ => None,
             };
+            // The OSGi symbolic name of the FIPS jars is the artifact id.
+            let sig = sym.as_deref().and_then(|s| {
+                fips::bouncycastle_maven("org.bouncycastle", s, ver.as_deref(), true)
+            });
+            let entry = format!("{path}!/META-INF/MANIFEST.MF");
             if let Some(c) = comp {
                 found_meta = true;
-                out.push(Detection::new(
-                    c,
-                    ver,
-                    &format!("{path}!/META-INF/MANIFEST.MF"),
-                    "manifest",
-                    "package",
-                ));
+                let mut d = Detection::new(c, ver, &entry, "manifest", "package");
+                if let Some(s) = &sig {
+                    d = d.with_signal(s);
+                }
+                out.push(d);
+            } else if let Some(s) = sig {
+                out.push(
+                    Detection::new(ids::BOUNCYCASTLE, None, &entry, "manifest", "config")
+                        .with_signal(&s),
+                );
             }
         }
     }
@@ -483,6 +538,98 @@ fn openssl_line_from_soname(soname: &str) -> Option<&'static str> {
 }
 
 fn executable(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>) {
+    // The OpenSSL 3.x FIPS provider module is its own component, versioned
+    // apart from libcrypto. A file merely named fips.so counts only inside
+    // OpenSSL's module directory.
+    if fips::is_openssl_provider_name(name) {
+        let s = fips::openssl_provider(path, data);
+        if s.is_measured() || path.to_ascii_lowercase().contains("ossl-modules") {
+            out.push(
+                Detection::new(
+                    ids::OPENSSL_FIPS_PROVIDER,
+                    s.version.clone(),
+                    path,
+                    "fips-provider",
+                    "shared-library",
+                )
+                .with_signal(&s),
+            );
+            return;
+        }
+    }
+    let start = out.len();
+    executable_libraries(path, name, data, out);
+    attach_binary_fips_markers(path, name, data, out, start);
+}
+
+/// FIPS build markers inside this file: attached to the detection of the
+/// module they belong to, or reported as that module when no other source
+/// named it (an AWS-LC build, a stripped BoringSSL FIPS module).
+fn attach_binary_fips_markers(
+    path: &str,
+    name: &str,
+    data: &[u8],
+    out: &mut Vec<Detection>,
+    start: usize,
+) {
+    let mut signals = fips::binary_markers(data);
+    for d in out[start..].iter() {
+        if d.component == ids::OPENSSL {
+            if let Some((_, t)) = d.extra.iter().find(|(k, _)| k == "version_text") {
+                signals.extend(fips::openssl_version_suffix(t));
+            }
+        }
+    }
+    if signals.is_empty() {
+        return;
+    }
+    let shared = name.starts_with("lib")
+        && (name.contains(".so") || name.ends_with(".dylib") || name.ends_with(".dll"));
+    for s in signals {
+        let comp = s.module.clone().unwrap_or_default();
+        if comp == ids::AWS_LC {
+            // AWS-LC ships libcrypto.so: the soname guess "OpenSSL" is wrong.
+            let mut i = start;
+            while i < out.len() {
+                if out[i].component == ids::OPENSSL && out[i].source == "soname" {
+                    out.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let json = signal_json(&s);
+        let mut existing = false;
+        for d in out[start..]
+            .iter_mut()
+            .filter(|d| d.component == comp && d.linkage != "consumer")
+        {
+            existing = true;
+            if !d
+                .extra
+                .iter()
+                .any(|(k, v)| k == fips::EXTRA_KEY && *v == json)
+            {
+                d.extra.push((fips::EXTRA_KEY.to_string(), json.clone()));
+            }
+        }
+        if !existing {
+            let version = (comp == ids::AWS_LC).then(|| s.version.clone()).flatten();
+            out.push(
+                Detection::new(
+                    &comp,
+                    version,
+                    path,
+                    "fips-marker",
+                    if shared { "shared-library" } else { "static" },
+                )
+                .with_signal(&s),
+            );
+        }
+    }
+}
+
+fn executable_libraries(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>) {
     let p = patterns();
     let is_crypto_lib_file = name.starts_with("libcrypto")
         || name.starts_with("libssl")
@@ -513,6 +660,28 @@ fn executable(path: &str, name: &str, data: &[u8], out: &mut Vec<Detection>) {
             d = d.with("go_default_godebug", g);
         }
         out.push(d);
+        // FIPS: BoringCrypto linked in (GOEXPERIMENT=boringcrypto), or the
+        // Go Cryptographic Module selected with GOFIPS140 — each a module
+        // of its own, versioned apart from the toolchain.
+        let (boring, fips140) = fips::go_signals(&info.settings, data);
+        if let Some(s) = boring {
+            out.push(
+                Detection::new(ids::BORINGSSL, None, path, "go-buildinfo", "static")
+                    .with_signal(&s),
+            );
+        }
+        if let Some(s) = fips140 {
+            out.push(
+                Detection::new(
+                    ids::GO_FIPS140,
+                    s.version.clone(),
+                    path,
+                    "go-buildinfo",
+                    "static",
+                )
+                .with_signal(&s),
+            );
+        }
         for (module, ver) in &info.deps {
             if let Some(kind) = go_crypto_module(module) {
                 out.push(
@@ -828,6 +997,77 @@ mod tests {
             .iter()
             .any(|x| x.component == "github.com/cloudflare/circl"));
         assert!(!d.iter().any(|x| x.component.contains("cobra")));
+    }
+
+    #[test]
+    fn fips_builds_in_binaries_and_jars() {
+        let sig = |d: &Detection, kind: &str| d.fips_signals().into_iter().find(|s| s.kind == kind);
+        // Go 1.24+ built with GOFIPS140=v1.0.0 (synthetic buildinfo bytes in
+        // the real format).
+        let mut blob = elf(b"");
+        blob.extend(super::goinfo::testutil::build_buildinfo(
+            "go1.24.4",
+            "path\texample.com/svc\nbuild\tGOFIPS140=v1.0.0-c2097c7c\nbuild\tDefaultGODEBUG=fips140=on\nbuild\tGOOS=linux",
+        ));
+        blob.extend_from_slice(b"crypto/tls.(*Conn).Handshake");
+        let d = run("usr/local/bin/svc", &blob);
+        let m = d.iter().find(|x| x.component == ids::GO_FIPS140).unwrap();
+        assert_eq!(m.version.as_deref(), Some("1.0.0"));
+        let s = sig(m, "go-fips140").unwrap();
+        assert!(s.is_measured());
+        assert_eq!(s.name.as_deref(), Some("Go Cryptographic Module"));
+        // GOEXPERIMENT=boringcrypto: BoringCrypto statically linked.
+        let mut blob = elf(b"\0_goboringcrypto_BORINGSSL_bcm_power_on_self_test\0");
+        blob.extend(super::goinfo::testutil::build_buildinfo(
+            "go1.22.5",
+            "path\texample.com/svc\nbuild\tGOEXPERIMENT=boringcrypto",
+        ));
+        blob.extend_from_slice(b"crypto/tls.(*Conn).Handshake");
+        let d = run("usr/local/bin/svc", &blob);
+        let b: Vec<_> = d.iter().filter(|x| x.component == ids::BORINGSSL).collect();
+        assert_eq!(b.len(), 1, "{d:#?}");
+        assert!(sig(b[0], "go-boringcrypto").is_some());
+        // AWS-LC FIPS shipped as libcrypto.so: AWS-LC, not OpenSSL.
+        let d = run(
+            "opt/app/lib/libcrypto.so",
+            &elf(b"\0AWS-LC FIPS 3.0.0\0BORINGSSL_bcm_power_on_self_test\0"),
+        );
+        assert!(d.iter().all(|x| x.component == ids::AWS_LC), "{d:#?}");
+        assert_eq!(d[0].version.as_deref(), Some("3.0.0"));
+        // OpenSSL 1.0.2 with the FIPS Object Module.
+        let d = run(
+            "usr/lib/libcrypto.so.1.0.0",
+            &elf(b"\0OpenSSL 1.0.2u-fips  20 Dec 2019\0OpenSSL FIPS Object Module 2.0.16 6 Jun 2017\0FIPS_mode_set\0"),
+        );
+        let o = d.iter().find(|x| x.component == ids::OPENSSL).unwrap();
+        assert_eq!(o.version.as_deref(), Some("1.0.2u"));
+        assert!(sig(o, "openssl-fips-object-module").is_some());
+        // A random fips.so outside ossl-modules is not the OpenSSL provider.
+        assert!(run("opt/plugins/fips.so", &elf(b"\0nothing\0"))
+            .iter()
+            .all(|x| x.component != ids::OPENSSL_FIPS_PROVIDER));
+        // bc-fips jar: measured from its own Maven metadata.
+        use super::zipread::testutil::build_zip;
+        let jar = build_zip(&[(
+            "META-INF/maven/org.bouncycastle/bc-fips/pom.properties",
+            b"groupId=org.bouncycastle\nartifactId=bc-fips\nversion=2.1.1\n",
+        )]);
+        let d = run("app/lib/bc-fips-2.1.1.jar", &jar);
+        let s = sig(&d[0], "bc-fips").unwrap();
+        assert!(s.is_measured());
+        assert_eq!(s.version.as_deref(), Some("2.1.1"));
+        // java.security / NSS pkcs11.txt become config detections.
+        let d = run(
+            "usr/lib/jvm/java-17/conf/security/java.security",
+            include_bytes!("../../../tests/fixtures/fips/java.security"),
+        );
+        assert_eq!(d[0].linkage, "config");
+        assert_eq!(d[0].component, ids::NSS);
+        let d = run(
+            "etc/pki/nssdb/pkcs11.txt",
+            include_bytes!("../../../tests/fixtures/fips/pkcs11.txt"),
+        );
+        assert!(sig(&d[0], "nss-fips-mode").is_some());
     }
 
     #[test]

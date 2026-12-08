@@ -75,6 +75,7 @@ pub async fn run(a: AssuranceArgs) -> Result<i32> {
         vendor: a.vendor.clone(),
         platform: a.platform.clone(),
         markers: a.markers.clone(),
+        signals: Vec::new(),
     };
     let today = chrono::Utc::now().date_naive();
     let mut assessment = snap.assess(&query, today);

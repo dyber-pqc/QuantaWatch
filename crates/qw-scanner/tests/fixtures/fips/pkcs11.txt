@@ -1,0 +1,6 @@
+# SYNTHETIC test fixture (QuantaWatch): an NSS sql database pkcs11.txt
+# whose internal module is in FIPS mode.
+library=
+name=NSS Internal FIPS PKCS #11 Module
+parameters=configdir='sql:/etc/pki/nssdb' certPrefix='' keyPrefix='' secmod='secmod.db' flags= updatedir='' updateCertPrefix='' updateKeyPrefix='' updateid='' updateTokenDescription=''
+NSS=Flags=internal,critical,fips slotParams=(3={slotFlags=[RSA,DSA,DH,RC2,RC4,DES,RANDOM,SHA1,MD5,MD2,SSL,TLS,AES,Camellia,SEED,SHA256,SHA512] askpw=any timeout=30})

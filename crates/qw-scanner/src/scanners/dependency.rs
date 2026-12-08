@@ -1,4 +1,5 @@
 use crate::registry::{Scanner, ScannerError};
+use crate::scanners::fips;
 use crate::types::*;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -658,8 +659,79 @@ impl DependencyScanner {
             if let Some(lib) = Self::match_lib(artifact) {
                 findings.push(Self::crypto_finding(artifact, lib, path, "maven"));
             }
+            // Bouncy Castle FIPS (declared, so inferred: the build may not
+            // ship it).
+            let body = &chunk[end..];
+            let body = &body[..body.find("</dependency>").unwrap_or(body.len())];
+            let version = body
+                .split_once("<version>")
+                .and_then(|(_, r)| r.split_once("</version>"))
+                .map(|(v, _)| v.trim())
+                .filter(|v| !v.is_empty() && !v.starts_with('$'));
+            if let Some(sig) =
+                fips::bouncycastle_maven("org.bouncycastle", artifact, version, false)
+            {
+                findings.push(Self::fips_finding(artifact, version, path, "maven", &sig));
+            }
         }
         findings
+    }
+
+    /// `Cargo.lock`: FIPS builds of crypto crates (`aws-lc-fips-sys`).
+    fn parse_cargo_lock(content: &str, path: &str) -> Vec<Finding> {
+        fips::cargo_lock(path, content)
+            .iter()
+            .map(|(pkg, v, sig)| Self::fips_finding(pkg, v.as_deref(), path, "cargo", sig))
+            .collect()
+    }
+
+    /// A declared FIPS-module dependency, with its (inferred) FIPS signal.
+    fn fips_finding(
+        pkg: &str,
+        version: Option<&str>,
+        path: &str,
+        ecosystem: &str,
+        sig: &fips::FipsSignal,
+    ) -> Finding {
+        let mut metadata = HashMap::from([
+            ("ecosystem".to_string(), ecosystem.to_string()),
+            (
+                fips::META_KEY.to_string(),
+                fips::to_json(std::slice::from_ref(sig)),
+            ),
+        ]);
+        if let Some(v) = version {
+            metadata.insert("version".into(), v.to_string());
+        }
+        Finding {
+            id: uuid::Uuid::new_v4().to_string(),
+            category: FindingCategory::ClassicalCrypto,
+            severity: FindingSeverity::Info,
+            title: format!("Crypto dependency: {pkg}"),
+            description: format!(
+                "{pkg}{} found in {ecosystem} manifest - FIPS build of a crypto module ({})",
+                version.map(|v| format!(" {v}")).unwrap_or_default(),
+                sig.evidence
+            ),
+            asset: CryptoAsset {
+                id: uuid::Uuid::new_v4().to_string(),
+                asset_type: CryptoAssetType::CryptoLibrary,
+                name: pkg.to_string(),
+                algorithm: None,
+                key_length: None,
+                protocol_version: version.map(str::to_string),
+                location: AssetLocation {
+                    source_type: "dependency_file".to_string(),
+                    path: path.to_string(),
+                    line: None,
+                },
+                discovered_by: "dependency".to_string(),
+                discovered_at: Utc::now(),
+            },
+            remediation: None,
+            pqc_status: PqcStatus::Unknown,
+            metadata,
+        }
     }
 
     /// Ruby Gemfile: `gem "openssl", "~> 3.0"`.
@@ -750,7 +822,12 @@ impl Scanner for DependencyScanner {
         };
 
         let findings = match file_type {
-            "cargo" | "cargo_lock" => Self::parse_cargo_toml(&content, &target.address),
+            "cargo" => Self::parse_cargo_toml(&content, &target.address),
+            "cargo_lock" => {
+                let mut f = Self::parse_cargo_toml(&content, &target.address);
+                f.extend(Self::parse_cargo_lock(&content, &target.address));
+                f
+            }
             "npm" => Self::parse_package_json(&content, &target.address),
             "pip" => Self::parse_requirements_txt(&content, &target.address),
             "go" => Self::parse_go_mod(&content, &target.address),
@@ -808,6 +885,27 @@ mod tests {
             Some("composer")
         );
         assert_eq!(DependencyScanner::detect_file_type("random.txt"), None);
+    }
+
+    #[test]
+    fn fips_module_dependencies_carry_inferred_signals() {
+        // Synthetic fixtures with the real crate / artifact names.
+        let lock = include_str!("../../tests/fixtures/fips/Cargo.lock.fixture");
+        let f = DependencyScanner::parse_cargo_lock(lock, "Cargo.lock");
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].asset.name, "aws-lc-fips-sys");
+        assert_eq!(f[0].metadata["version"], "0.13.7");
+        let sig = fips::from_json(&f[0].metadata[fips::META_KEY]);
+        assert_eq!(sig[0].basis, fips::Basis::Inferred);
+        assert_eq!(sig[0].module.as_deref(), Some("aws-lc"));
+
+        let pom = "<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bc-fips</artifactId><version>2.1.1</version></dependency><dependency><groupId>org.bouncycastle</groupId><artifactId>bctls-fips</artifactId><version>${bctls.version}</version></dependency></dependencies></project>";
+        let f = DependencyScanner::parse_pom_xml(pom, "pom.xml");
+        assert_eq!(f.len(), 2, "{f:#?}");
+        let bc = f.iter().find(|x| x.asset.name == "bc-fips").unwrap();
+        assert_eq!(bc.metadata["version"], "2.1.1");
+        let tls = f.iter().find(|x| x.asset.name == "bctls-fips").unwrap();
+        assert!(!tls.metadata.contains_key("version"));
     }
 
     #[test]

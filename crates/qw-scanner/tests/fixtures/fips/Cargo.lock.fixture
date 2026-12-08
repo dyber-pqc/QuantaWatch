@@ -1,0 +1,22 @@
+# SYNTHETIC test fixture (QuantaWatch): a Cargo.lock excerpt resolving
+# aws-lc-rs with its `fips` feature (aws-lc-fips-sys).
+version = 4
+
+[[package]]
+name = "aws-lc-fips-sys"
+version = "0.13.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "aws-lc-fips-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "zeroize"
+version = "1.8.1"

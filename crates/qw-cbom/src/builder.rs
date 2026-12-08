@@ -156,7 +156,9 @@ impl CbomBuilder {
                         .or_else(|| ecosystem_from_manifest(&f.asset.location.path)),
                     purl: f.metadata.get("purl").cloned(),
                 };
-                Some(inv.add_library(&facts, &s))
+                let r = inv.add_library(&facts, &s);
+                annotate_fips_signals(inv, &r, f);
+                Some(r)
             }
             // A crypto library found inside a container image or binary
             // (OpenSSL, BoringSSL, Go's crypto, ...): a library component, not
@@ -180,6 +182,7 @@ impl CbomBuilder {
                     purl: f.metadata.get("purl").cloned(),
                 };
                 let r = inv.add_library(&facts, &s);
+                annotate_fips_signals(inv, &r, f);
                 if let Some(a) = f.asset.algorithm.as_deref().filter(|a| !a.is_empty()) {
                     let ar = inv.infer_algorithm(a, &r);
                     inv.provide(&r, &ar);
@@ -761,7 +764,18 @@ const RECORD_META_KEYS: &[&str] = &[
     "component",
     "tls_version",
     "cipher_suite",
+    qw_scanner::FIPS_SIGNALS_KEY,
 ];
+
+/// The FIPS signals a library finding carries, as
+/// [`PROP_FIPS_SIGNAL`](crate::model::PROP_FIPS_SIGNAL) properties.
+fn annotate_fips_signals(inv: &mut crate::Inventory, r: &str, f: &Finding) {
+    if let Some(j) = f.metadata.get(qw_scanner::FIPS_SIGNALS_KEY) {
+        for p in crate::model::fips_signal_properties(j) {
+            inv.annotate(r, p);
+        }
+    }
+}
 
 /// Rebuild enough of a [`Finding`] from a stored record to place it in the
 /// inventory.

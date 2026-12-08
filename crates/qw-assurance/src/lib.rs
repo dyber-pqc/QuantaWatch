@@ -480,8 +480,16 @@ pub struct Query {
     /// OS / distribution (e.g. `rhel9`, `ubuntu 22.04`).
     pub platform: Option<String>,
     /// FIPS build / provider / mode signals (e.g. `fips`, `bc-fips`,
-    /// `GOFIPS140=v1.0.0`, `fips provider loaded`).
+    /// `GOFIPS140=v1.0.0`, `fips provider loaded`), as free text the caller
+    /// vouches for. Prefer [`Query::signals`], which say what was measured.
     pub markers: Vec<String>,
+    /// Structured FIPS signals from the scanners and host agents (see
+    /// [`FipsSignal`]). Only a *measured*, module-scoped signal for the
+    /// matched family (and, when it states one, for the queried version)
+    /// confirms the FIPS build / provider / mode; an OS policy flag never
+    /// does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<FipsSignal>,
 }
 
 impl Query {
@@ -492,6 +500,171 @@ impl Query {
             ..Default::default()
         }
     }
+
+    /// The name to match: the module's own name from a measured,
+    /// module-scoped signal for the queried version (e.g. the FIPS provider
+    /// binary's "Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider", or "Go
+    /// Cryptographic Module" from a Go binary's `GOFIPS140` setting), else
+    /// [`Query::library`].
+    pub fn module_name(&self) -> &str {
+        self.signals
+            .iter()
+            .filter(|s| s.is_module() && s.is_measured())
+            .filter(|s| match (&s.version, &self.version) {
+                (Some(a), Some(b)) => norm_version(a) == norm_version(b),
+                _ => true,
+            })
+            .find_map(|s| s.name.as_deref().filter(|n| !n.trim().is_empty()))
+            .unwrap_or(&self.library)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FIPS signals
+// ---------------------------------------------------------------------------
+
+/// Whether a signal was read directly from the artifact or host, or deduced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignalBasis {
+    /// Read directly: a marker string or symbol inside the module binary, a
+    /// build setting, a config line, a registry value, command output.
+    Measured,
+    /// Deduced: a file name, a declared dependency, a setting that applies
+    /// only under a condition the scanner could not see.
+    #[default]
+    Inferred,
+}
+
+/// What a signal is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignalScope {
+    /// One crypto module: its FIPS build, provider or mode.
+    #[default]
+    Module,
+    /// The operating system's FIPS policy (Linux `fips_enabled`, RHEL
+    /// crypto-policies, Windows `FipsAlgorithmPolicy`). Context only: it
+    /// never confirms that a particular module is the validated build.
+    OsPolicy,
+}
+
+/// One FIPS-build / FIPS-mode signal. The scanners
+/// (`qw_scanner::scanners::fips`) and the host agents produce the same JSON
+/// shape.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FipsSignal {
+    /// e.g. `openssl-fips-provider`, `openssl-fips-config`,
+    /// `openssl-fips-object-module`, `boringcrypto`, `go-boringcrypto`,
+    /// `go-fips140`, `aws-lc-fips`, `wolfssl-fips`, `nss-fips-mode`,
+    /// `bc-fips`, `sunpkcs11-nss-fips`, `os-fips-policy`.
+    pub kind: String,
+    pub scope: SignalScope,
+    /// The scanner component id the signal is about (`openssl`, `go`,
+    /// `boringssl`, `aws-lc`, `wolfssl`, `nss`, `bouncycastle`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    /// The module's own name, when the artifact states it (measured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The module version the signal states (the FIPS provider's version,
+    /// the `GOFIPS140` snapshot), which can differ from the library's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub basis: SignalBasis,
+    /// What was seen, in words.
+    pub evidence: String,
+    /// Where (file path, command, registry value).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// For an OS policy: whether it is on (`None`: could not be read or the
+    /// OS has no such switch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl FipsSignal {
+    pub fn is_measured(&self) -> bool {
+        self.basis == SignalBasis::Measured
+    }
+    pub fn is_module(&self) -> bool {
+        self.scope == SignalScope::Module
+    }
+    fn label(&self) -> String {
+        let mut s = self.kind.clone();
+        if let Some(v) = &self.version {
+            s.push_str(&format!(" {v}"));
+        }
+        if !self.evidence.is_empty() {
+            s.push_str(&format!(": {}", self.evidence));
+        }
+        s
+    }
+}
+
+/// How a query's signals bear on one family.
+#[derive(Default)]
+struct SignalVerdict {
+    /// A measured module signal confirmed the FIPS build / provider / mode.
+    confirmed: Option<String>,
+    /// Why signals for this family did not confirm it.
+    rejected: Vec<String>,
+    /// An enabled OS FIPS policy (context only).
+    os_policy: Option<String>,
+}
+
+/// Does signal `s` name family `f` (by component id or the module's name)?
+fn signal_names_family(s: &FipsSignal, f: &Family) -> bool {
+    [s.module.as_deref(), s.name.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(norm)
+        .filter(|n| !n.is_empty())
+        .any(|n| {
+            f.components.iter().any(|c| norm(c) == n)
+                || f.aliases.iter().any(|a| names(&n, a))
+                || f.fips_aliases.iter().any(|a| names(&n, a))
+                || names(&n, &f.display)
+        })
+}
+
+fn weigh_signals(q: &Query, f: &Family) -> SignalVerdict {
+    let mut v = SignalVerdict::default();
+    for s in &q.signals {
+        if !s.is_module() {
+            if s.enabled == Some(true) && v.os_policy.is_none() {
+                v.os_policy = Some(s.label());
+            }
+            continue;
+        }
+        if !signal_names_family(s, f) {
+            continue;
+        }
+        if !s.is_measured() {
+            v.rejected.push(format!(
+                "FIPS signal {} is inferred, not measured",
+                s.label()
+            ));
+            continue;
+        }
+        if let (Some(sv), Some(qv)) = (&s.version, &q.version) {
+            if !matches!(
+                compare_versions(qv, sv, f),
+                VersionMatch::Exact | VersionMatch::SameRelease
+            ) {
+                v.rejected.push(format!(
+                    "the measured FIPS signal is for version {sv}, not {qv} ({})",
+                    s.label()
+                ));
+                continue;
+            }
+        }
+        if v.confirmed.is_none() {
+            v.confirmed = Some(s.label());
+        }
+    }
+    v
 }
 
 /// Match confidence. Only `High` ever claims validation.
@@ -787,7 +960,7 @@ fn cert_label(m: &Module) -> String {
 impl Snapshot {
     /// Families a query names (with platform filtering).
     fn family_hits(&self, q: &Query) -> Vec<(&Family, MatchedBy, bool)> {
-        let lib = norm(&q.library);
+        let lib = norm(q.module_name());
         let plat = q.platform.as_deref().map(norm);
         let mut out = Vec::new();
         for f in &self.families {
@@ -823,7 +996,7 @@ impl Snapshot {
     /// Assess a query against the snapshot as of `today`.
     pub fn assess(&self, q: &Query, today: NaiveDate) -> Assessment {
         let hits = self.family_hits(q);
-        let lib = norm(&q.library);
+        let lib = norm(q.module_name());
         let marker_hay = {
             let mut parts: Vec<String> = q.markers.iter().map(|m| norm(m)).collect();
             parts.push(lib.clone());
@@ -836,11 +1009,15 @@ impl Snapshot {
 
         let mut all: Vec<ModuleMatch> = Vec::new();
         for (f, by, platform_unconfirmed) in &hits {
-            let marker_ok = *by == MatchedBy::FipsAlias
+            let named_ok = *by == MatchedBy::FipsAlias
                 || f.markers
                     .iter()
                     .map(|m| norm(m))
                     .any(|m| !m.is_empty() && marker_hay.contains(&m));
+            // Structured signals: only a measured, module-scoped one for this
+            // family (and version) counts; an OS policy flag never does.
+            let sig = weigh_signals(q, f);
+            let marker_ok = named_ok || sig.confirmed.is_some();
             for m in self.modules.iter().filter(|m| m.family == f.id) {
                 let mut reasons = Vec::new();
                 let mut warnings = Vec::new();
@@ -903,13 +1080,25 @@ impl Snapshot {
                     }
                 }
                 if f.requires_marker && !marker_ok {
+                    limits.extend(sig.rejected.iter().cloned());
+                    if let Some(p) = &sig.os_policy {
+                        limits.push(format!(
+                            "the OS FIPS policy is on ({p}), but an OS policy flag alone does not show this module is the validated build"
+                        ));
+                    }
                     limits.push(
                         "the FIPS build/provider/mode is not confirmed (no FIPS marker); a plain build of this library is not the validated module"
                             .into(),
                     );
                     c = c.cap(Confidence::Medium);
                 } else if f.requires_marker {
-                    reasons.push("FIPS build/provider/mode marker present".into());
+                    reasons.push(match &sig.confirmed {
+                        Some(c) => format!("measured FIPS signal: {c}"),
+                        None => "FIPS build/provider/mode marker present".into(),
+                    });
+                    if let Some(p) = &sig.os_policy {
+                        reasons.push(format!("OS FIPS policy on ({p}); context only"));
+                    }
                 }
                 if *platform_unconfirmed {
                     limits.push(format!(
@@ -980,7 +1169,7 @@ impl Snapshot {
         let reg = |registers: &[&str]| {
             self.register.as_ref().map(|r| {
                 r.lookup(
-                    &q.library,
+                    q.module_name(),
                     q.vendor.as_deref(),
                     q.version.as_deref(),
                     registers,
@@ -1123,7 +1312,7 @@ fn register_verdict(r: &RegisterLookup, q: &Query, program: &str) -> (Verdict, S
                 Verdict::Candidate,
                 format!(
                     "'{}' names a vendor on {} as of {}, not a module; give the module name (nothing claimed)",
-                    q.library,
+                    q.module_name(),
                     register::registers_text(&r.registers),
                     r.as_of
                 ),
@@ -1133,7 +1322,7 @@ fn register_verdict(r: &RegisterLookup, q: &Query, program: &str) -> (Verdict, S
             Verdict::Candidate,
             format!(
                 "no {program} register entry matches '{}' as of {}; similar names only, not claimed: {}",
-                q.library,
+                q.module_name(),
                 r.as_of,
                 r.matches
                     .iter()
@@ -1147,7 +1336,7 @@ fn register_verdict(r: &RegisterLookup, q: &Query, program: &str) -> (Verdict, S
             Verdict::NotListed,
             format!(
                 "'{}' is not listed on {} as of {} (searched by module and vendor name)",
-                q.library,
+                q.module_name(),
                 register::registers_text(&r.registers),
                 r.as_of
             ),
@@ -1234,7 +1423,7 @@ fn program_result(
             Verdict::NotInSnapshot,
             format!(
                 "'{}' is not in the assurance snapshot; that is not evidence it lacks {program} validation",
-                q.library
+                q.module_name()
             ),
         ),
         _ if v.is_empty() => (
@@ -1822,6 +2011,242 @@ mod tests {
         assert!(warn.unwrap().contains("invalid"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load(&AssuranceConfig::default()).0.version, snap().version);
+    }
+
+    // --- Structured FIPS signals (scanners / host agents) ---
+
+    fn sig(kind: &str, module: &str, version: Option<&str>, measured: bool) -> FipsSignal {
+        FipsSignal {
+            kind: kind.into(),
+            scope: SignalScope::Module,
+            module: Some(module.into()),
+            version: version.map(String::from),
+            basis: if measured {
+                SignalBasis::Measured
+            } else {
+                SignalBasis::Inferred
+            },
+            evidence: "test".into(),
+            ..Default::default()
+        }
+    }
+
+    fn os_policy_on() -> FipsSignal {
+        FipsSignal {
+            kind: "os-fips-policy".into(),
+            scope: SignalScope::OsPolicy,
+            basis: SignalBasis::Measured,
+            evidence: "/proc/sys/crypto/fips_enabled = 1".into(),
+            enabled: Some(true),
+            ..Default::default()
+        }
+    }
+
+    fn with_signals(lib: &str, ver: &str, signals: Vec<FipsSignal>) -> Query {
+        Query {
+            signals,
+            ..q(lib, Some(ver), &[])
+        }
+    }
+
+    #[test]
+    fn measured_provider_signal_upgrades_an_exact_version() {
+        let query = with_signals(
+            "openssl",
+            "3.1.2",
+            vec![sig("openssl-fips-provider", "openssl", Some("3.1.2"), true)],
+        );
+        let a = snap().assess(&query, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Validated,
+            "{}",
+            a.fips140.summary
+        );
+        let m = best(&a.fips140).unwrap();
+        assert_eq!(m.module.certificate.as_deref(), Some("4985"));
+        assert!(m.reasons.iter().any(|r| r.contains("measured FIPS signal")));
+    }
+
+    #[test]
+    fn os_policy_alone_never_upgrades() {
+        let query = with_signals("openssl", "3.1.2", vec![os_policy_on()]);
+        let a = snap().assess(&query, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Candidate,
+            "{}",
+            a.fips140.summary
+        );
+        let m = best(&a.fips140).unwrap();
+        assert!(!m.claims_validation);
+        assert!(m
+            .not_claimed_because
+            .iter()
+            .any(|r| r.contains("OS policy flag alone")));
+        // Also for the RHEL module, whose markers include "fips mode": the
+        // policy flag is not a module signal.
+        let rhel = Query {
+            platform: Some("rhel9".into()),
+            ..with_signals("openssl", "3.0.7-cda111b5812c30d4", vec![os_policy_on()])
+        };
+        let a = snap().assess(&rhel, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Candidate,
+            "{}",
+            a.fips140.summary
+        );
+        // With a measured provider signal next to it, the policy is context.
+        let mut both = rhel.clone();
+        both.signals.push(sig(
+            "openssl-fips-provider",
+            "openssl",
+            Some("3.0.7-cda111b5812c30d4"),
+            true,
+        ));
+        let a = snap().assess(&both, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Validated,
+            "{}",
+            a.fips140.summary
+        );
+        assert!(best(&a.fips140)
+            .unwrap()
+            .reasons
+            .iter()
+            .any(|r| r.contains("context only")));
+    }
+
+    #[test]
+    fn signal_for_another_version_does_not_upgrade() {
+        // libcrypto 3.1.2 next to a FIPS provider built from 3.0.9.
+        let query = with_signals(
+            "openssl",
+            "3.1.2",
+            vec![sig("openssl-fips-provider", "openssl", Some("3.0.9"), true)],
+        );
+        let a = snap().assess(&query, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Candidate,
+            "{}",
+            a.fips140.summary
+        );
+        assert!(best(&a.fips140)
+            .unwrap()
+            .not_claimed_because
+            .iter()
+            .any(|r| r.contains("is for version 3.0.9")));
+        // A measured signal does not rescue a version with no certificate.
+        let query = with_signals(
+            "openssl",
+            "3.2.1",
+            vec![sig("openssl-fips-provider", "openssl", Some("3.2.1"), true)],
+        );
+        let a = snap().assess(&query, today());
+        assert_ne!(a.fips140.verdict, Verdict::Validated);
+        assert!(a.fips140.matches.iter().all(|m| !m.claims_validation));
+    }
+
+    #[test]
+    fn inferred_or_foreign_signals_do_not_upgrade() {
+        let query = with_signals(
+            "openssl",
+            "3.1.2",
+            vec![sig(
+                "openssl-fips-provider",
+                "openssl",
+                Some("3.1.2"),
+                false,
+            )],
+        );
+        let a = snap().assess(&query, today());
+        assert_eq!(a.fips140.verdict, Verdict::Candidate);
+        assert!(best(&a.fips140)
+            .unwrap()
+            .not_claimed_because
+            .iter()
+            .any(|r| r.contains("inferred, not measured")));
+        // A measured signal about another module (BoringCrypto) says nothing
+        // about OpenSSL.
+        let query = with_signals(
+            "openssl",
+            "3.1.2",
+            vec![sig("boringcrypto", "boringssl", None, true)],
+        );
+        assert_eq!(
+            snap().assess(&query, today()).fips140.verdict,
+            Verdict::Candidate
+        );
+    }
+
+    #[test]
+    fn measured_module_name_identifies_the_module() {
+        // The RHEL provider names itself; that confirms the platform too.
+        let mut s = sig(
+            "openssl-fips-provider",
+            "openssl",
+            Some("3.0.7-cda111b5812c30d4"),
+            true,
+        );
+        s.name = Some("Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider".into());
+        let query = with_signals("openssl-fips-provider", "3.0.7-cda111b5812c30d4", vec![s]);
+        assert_eq!(
+            query.module_name(),
+            "Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider"
+        );
+        let a = snap().assess(&query, today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Validated,
+            "{}",
+            a.fips140.summary
+        );
+        assert_eq!(
+            best(&a.fips140).unwrap().module.certificate.as_deref(),
+            Some("5573")
+        );
+        // Go: the GOFIPS140 snapshot names the Go Cryptographic Module.
+        let mut g = sig("go-fips140", "go", Some("1.0.0"), true);
+        g.name = Some("Go Cryptographic Module".into());
+        let a = snap().assess(&with_signals("go-fips140", "1.0.0", vec![g]), today());
+        assert_eq!(
+            a.fips140.verdict,
+            Verdict::Validated,
+            "{}",
+            a.fips140.summary
+        );
+        assert_eq!(
+            best(&a.fips140).unwrap().module.certificate.as_deref(),
+            Some("5247")
+        );
+    }
+
+    #[test]
+    fn register_listing_never_becomes_a_validation() {
+        let name = "Look-aside Cryptography and Compression Engine";
+        let mut s = sig("fips-mode", name, Some("1.0"), true);
+        s.name = Some(name.into());
+        let a = snap().assess(&with_signals(name, "1.0", vec![s, os_policy_on()]), today());
+        assert_eq!(a.fips140.verdict, Verdict::Listed, "{}", a.fips140.summary);
+        assert!(a.fips140.matches.is_empty());
+        assert!(a.fips140.summary.contains("not claimed"));
+    }
+
+    #[test]
+    fn signals_round_trip_as_json() {
+        let mut s = sig("go-fips140", "go", Some("1.0.0"), true);
+        s.source = Some("buildinfo".into());
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains(r#""basis":"measured""#) && j.contains(r#""scope":"module""#));
+        assert_eq!(serde_json::from_str::<FipsSignal>(&j).unwrap(), s);
+        let p = serde_json::to_string(&os_policy_on()).unwrap();
+        assert!(p.contains(r#""scope":"os-policy""#), "{p}");
+        // Older queries without signals still parse.
+        let q: Query = serde_json::from_str(r#"{"library":"openssl"}"#).unwrap();
+        assert!(q.signals.is_empty());
     }
 
     #[test]

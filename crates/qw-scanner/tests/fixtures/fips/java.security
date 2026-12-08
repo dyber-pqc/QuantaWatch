@@ -1,0 +1,10 @@
+#
+# SYNTHETIC test fixture (QuantaWatch): an OpenJDK java.security excerpt
+# with SunPKCS11 configured over NSS in FIPS mode (provider name
+# SunPKCS11-NSS-FIPS from nss.fips.cfg).
+#
+security.provider.1=SunPKCS11 ${java.home}/conf/security/nss.fips.cfg
+security.provider.2=SUN
+security.provider.3=SunEC
+security.provider.4=SunJSSE
+#security.provider.5=SunPKCS11-NSS-FIPS

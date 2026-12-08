@@ -32,6 +32,23 @@ pub const PROP_POSTURE_SCORE: &str = "quantawatch:postureScore";
 /// Per-component property (repeated): a discovery source that saw the asset,
 /// e.g. `tls-endpoint`, `kubernetes-secret`, `aws-acm`, `import:cbomkit`.
 pub const PROP_SOURCE: &str = "quantawatch:source";
+/// Per-library property (repeated): one FIPS-build / FIPS-mode signal a
+/// scanner or host agent reported for the module, as JSON (`kind`, `scope`
+/// `module` | `os-policy`, `module`, `name`, `version`, `basis` `measured` |
+/// `inferred`, `evidence`, `source`, `enabled`). Module assurance reads
+/// these; only a measured module signal can confirm the FIPS build.
+pub const PROP_FIPS_SIGNAL: &str = "quantawatch:fips:signal";
+
+/// [`PROP_FIPS_SIGNAL`] properties for a scanner's `fips_signals` JSON array.
+pub fn fips_signal_properties(json_array: &str) -> Vec<Property> {
+    let Ok(v) = serde_json::from_str::<Vec<serde_json::Value>>(json_array.trim()) else {
+        return Vec::new();
+    };
+    v.iter()
+        .filter(|s| s.get("kind").and_then(|k| k.as_str()).is_some())
+        .map(|s| Property::new(PROP_FIPS_SIGNAL, s.to_string()))
+        .collect()
+}
 
 // ---------------------------------------------------------------------------
 // Facts the CycloneDX 1.6 component model has no field for: provenance,

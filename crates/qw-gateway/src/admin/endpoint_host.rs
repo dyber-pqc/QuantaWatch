@@ -71,6 +71,10 @@ pub struct HostSections {
     pub containers: Option<Containers>,
     #[serde(default)]
     pub runtimes: Vec<Runtime>,
+    /// FIPS facts only the host can read (absent from older agents): the OS FIPS policy and
+    /// the OpenSSL FIPS provider as the host's `openssl` reports it.
+    #[serde(default)]
+    pub fips: Option<FipsSection>,
     /// Non-fatal collection problems the agent wants surfaced (e.g. "not
     /// elevated: BitLocker/TPM skipped").
     #[serde(default)]
@@ -115,6 +119,168 @@ pub struct OsCrypto {
     pub slh_dsa: Option<bool>,
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+/// `fips`: what the agent read about FIPS on the host. The agent sends raw
+/// facts (registry value, `fips_enabled`, `openssl list -providers` output,
+/// the FIPS-relevant lines of `openssl.cnf`); the gateway parses them with the
+/// scanners' parsers (`qw_scanner::scanners::fips`).
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FipsSection {
+    #[serde(default)]
+    pub os_policy: Option<OsFipsPolicy>,
+    /// Raw `openssl list -providers` output.
+    #[serde(default)]
+    pub openssl_providers: Option<String>,
+    /// FIPS-relevant lines of `openssl.cnf` / `fipsmodule.cnf`.
+    #[serde(default)]
+    pub openssl_config: Vec<ConfigText>,
+    /// FIPS provider module files present (`fips.so` / `fips.dll` /
+    /// `fips.dylib` in the OpenSSL modules directory).
+    #[serde(default)]
+    pub provider_files: Vec<String>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OsFipsPolicy {
+    /// linux | windows | macos
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// `None`: not readable, or the OS has no such switch.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Where it was read (`/proc/sys/crypto/fips_enabled`,
+    /// `HKLM\...\FipsAlgorithmPolicy\Enabled`).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The raw value read.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// RHEL-family system-wide crypto policy (`FIPS`, `DEFAULT`, ...).
+    #[serde(default)]
+    pub crypto_policy: Option<String>,
+    /// `false`: the OS has no FIPS mode switch (macOS).
+    #[serde(default)]
+    pub configurable: Option<bool>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigText {
+    pub path: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// The FIPS signals an agent's `fips` section carries.
+pub(crate) fn fips_signals(f: &FipsSection) -> Vec<qw_scanner::scanners::fips::FipsSignal> {
+    use qw_scanner::scanners::fips::{self, FipsSignal};
+    let mut out: Vec<FipsSignal> = Vec::new();
+    if let Some(p) = &f.os_policy {
+        let source = p.source.clone().unwrap_or_else(|| "os".into());
+        if p.configurable == Some(false) {
+            out.push(FipsSignal::os_policy(
+                None,
+                &source,
+                p.note
+                    .clone()
+                    .unwrap_or_else(|| "the OS has no FIPS mode switch to read".into()),
+            ));
+        } else if p.enabled.is_some() {
+            out.push(FipsSignal::os_policy(
+                p.enabled,
+                &source,
+                format!(
+                    "OS FIPS policy {}{}",
+                    if p.enabled == Some(true) {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    p.value
+                        .as_deref()
+                        .map(|v| format!(" ({source} = {v})"))
+                        .unwrap_or_default()
+                ),
+            ));
+        }
+        if let Some(cp) = p.crypto_policy.as_deref().filter(|c| !c.trim().is_empty()) {
+            out.extend(fips::crypto_policies("/etc/crypto-policies/config", cp));
+        }
+    }
+    if let Some(t) = &f.openssl_providers {
+        out.extend(fips::openssl_list_providers(t));
+    }
+    for c in &f.openssl_config {
+        // `OPENSSL_CONF` may name the file anything; read it as openssl.cnf.
+        if fips::is_config_path(&c.path) {
+            out.extend(fips::config_signals(&c.path, &c.text));
+        } else {
+            out.extend(fips::openssl_cnf(&c.path, &c.text));
+        }
+    }
+    let has_provider = out
+        .iter()
+        .any(|s| s.kind == fips::kind::OPENSSL_PROVIDER && s.is_measured());
+    if !has_provider {
+        for p in &f.provider_files {
+            let base = p.rsplit(['/', '\\']).next().unwrap_or(p);
+            if fips::is_openssl_provider_name(base) {
+                let mut s = fips::openssl_provider(p, b"");
+                s.evidence = format!("FIPS provider module file present at {p} (not loaded by `openssl list -providers`)");
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+fn classify_fips(h: &HostSections, out: &mut Vec<EndpointComponent>) {
+    use qw_scanner::scanners::fips::{Basis, Scope};
+    let Some(f) = &h.fips else { return };
+    let signals = fips_signals(f);
+    let basis = |b: Basis| match b {
+        Basis::Measured => "measured",
+        Basis::Inferred => "inferred",
+    };
+    for s in &signals {
+        if s.scope == Scope::OsPolicy {
+            let state = match s.enabled {
+                Some(true) => "enabled",
+                Some(false) => "disabled",
+                None => "not configurable",
+            };
+            out.push(comp(
+                "fips_policy",
+                &format!("OS FIPS mode: {state}"),
+                format!(
+                    "{} ({}). An OS policy flag alone does not show that a validated module is in use: module assurance needs a measured signal from the module itself.",
+                    s.evidence,
+                    basis(s.basis)
+                ),
+                None,
+                "unknown",
+                "info",
+            ));
+        } else {
+            let name = s.name.clone().unwrap_or_else(|| s.kind.clone());
+            out.push(comp(
+                "fips_module",
+                &match &s.version {
+                    Some(v) => format!("{name} {v}"),
+                    None => name,
+                },
+                format!("{} ({}).", s.evidence, basis(s.basis)),
+                None,
+                "unknown",
+                "info",
+            ));
+        }
+    }
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -633,6 +799,7 @@ fn runtime_label(r: &Runtime) -> String {
 
 pub fn classify_host(h: &HostSections, out: &mut Vec<EndpointComponent>) {
     classify_os_crypto(h, out);
+    classify_fips(h, out);
     classify_tls_config(h, out);
     if let Some(sc) = &h.service_config {
         classify_services(sc, out);
@@ -1663,6 +1830,56 @@ mod tests {
             version: Some(ver.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn fips_section_classifies_and_labels_basis() {
+        // SYNTHETIC agent `fips` sections.
+        let h: HostSections = serde_json::from_value(serde_json::json!({
+            "fips": {
+                "osPolicy": {
+                    "platform": "windows",
+                    "enabled": true,
+                    "source": "HKLM\\System\\CurrentControlSet\\Control\\Lsa\\FipsAlgorithmPolicy\\Enabled",
+                    "value": "1"
+                },
+                "opensslProviders": "Providers:\n  fips\n    name: OpenSSL FIPS Provider\n    version: 3.0.9\n    status: active\n",
+                "providerFiles": ["C:\\Program Files\\OpenSSL\\lib\\ossl-modules\\fips.dll"]
+            }
+        }))
+        .unwrap();
+        let mut out = Vec::new();
+        classify_host(&h, &mut out);
+        let policy = out.iter().find(|c| c.category == "fips_policy").unwrap();
+        assert_eq!(policy.name, "OS FIPS mode: enabled");
+        assert!(policy.detail.contains("does not show"), "{}", policy.detail);
+        assert_eq!(policy.severity, "info");
+        let module = out.iter().find(|c| c.category == "fips_module").unwrap();
+        assert_eq!(module.name, "OpenSSL FIPS Provider 3.0.9");
+        assert!(module.detail.contains("(measured)"), "{}", module.detail);
+        // The file is not repeated once `openssl` reported the provider.
+        assert_eq!(
+            out.iter().filter(|c| c.category == "fips_module").count(),
+            1
+        );
+
+        // macOS: no switch to read; said so, not guessed.
+        let h: HostSections = serde_json::from_value(serde_json::json!({
+            "fips": { "osPolicy": { "platform": "macos", "configurable": false, "source": "macos" } }
+        }))
+        .unwrap();
+        let mut out = Vec::new();
+        classify_host(&h, &mut out);
+        let policy = out.iter().find(|c| c.category == "fips_policy").unwrap();
+        assert_eq!(policy.name, "OS FIPS mode: not configurable");
+
+        // A provider file alone is inferred.
+        let s = fips_signals(&FipsSection {
+            provider_files: vec!["/usr/lib64/ossl-modules/fips.so".into()],
+            ..Default::default()
+        });
+        assert_eq!(s.len(), 1);
+        assert!(!s[0].is_measured());
     }
 
     #[test]

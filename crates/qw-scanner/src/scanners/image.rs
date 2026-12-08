@@ -597,6 +597,71 @@ mod tests {
     }
 
     #[test]
+    fn fips_provider_and_config_in_image_layers() {
+        // SYNTHETIC UBI-style layer: the FIPS provider with its real name /
+        // version strings, libcrypto, openssl.cnf and the crypto policy.
+        let layer = tar_of(&[
+            (
+                "usr/lib64/ossl-modules/fips.so",
+                &elf(b"\0OpenSSL FIPS Provider\0\x003.0.9\0"),
+            ),
+            (
+                "usr/lib64/libcrypto.so.3",
+                &elf(b"\0OpenSSL 3.2.2 4 Jun 2024\0"),
+            ),
+            (
+                "etc/ssl/openssl.cnf",
+                include_bytes!("../../tests/fixtures/fips/openssl.cnf"),
+            ),
+            (
+                "etc/crypto-policies/config",
+                include_bytes!("../../tests/fixtures/fips/crypto-policies-config"),
+            ),
+        ]);
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["demo/fips:1"],"Layers":["l/layer.tar"]}]"#;
+        let cfg = br#"{"os":"linux","architecture":"amd64","config":{}}"#;
+        let outer = tar_of(&[
+            ("manifest.json", manifest),
+            ("cfg.json", cfg),
+            ("l/layer.tar", &layer),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("img.tar");
+        std::fs::write(&p, outer).unwrap();
+        let (_, dets) = scan_local(&p, 1 << 20).unwrap();
+        let findings = binary::build_findings(
+            &dets,
+            "demo/fips:1",
+            "container_image",
+            "image",
+            &[],
+            chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        );
+        let prov = findings
+            .iter()
+            .find(|f| f.metadata["component"] == ids::OPENSSL_FIPS_PROVIDER)
+            .expect("provider finding");
+        assert_eq!(prov.metadata["version"], "3.0.9");
+        let sig = crate::scanners::fips::from_json(&prov.metadata[crate::FIPS_SIGNALS_KEY]);
+        assert!(sig
+            .iter()
+            .any(|s| s.kind == crate::scanners::fips::kind::OPENSSL_PROVIDER
+                && s.is_measured()
+                && s.version.as_deref() == Some("3.0.9")));
+        assert!(sig
+            .iter()
+            .any(|s| s.kind == crate::scanners::fips::kind::OPENSSL_CONFIG));
+        assert!(sig
+            .iter()
+            .any(|s| s.kind == crate::scanners::fips::kind::OS_POLICY && s.enabled == Some(true)));
+        // Config files are no findings of their own.
+        assert!(findings
+            .iter()
+            .all(|f| f.metadata["component"] != crate::scanners::fips::OS_POLICY_COMPONENT));
+    }
+
+    #[test]
     fn docker_save_tarball_legacy_layout() {
         let (l1, l2) = layers();
         let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo/app:1.0"],"Layers":["aaa/layer.tar","bbb/layer.tar"]}]"#;

@@ -482,6 +482,10 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
         // CBOM can name the library that implements an algorithm.
         "component",
         "version",
+        // FIPS-build / FIPS-mode signals (JSON array, see
+        // `scanners::fips`), so module assurance can read them from a
+        // stored finding.
+        FIPS_SIGNALS_KEY,
     ]
     .iter()
     .chain(AI_EVIDENCE_KEYS)
@@ -491,6 +495,21 @@ pub fn evidence_of(f: &Finding, scanner_id: &str) -> Vec<String> {
         }
     }
     ev
+}
+
+/// Finding metadata / evidence key of a library's FIPS signals: a JSON array
+/// of `scanners::fips::FipsSignal` (kind, scope, module, name, version,
+/// basis `measured` | `inferred`, evidence, source). The evidence line is
+/// `fips_signals: [...]`.
+pub const FIPS_SIGNALS_KEY: &str = "fips_signals";
+
+/// Read the FIPS signals from a stored finding's evidence trail.
+pub fn fips_signals_from_evidence(evidence: &[String]) -> Vec<crate::scanners::fips::FipsSignal> {
+    evidence
+        .iter()
+        .filter_map(|e| e.strip_prefix(FIPS_SIGNALS_KEY)?.strip_prefix(": "))
+        .flat_map(crate::scanners::fips::from_json)
+        .collect()
 }
 
 /// Metadata keys of the AI scanners (`ai_model`, `ai_endpoint`) kept in a

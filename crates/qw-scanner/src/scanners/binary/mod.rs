@@ -14,6 +14,7 @@ pub mod zipread;
 
 use crate::registry::{Scanner, ScannerError};
 use crate::scanners::cryptolib::{self, ids, PqcCapability};
+use crate::scanners::fips;
 use crate::types::*;
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
@@ -150,7 +151,7 @@ fn aggregate(dets: &[Detection]) -> Vec<Group> {
     // Versioned, non-consumer detections first.
     for d in dets
         .iter()
-        .filter(|d| d.linkage != "consumer" && d.version.is_some())
+        .filter(|d| !matches!(d.linkage, "consumer" | "config") && d.version.is_some())
     {
         let g = groups
             .entry((d.component.clone(), d.version.clone()))
@@ -166,7 +167,7 @@ fn aggregate(dets: &[Detection]) -> Vec<Group> {
     // to the apk record), otherwise stand alone.
     for d in dets
         .iter()
-        .filter(|d| d.linkage != "consumer" && d.version.is_none())
+        .filter(|d| !matches!(d.linkage, "consumer" | "config") && d.version.is_none())
     {
         let same: Vec<_> = groups
             .keys()
@@ -220,7 +221,49 @@ fn aggregate(dets: &[Detection]) -> Vec<Group> {
             }
         }
     }
+    // FIPS configuration: a module's config (openssl.cnf, java.security, an
+    // NSS database) attaches to that module's findings; an OS policy to the
+    // libraries whose FIPS behaviour follows it. Config alone is no finding.
+    for d in dets.iter().filter(|d| d.linkage == "config") {
+        let os = d.component == fips::OS_POLICY_COMPONENT;
+        for g in groups.values_mut().filter(|g| {
+            if os {
+                FOLLOWS_OS_FIPS_POLICY.contains(&g.component.as_str())
+            } else {
+                g.component == d.component
+                    || (d.component == ids::OPENSSL && g.component == ids::OPENSSL_FIPS_PROVIDER)
+            }
+        }) {
+            for (k, v) in d.extra.iter().filter(|(k, _)| k == fips::EXTRA_KEY) {
+                g.extra.entry(k.clone()).or_default().insert(v.clone());
+            }
+        }
+    }
     groups.into_values().collect()
+}
+
+/// Libraries that switch to their FIPS module / mode with the OS policy
+/// (RHEL-family `fips=1`): the policy is recorded on them as context.
+const FOLLOWS_OS_FIPS_POLICY: &[&str] = &[
+    ids::OPENSSL,
+    ids::OPENSSL_FIPS_PROVIDER,
+    ids::GNUTLS,
+    ids::NSS,
+    ids::JDK,
+];
+
+/// The FIPS signals collected on a group, sorted and de-duplicated.
+fn group_fips_signals(g: &Group) -> Vec<fips::FipsSignal> {
+    let mut v: Vec<fips::FipsSignal> = g
+        .extra
+        .get(fips::EXTRA_KEY)
+        .into_iter()
+        .flatten()
+        .filter_map(|j| serde_json::from_str(j).ok())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 fn join_limited<'a>(it: impl Iterator<Item = &'a String>, n: usize) -> String {
@@ -376,6 +419,17 @@ pub(crate) fn build_findings(
                 go_pkgs.iter().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
+        let fips_signals = group_fips_signals(&g);
+        if !fips_signals.is_empty() {
+            desc.push_str(&format!(
+                " FIPS signals: {}.",
+                fips_signals
+                    .iter()
+                    .map(fips::FipsSignal::summary)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
         let remediation = match (a.eol, a.upgrade_to) {
             (Some(_), Some(up)) => Some(format!(
                 "{display_name} {ver} is past end-of-life and receives no security fixes. Upgrade to a supported release; {up} or later also adds post-quantum (ML-KEM / ML-DSA) support."
@@ -443,8 +497,11 @@ pub(crate) fn build_findings(
         if only_consumers {
             metadata.insert("library_in_artifact".into(), "false".into());
         }
-        for (k, vs) in &g.extra {
+        for (k, vs) in g.extra.iter().filter(|(k, _)| *k != fips::EXTRA_KEY) {
             metadata.insert(k.clone(), join_limited(vs.iter(), MAX_LISTED_PATHS));
+        }
+        if !fips_signals.is_empty() {
+            metadata.insert(fips::META_KEY.into(), fips::to_json(&fips_signals));
         }
 
         findings.push(Finding {
@@ -496,6 +553,9 @@ fn is_known_component(c: &str) -> bool {
         ids::PYCRYPTO,
         ids::NODE,
         ids::LIBOQS,
+        ids::OPENSSL_FIPS_PROVIDER,
+        ids::GO_FIPS140,
+        ids::AWS_LC,
     ]
     .contains(&c)
 }
@@ -701,6 +761,82 @@ mod tests {
         assert!(matches!(f[0].category, FindingCategory::VulnerableLibrary));
         assert_eq!(f[0].metadata["library_in_artifact"], "false");
         assert_eq!(f[0].metadata["needed"], "libssl.so.1.1");
+    }
+
+    #[tokio::test]
+    async fn fips_provider_config_and_os_policy() {
+        // Synthetic root filesystem: an ELF blob with the FIPS provider's
+        // real name / version strings, a libcrypto with its version text,
+        // and the FIPS config fixtures.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let put = |rel: &str, data: &[u8]| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        };
+        let elf = |body: &[u8]| {
+            let mut v = b"\x7fELF\x02\x01\x01\0".to_vec();
+            v.extend_from_slice(&[0u8; 56]);
+            v.extend_from_slice(body);
+            v
+        };
+        put(
+            "usr/lib64/ossl-modules/fips.so",
+            &elf(b"\0OpenSSL FIPS Provider\0\x003.1.2\0\x003.1.2\0"),
+        );
+        put(
+            "usr/lib64/libcrypto.so.3",
+            &elf(b"\0OpenSSL 3.5.4 30 Sep 2025\0"),
+        );
+        put(
+            "etc/ssl/openssl.cnf",
+            include_bytes!("../../../tests/fixtures/fips/openssl.cnf"),
+        );
+        put(
+            "etc/crypto-policies/config",
+            include_bytes!("../../../tests/fixtures/fips/crypto-policies-config"),
+        );
+        let s = BinaryScanner::new(BinaryScannerConfig::default());
+        let r = s
+            .scan(&ScanTarget::binary(&root.to_string_lossy()))
+            .await
+            .unwrap();
+        // Config files are no findings of their own.
+        assert_eq!(r.findings.len(), 2, "{:#?}", r.findings);
+        let prov = r
+            .findings
+            .iter()
+            .find(|f| f.metadata["component"] == ids::OPENSSL_FIPS_PROVIDER)
+            .unwrap();
+        assert_eq!(prov.metadata["version"], "3.1.2");
+        // Not an end-of-life verdict: provider support follows its
+        // certificate, not the 3.1 libcrypto line.
+        assert!(!matches!(prov.category, FindingCategory::VulnerableLibrary));
+        let sig = fips::from_json(&prov.metadata[fips::META_KEY]);
+        let p = sig
+            .iter()
+            .find(|s| s.kind == fips::kind::OPENSSL_PROVIDER)
+            .unwrap();
+        assert!(p.is_measured());
+        assert_eq!(p.name.as_deref(), Some("OpenSSL FIPS Provider"));
+        assert!(sig.iter().any(|s| s.kind == fips::kind::OPENSSL_CONFIG));
+        assert!(sig
+            .iter()
+            .any(|s| s.scope == fips::Scope::OsPolicy && s.enabled == Some(true)));
+        let lib = r
+            .findings
+            .iter()
+            .find(|f| f.metadata["component"] == ids::OPENSSL)
+            .unwrap();
+        assert_eq!(lib.metadata["version"], "3.5.4");
+        let sig = fips::from_json(&lib.metadata[fips::META_KEY]);
+        assert!(sig.iter().any(|s| s.kind == fips::kind::OPENSSL_CONFIG));
+        assert!(!sig.iter().any(|s| s.kind == fips::kind::OPENSSL_PROVIDER));
+        assert!(lib.description.contains("FIPS signals"));
+        // The evidence trail keeps them for stored findings.
+        let ev = crate::evidence_of(lib, "binary");
+        assert_eq!(crate::fips_signals_from_evidence(&ev), sig);
     }
 
     #[tokio::test]

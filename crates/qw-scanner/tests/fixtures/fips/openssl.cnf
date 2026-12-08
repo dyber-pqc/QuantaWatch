@@ -1,0 +1,16 @@
+# SYNTHETIC test fixture (QuantaWatch): an openssl.cnf set up for the
+# OpenSSL 3.x FIPS provider the way the OpenSSL fips_module(7) manual page
+# describes. Not copied from any host.
+openssl_conf = openssl_init
+
+.include /usr/local/ssl/fipsmodule.cnf
+
+[openssl_init]
+providers = provider_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[base_sect]
+activate = 1

@@ -374,6 +374,59 @@ fn ingest_endpoints(b: &mut CbomBuilder, rows: &[EndpointRow]) {
                 }
             }
         }
+        ingest_endpoint_fips(b, ep);
+    }
+}
+
+/// The OpenSSL FIPS provider a host agent read (`openssl list -providers`,
+/// `openssl.cnf`, the provider file), as a library carrying its FIPS signals
+/// (`quantawatch:fips:signal`) so module assurance can weigh them. The OS
+/// policy signal rides along as context; on its own it never creates a
+/// library (there is no module to assure) and never upgrades one.
+fn ingest_endpoint_fips(b: &mut CbomBuilder, ep: &EndpointRow) {
+    use qw_scanner::scanners::fips::{self, Scope};
+    let Some(section) = ep
+        .inventory
+        .get("fips")
+        .and_then(|v| serde_json::from_value::<super::endpoint_host::FipsSection>(v.clone()).ok())
+    else {
+        return;
+    };
+    let signals = super::endpoint_host::fips_signals(&section);
+    let openssl: Vec<_> = signals
+        .iter()
+        .filter(|s| s.scope == Scope::Module && s.module.as_deref() == Some("openssl"))
+        .cloned()
+        .collect();
+    if openssl.is_empty() {
+        return;
+    }
+    // The provider's own version (not libcrypto's): from a measured
+    // provider signal first, then any provider signal.
+    let version = openssl
+        .iter()
+        .filter(|s| s.kind == fips::kind::OPENSSL_PROVIDER)
+        .max_by_key(|s| s.is_measured())
+        .and_then(|s| s.version.clone());
+    let mut s = Sighting::new(
+        "host-agent",
+        "agent",
+        &format!("host://{}/fips", ep.hostname),
+        "instrumentation",
+        0.9,
+    );
+    s.symbol = Some(qw_scanner::scanners::cryptolib::ids::OPENSSL_FIPS_PROVIDER.into());
+    let facts = LibraryFacts {
+        name: qw_scanner::scanners::cryptolib::ids::OPENSSL_FIPS_PROVIDER.into(),
+        version,
+        ..Default::default()
+    };
+    let inv = b.inventory_mut();
+    let r = inv.add_library(&facts, &s);
+    let mut carried = openssl;
+    carried.extend(signals.into_iter().filter(|s| s.scope == Scope::OsPolicy));
+    for p in qw_cbom::model::fips_signal_properties(&fips::to_json(&carried)) {
+        inv.annotate(&r, p);
     }
 }
 
@@ -927,6 +980,56 @@ mod tests {
             .iter()
             .any(|c| c.asset_type() == "related-crypto-material"
                 && c.sources() == vec!["host-agent"]));
+    }
+
+    #[test]
+    fn host_agent_fips_section_becomes_a_provider_with_signals() {
+        // SYNTHETIC agent report fragment: RHEL-style host in FIPS mode with
+        // the FIPS provider active.
+        let fips = json!({
+            "osPolicy": {
+                "platform": "linux",
+                "enabled": true,
+                "source": "/proc/sys/crypto/fips_enabled",
+                "value": "1",
+                "cryptoPolicy": "FIPS"
+            },
+            "opensslProviders": "Providers:\n  default\n    name: OpenSSL Default Provider\n    version: 3.2.2\n    status: active\n  fips\n    name: OpenSSL FIPS Provider\n    version: 3.1.2\n    status: active\n",
+            "opensslConfig": [
+                { "path": "/etc/ssl/openssl.cnf", "text": "[algorithm_sect]\ndefault_properties = fips=yes\n" }
+            ]
+        });
+        let ep = |inventory: Value| EndpointRow {
+            id: "e1".into(),
+            hostname: "rhel-1".into(),
+            os: "linux".into(),
+            os_kind: "linux".into(),
+            agent_version: None,
+            enrolled_at: chrono::Utc::now(),
+            last_report: chrono::Utc::now(),
+            pqc_status: "unknown".into(),
+            findings_count: 0,
+            components: vec![],
+            inventory,
+        };
+        let mut b = CbomBuilder::new();
+        ingest_endpoints(&mut b, &[ep(json!({ "fips": fips }))]);
+        let doc = b.build("gw").to_cyclonedx_value().to_string();
+        assert!(doc.contains("openssl-fips-provider"), "{doc}");
+        assert!(doc.contains("quantawatch:fips:signal"), "{doc}");
+        assert!(doc.contains("3.1.2"), "{doc}");
+        assert!(doc.contains("os-fips-policy"), "{doc}");
+
+        // OS policy alone: no module to assure, so no library.
+        let mut b = CbomBuilder::new();
+        ingest_endpoints(
+            &mut b,
+            &[ep(
+                json!({ "fips": { "osPolicy": { "enabled": true, "source": "/proc/sys/crypto/fips_enabled" } } }),
+            )],
+        );
+        let doc = b.build("gw").to_cyclonedx_value().to_string();
+        assert!(!doc.contains("openssl-fips-provider"), "{doc}");
     }
 
     #[test]

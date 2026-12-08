@@ -655,6 +655,11 @@ fn a_claim_is_written_only_for_a_document_that_validates() {
 /// One TLS interface implemented by `library` `version`, with the real
 /// `qw-assurance` snapshot as the Q5 source.
 fn assured_bom(library: &str, version: &str) -> CryptoBom {
+    assured_bom_with_signals(library, version, "[]")
+}
+
+/// [`assured_bom`] with the library carrying a scanner's `fips_signals`.
+fn assured_bom_with_signals(library: &str, version: &str, fips_signals: &str) -> CryptoBom {
     let mut b = CbomBuilder::new();
     b.ingest_scan_results(&scan(tls_findings(
         "pay.example.com:443",
@@ -677,6 +682,9 @@ fn assured_bom(library: &str, version: &str) -> CryptoBom {
             0.9,
         ),
     );
+    for p in fips_signal_properties(fips_signals) {
+        b.inventory_mut().annotate(&lib, p);
+    }
     b.set_interface_context(InterfaceContext {
         subject: Some(subject()),
         assurance: Some(Arc::new(
@@ -686,6 +694,39 @@ fn assured_bom(library: &str, version: &str) -> CryptoBom {
         ..Default::default()
     });
     b.build("fp-test")
+}
+
+#[test]
+fn measured_fips_signals_establish_and_os_policy_does_not() {
+    // The binary scanner's signals for a libcrypto 3.1.2 whose FIPS provider
+    // (also 3.1.2) was found and measured: established.
+    let provider = r#"[{"kind":"openssl-fips-provider","scope":"module","module":"openssl","name":"OpenSSL FIPS Provider","version":"3.1.2","basis":"measured","evidence":"provider binary names itself","source":"usr/lib64/ossl-modules/fips.so"}]"#;
+    let doc = assured_bom_with_signals("openssl", "3.1.2", provider).to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "fips-140-3", "{r:#?}");
+    // The signal is in the document for a reader to check.
+    let text = doc.to_string();
+    assert!(text.contains(PROP_FIPS_SIGNAL), "{text}");
+
+    // Only the OS FIPS policy: still a candidate.
+    let policy = r#"[{"kind":"os-fips-policy","scope":"os-policy","basis":"measured","evidence":"kernel FIPS mode fips_enabled = 1","source":"/proc/sys/crypto/fips_enabled","enabled":true}]"#;
+    let doc = assured_bom_with_signals("openssl", "3.1.2", policy).to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "unknown");
+    assert!(
+        r.assurance_candidates
+            .iter()
+            .any(|c| c.contains("OS policy flag alone")),
+        "{:?}",
+        r.assurance_candidates
+    );
+
+    // A measured provider of another version: still a candidate.
+    let other = provider.replace("\"3.1.2\"", "\"3.0.9\"");
+    let doc = assured_bom_with_signals("openssl", "3.1.2", &other).to_cyclonedx_value();
+    let r = rows(&doc).into_iter().next().unwrap();
+    assert_eq!(r.assurance, "unknown");
+    assert!(r.assurance_certificates.is_empty());
 }
 
 #[test]

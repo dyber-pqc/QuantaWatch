@@ -123,6 +123,13 @@ pub mod ids {
     pub const PYCRYPTO: &str = "pycrypto";
     pub const NODE: &str = "nodejs";
     pub const LIBOQS: &str = "liboqs";
+    /// The OpenSSL 3.x FIPS provider module (`fips.so`), versioned on its
+    /// own: a 3.1.2 provider is commonly loaded by a newer libcrypto.
+    pub const OPENSSL_FIPS_PROVIDER: &str = "openssl-fips-provider";
+    /// The Go Cryptographic Module a binary was built with
+    /// (`GOFIPS140=v1.0.0`), versioned apart from the Go toolchain.
+    pub const GO_FIPS140: &str = "go-fips140";
+    pub const AWS_LC: &str = "aws-lc";
 }
 
 /// Classify a library version as of `today`.
@@ -419,6 +426,39 @@ pub fn assess(component: &str, version: Option<&str>, today: NaiveDate) -> LibAs
             citation: "https://pypi.org/project/pycrypto/#history",
         },
         ids::NODE => node(v, has_v, today),
+        ids::OPENSSL_FIPS_PROVIDER => {
+            // The provider's algorithms follow its OpenSSL release (the 3.5
+            // provider adds ML-KEM / ML-DSA / SLH-DSA). Its support follows
+            // its CMVP certificate, not the libcrypto release line, so no
+            // EOL verdict here.
+            let mut a = openssl(v, has_v, today);
+            a.display = "OpenSSL FIPS provider";
+            a.eol = None;
+            if a.pqc == PqcCapability::DefaultHybrid {
+                a.pqc = PqcCapability::Available;
+                a.pqc_detail =
+                    "ML-KEM, ML-DSA, SLH-DSA in the provider; TLS defaults belong to libssl".into();
+            }
+            a.citation = "https://openssl-library.org/news/openssl-3.5-notes/ ; https://openssl-library.org/source/fips-doc/";
+            a
+        }
+        ids::GO_FIPS140 => LibAssessment {
+            display: "Go Cryptographic Module",
+            pqc: PqcCapability::Unknown,
+            pqc_detail: "FIPS 140-3 module snapshot; PQC comes from the Go toolchain it ships with"
+                .into(),
+            upgrade_to: None,
+            eol: None,
+            citation: "https://go.dev/doc/security/fips140",
+        },
+        ids::AWS_LC => LibAssessment {
+            display: "AWS-LC",
+            pqc: PqcCapability::Unknown,
+            pqc_detail: "no verified PQC data for this AWS-LC version".into(),
+            upgrade_to: None,
+            eol: None,
+            citation: "https://github.com/aws/aws-lc",
+        },
         ids::LIBOQS => LibAssessment {
             display: "liboqs",
             pqc: PqcCapability::Available,

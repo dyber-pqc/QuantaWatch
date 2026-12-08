@@ -172,6 +172,7 @@ pub async fn lookup(State(state): State<AppState>, Query(q): Query<LookupParams>
         vendor: q.vendor.filter(|v| !v.trim().is_empty()),
         platform: q.platform.filter(|v| !v.trim().is_empty()),
         markers: split_list(q.markers.as_deref()),
+        signals: Vec::new(),
     };
     let a = snap.assess(&query, today());
     let mut body = serde_json::to_value(&a).unwrap_or_else(|_| json!({}));
@@ -217,10 +218,18 @@ pub fn query_from_finding(f: &FindingRecord) -> Option<qw_assurance::Query> {
         .filter(|seg| seg.contains("fips"))
         .map(String::from)
         .collect();
+    // The scanners' structured FIPS signals (`fips_signals: [...]` evidence):
+    // only a measured module signal confirms the FIPS build.
+    let signals = qw_scanner::fips_signals_from_evidence(&f.evidence)
+        .iter()
+        .filter_map(|s| serde_json::to_value(s).ok())
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
     Some(qw_assurance::Query {
         library: name,
         version,
         markers,
+        signals,
         ..Default::default()
     })
 }
@@ -554,5 +563,33 @@ mod tests {
         let mut other = rec("TLS 1.2 on x", None, "x:443");
         other.asset_type = CryptoAssetType::TlsConnection;
         assert!(query_from_finding(&other).is_none());
+    }
+
+    #[test]
+    fn stored_fips_signals_reach_the_query() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let with = |signals: &str| {
+            let mut r = rec(
+                "PQC-capable crypto library (not enabled by default): OpenSSL 3.1.2",
+                Some("3.1.2"),
+                "img!/usr/lib64/libcrypto.so.3",
+            );
+            r.evidence.push(format!("fips_signals: {signals}"));
+            query_from_finding(&r).unwrap()
+        };
+        // A measured provider signal for the same version: validated.
+        let q = with(
+            r#"[{"kind":"openssl-fips-provider","scope":"module","module":"openssl","version":"3.1.2","basis":"measured","evidence":"x"}]"#,
+        );
+        assert_eq!(q.signals.len(), 1);
+        assert!(q.markers.is_empty());
+        let a = Snapshot::embedded().assess(&q, day);
+        assert_eq!(a.fips140.verdict, qw_assurance::Verdict::Validated);
+        // The OS policy alone: a candidate.
+        let q = with(
+            r#"[{"kind":"os-fips-policy","scope":"os-policy","basis":"measured","evidence":"fips_enabled = 1","enabled":true}]"#,
+        );
+        let a = Snapshot::embedded().assess(&q, day);
+        assert_eq!(a.fips140.verdict, qw_assurance::Verdict::Candidate);
     }
 }
