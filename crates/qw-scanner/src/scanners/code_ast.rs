@@ -3,15 +3,18 @@
 //! The line-regex code scanner sees the word `RSA` in a comment and the word
 //! `RSA` in `KeyPairGenerator.getInstance("RSA")` the same way, and it cannot
 //! tell what key size was asked for. This module parses Python, Java, Go,
-//! JavaScript/TypeScript and C# into a syntax tree, finds the *call sites* of
-//! well-known crypto APIs, and resolves their algorithm / key-size / curve
-//! arguments:
+//! JavaScript/TypeScript, C#, C and C++ into a syntax tree, finds the *call
+//! sites* of well-known crypto APIs, and resolves their algorithm / key-size /
+//! curve arguments:
 //!
 //! * literal arguments (`initialize(1024)`, `createHash('md5')`),
-//! * cheap same-file constant propagation (`KEY_SIZE = 1024` declared exactly
-//!   once in the file, then used as the argument),
-//! * anything else (a parameter, a config lookup, a computed value) is reported
-//!   as *unresolved*.
+//! * same-file constant propagation (`KEY_SIZE = 1024` declared exactly once
+//!   in the file, then used as the argument),
+//! * project-level constants defined in another scanned file and reached
+//!   through an import, a package, a class or an `#include` (see
+//!   [`super::code_project`]); the finding names the defining file and line,
+//! * anything else (a parameter, a config lookup, a computed value, several
+//!   candidates that disagree) is reported as *unresolved*.
 //!
 //! Whether the algorithm is fixed in code (by a literal, a constant, or by the
 //! API itself, e.g. `rsa.GenerateKey`) is the crypto-agility signal: a
@@ -20,8 +23,12 @@
 //!
 //! Languages without a grammar here keep using the regex scanner.
 
-use std::collections::HashMap;
-use tree_sitter::{Node, Parser};
+use super::code_project::{Lookup, Resolver};
+use super::code_symbols::{self, pattern_names, FileSymbols};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tree_sitter::{Node, Parser, Tree};
 
 /// Source languages with a syntax-aware analyzer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +40,8 @@ pub enum Lang {
     TypeScript,
     Tsx,
     CSharp,
+    C,
+    Cpp,
 }
 
 impl Lang {
@@ -46,6 +55,8 @@ impl Lang {
             "ts" | "mts" | "cts" => Lang::TypeScript,
             "tsx" => Lang::Tsx,
             "cs" => Lang::CSharp,
+            "c" | "h" => Lang::C,
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Lang::Cpp,
             _ => return None,
         })
     }
@@ -59,6 +70,8 @@ impl Lang {
             Lang::JavaScript => "javascript",
             Lang::TypeScript | Lang::Tsx => "typescript",
             Lang::CSharp => "csharp",
+            Lang::C => "c",
+            Lang::Cpp => "cpp",
         }
     }
 
@@ -71,17 +84,30 @@ impl Lang {
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            Lang::C => tree_sitter_c::LANGUAGE.into(),
+            Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         }
     }
 
     fn is_js(self) -> bool {
         matches!(self, Lang::JavaScript | Lang::TypeScript | Lang::Tsx)
     }
+
+    fn is_c(self) -> bool {
+        matches!(self, Lang::C | Lang::Cpp)
+    }
 }
 
 /// True if the extension has a syntax-aware analyzer.
 pub fn supports_ext(ext: &str) -> bool {
     Lang::from_ext(ext).is_some()
+}
+
+/// True if the extension's syntax analysis covers only a known API set (the
+/// C / C++ OpenSSL-family rules), so the line regexes still run on the lines
+/// without a call-site finding.
+pub fn regex_supplement(ext: &str) -> bool {
+    Lang::from_ext(ext).is_some_and(Lang::is_c)
 }
 
 /// How an algorithm or key-size argument was determined.
@@ -93,6 +119,9 @@ pub enum Resolution {
     Literal,
     /// A constant declared once in the same file.
     Constant,
+    /// A constant defined in another scanned file (import, package, class,
+    /// `#include`); the call's evidence names the defining file and line.
+    CrossFile,
     /// A parameter, variable, or expression we cannot resolve statically.
     Unresolved,
 }
@@ -103,6 +132,7 @@ impl Resolution {
             Resolution::Api => "api",
             Resolution::Literal => "literal",
             Resolution::Constant => "constant",
+            Resolution::CrossFile => "cross_file",
             Resolution::Unresolved => "unresolved",
         }
     }
@@ -151,7 +181,9 @@ pub struct CryptoCall {
     pub resolution: Resolution,
     /// How the key size was determined, when a key-size argument exists.
     pub key_size_resolution: Option<Resolution>,
-    /// Extra evidence (e.g. the line of a separate `initialize(...)` call).
+    /// Extra evidence (e.g. the line of a separate `initialize(...)` call;
+    /// `resolved_from` / `unresolved_reference` / `resolution_candidates` for
+    /// constants looked up in other files).
     pub extra: Vec<(&'static str, String)>,
 }
 
@@ -168,23 +200,73 @@ impl CryptoCall {
 /// well enough to trust (most of it is syntax errors) — the caller then falls
 /// back to the regex scanner.
 pub fn analyze(ext: &str, source: &str) -> Option<Vec<CryptoCall>> {
-    let lang = Lang::from_ext(ext)?;
-    let mut parser = Parser::new();
-    parser.set_language(&lang.grammar()).ok()?;
-    let tree = parser.parse(source, None)?;
+    analyze_in(ext, source, None).map(|a| a.calls)
+}
+
+/// One file's analysis: its call sites and its symbol table (kept by the
+/// project so other files can resolve constants against it).
+pub struct Analysis {
+    pub calls: Vec<CryptoCall>,
+    pub symbols: Arc<FileSymbols>,
+}
+
+/// [`analyze`], resolving references to other files through `resolver`.
+pub fn analyze_in(ext: &str, source: &str, resolver: Option<&dyn Resolver>) -> Option<Analysis> {
+    let (lang, tree) = parse(ext, source)?;
     let root = tree.root_node();
-    if root.has_error() && error_ratio(root) > 0.5 {
-        return None;
-    }
     let src = source.as_bytes();
+    let symbols = Arc::new(code_symbols::extract(lang, root, src));
     let mut cx = Analyzer {
         lang,
         src,
         consts: HashMap::new(),
         imports: HashMap::new(),
+        counts: HashMap::new(),
+        params: HashSet::new(),
+        symbols,
+        resolver,
+        evidence: RefCell::new(Vec::new()),
     };
     cx.collect_declarations(root);
-    Some(cx.run(root))
+    let calls = cx.run(root);
+    Some(Analysis {
+        calls,
+        symbols: cx.symbols,
+    })
+}
+
+/// The symbol table of a file, without call-site analysis.
+pub fn symbols(ext: &str, source: &str) -> Option<FileSymbols> {
+    let (lang, tree) = parse(ext, source)?;
+    Some(code_symbols::extract(
+        lang,
+        tree.root_node(),
+        source.as_bytes(),
+    ))
+}
+
+/// Parse `source` for `ext`; `None` when unsupported or mostly syntax errors.
+/// A `.h` header is tried as C, then as C++ when C does not parse cleanly.
+fn parse(ext: &str, source: &str) -> Option<(Lang, Tree)> {
+    let lang = Lang::from_ext(ext)?;
+    let run = |l: Lang| -> Option<Tree> {
+        let mut parser = Parser::new();
+        parser.set_language(&l.grammar()).ok()?;
+        parser.parse(source, None)
+    };
+    let mut best = (lang, run(lang)?);
+    if lang == Lang::C && ext.eq_ignore_ascii_case("h") && best.1.root_node().has_error() {
+        if let Some(t) = run(Lang::Cpp) {
+            if error_ratio(t.root_node()) < error_ratio(best.1.root_node()) {
+                best = (Lang::Cpp, t);
+            }
+        }
+    }
+    let root = best.1.root_node();
+    if root.has_error() && error_ratio(root) > 0.5 {
+        return None;
+    }
+    Some(best)
 }
 
 /// Fraction of the file's bytes covered by ERROR / MISSING nodes.
@@ -504,7 +586,7 @@ fn modp_bits(s: &str) -> Option<u32> {
     })
 }
 
-fn parse_int(t: &str) -> Option<i64> {
+pub(super) fn parse_int(t: &str) -> Option<i64> {
     let t: String = t.trim().chars().filter(|c| *c != '_').collect();
     let t = t.trim_end_matches(['L', 'l', 'U', 'u']);
     if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
@@ -513,7 +595,7 @@ fn parse_int(t: &str) -> Option<i64> {
     t.parse().ok()
 }
 
-fn strip_quotes(t: &str) -> String {
+pub(super) fn strip_quotes(t: &str) -> String {
     let t = t.trim();
     // Prefixes: Python r/b/u, C# @ / $ (interpolated strings are rejected earlier).
     let unprefixed = t.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '@');
@@ -544,10 +626,45 @@ fn collapse(t: &str, max: usize) -> String {
 // Tree walking
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone)]
-enum Lit {
+/// A literal constant value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lit {
     Str(String),
     Int(i64),
+}
+
+/// A literal string / integer node.
+pub(super) fn literal_of(n: Node, src: &[u8]) -> Option<Lit> {
+    let text = || n.utf8_text(src).unwrap_or("");
+    match n.kind() {
+        "integer"
+        | "decimal_integer_literal"
+        | "hex_integer_literal"
+        | "int_literal"
+        | "number"
+        | "number_literal"
+        | "integer_literal" => parse_int(text()).map(Lit::Int),
+        "string"
+        | "string_literal"
+        | "interpreted_string_literal"
+        | "raw_string_literal"
+        | "verbatim_string_literal"
+        | "template_string" => {
+            let interpolated = named_children(n).iter().any(|c| {
+                matches!(
+                    c.kind(),
+                    "interpolation" | "template_substitution" | "string_interpolation"
+                )
+            });
+            if interpolated {
+                None
+            } else {
+                Some(Lit::Str(strip_quotes(text())))
+            }
+        }
+        "parenthesized_expression" => named_children(n).first().and_then(|c| literal_of(*c, src)),
+        _ => None,
+    }
 }
 
 /// An evaluated argument.
@@ -623,19 +740,55 @@ struct Analyzer<'a> {
     consts: HashMap<String, Lit>,
     /// Go import alias -> import path.
     imports: HashMap<String, String>,
+    /// How often each name is declared / assigned anywhere in the file.
+    counts: HashMap<String, usize>,
+    /// Parameter and loop / pattern bindings (they shadow other files' names).
+    params: HashSet<String>,
+    /// This file's symbol table (imports, module-level constants).
+    symbols: Arc<FileSymbols>,
+    /// Project-level resolution of names defined in other files.
+    resolver: Option<&'a dyn Resolver>,
+    /// Evidence recorded while evaluating the current call's arguments.
+    evidence: RefCell<Vec<(&'static str, String)>>,
 }
 
-fn named_children(n: Node) -> Vec<Node> {
+pub(super) fn named_children(n: Node) -> Vec<Node> {
     let mut cur = n.walk();
     n.named_children(&mut cur).collect()
 }
 
 fn preorder<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
+    walk(root, |n| {
         f(n);
-        let kids = named_children(n);
-        stack.extend(kids.into_iter().rev());
+        true
+    });
+}
+
+/// Pre-order walk over the named nodes under `root` (a cursor, no per-node
+/// allocation); `f` returning `false` skips that node's subtree.
+pub(super) fn walk<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>) -> bool) {
+    let mut cur = root.walk();
+    loop {
+        let n = cur.node();
+        let descend = if n.is_named() {
+            f(n)
+        } else {
+            n.child_count() > 0
+        };
+        if descend && cur.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cur.node().id() == root.id() {
+                return;
+            }
+            if cur.goto_next_sibling() {
+                break;
+            }
+            if !cur.goto_parent() {
+                return;
+            }
+        }
     }
 }
 
@@ -654,22 +807,79 @@ impl<'a> Analyzer<'a> {
     // ----- declarations -------------------------------------------------
 
     fn collect_declarations(&mut self, root: Node) {
-        let mut seen: HashMap<String, Option<Lit>> = HashMap::new();
+        let mut seen: HashMap<String, (usize, Option<Lit>)> = HashMap::new();
         let mut record = |name: String, lit: Option<Lit>| {
             if name.is_empty() {
                 return;
             }
             match seen.get_mut(&name) {
                 // Declared twice (or reassigned): ambiguous, never propagate.
-                Some(v) => *v = None,
+                Some(v) => *v = (v.0 + 1, None),
                 None => {
-                    seen.insert(name, lit);
+                    seen.insert(name, (1, lit));
                 }
             }
         };
         let mut imports = HashMap::new();
+        let mut params: HashSet<String> = HashSet::new();
+        let src = self.src;
         preorder(root, |n| {
             let kind = n.kind();
+            // Parameters, loop variables and catch / pattern bindings.
+            let bound: Option<Node> = match kind {
+                "parameters" | "lambda_parameters" | "formal_parameters" => Some(n),
+                "formal_parameter"
+                | "catch_formal_parameter"
+                | "enhanced_for_statement"
+                | "parameter"
+                | "catch_declaration"
+                | "default_parameter"
+                | "typed_default_parameter" => n.child_by_field_name("name"),
+                "parameter_declaration" | "variadic_parameter_declaration" => {
+                    if self.lang.is_c() {
+                        n.child_by_field_name("declarator")
+                    } else {
+                        let mut cur = n.walk();
+                        for c in n.children_by_field_name("name", &mut cur) {
+                            params.insert(self.text(c).to_string());
+                        }
+                        None
+                    }
+                }
+                "spread_parameter" => named_children(n)
+                    .into_iter()
+                    .find(|c| c.kind() == "variable_declarator")
+                    .and_then(|d| d.child_by_field_name("name")),
+                "for_statement" | "for_in_clause" | "for_in_statement" | "range_clause"
+                | "foreach_statement" => n.child_by_field_name("left"),
+                "catch_clause" => n.child_by_field_name("parameter"),
+                "as_pattern_target" | "named_expression" => Some(n),
+                "lambda_expression" => n.child_by_field_name("parameters"),
+                "arrow_function" => n.child_by_field_name("parameter"),
+                _ => None,
+            };
+            if let Some(b) = bound {
+                if self.lang.is_c() {
+                    let mut stack = vec![b];
+                    while let Some(x) = stack.pop() {
+                        if x.kind() == "identifier" {
+                            params.insert(self.text(x).to_string());
+                        }
+                        stack.extend(named_children(x));
+                    }
+                } else if b.kind() == "named_expression" {
+                    if let Some(nm) = b.child_by_field_name("name") {
+                        params.insert(self.text(nm).to_string());
+                    }
+                } else {
+                    params.extend(pattern_names(b, src));
+                    if b.kind() == "inferred_parameters" {
+                        for c in named_children(b) {
+                            params.insert(self.text(c).to_string());
+                        }
+                    }
+                }
+            }
             match (self.lang, kind) {
                 (Lang::Python, "assignment") => {
                     if let (Some(l), Some(r)) = (
@@ -697,20 +907,55 @@ impl<'a> Analyzer<'a> {
                         // C#: `int Bits = 1024` — the value is an unnamed-field child.
                         named_children(n).into_iter().rfind(|c| c.id() != name.id())
                     });
+                    // `const cfg = require('./cfg')` is an import binding.
+                    if self.lang.is_js() && value.is_some_and(|v| self.is_require(v)) {
+                        return;
+                    }
                     record(
                         self.text(name).to_string(),
                         value.and_then(|v| self.literal(v)),
                     );
                 }
                 (Lang::Go, "const_spec" | "var_spec") => {
-                    let Some(name) = n.child_by_field_name("name") else {
-                        return;
-                    };
-                    let lit = n.child_by_field_name("value").and_then(|v| {
-                        let kids = named_children(v);
-                        (kids.len() == 1).then(|| self.literal(kids[0])).flatten()
-                    });
-                    record(self.text(name).to_string(), lit);
+                    let mut cur = n.walk();
+                    let names: Vec<Node> = n.children_by_field_name("name", &mut cur).collect();
+                    let vals = n
+                        .child_by_field_name("value")
+                        .map(named_children)
+                        .unwrap_or_default();
+                    for (i, name) in names.iter().enumerate() {
+                        let lit = (names.len() == vals.len())
+                            .then(|| self.literal(vals[i]))
+                            .flatten();
+                        record(self.text(*name).to_string(), lit);
+                    }
+                }
+                (Lang::C | Lang::Cpp, "preproc_def") => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let lit = n.child_by_field_name("value").and_then(|v| {
+                            match code_symbols::value_of_macro(self.text(v)) {
+                                code_symbols::Value::Lit(l) => Some(l),
+                                _ => None,
+                            }
+                        });
+                        record(self.text(name).to_string(), lit);
+                    }
+                }
+                (Lang::C | Lang::Cpp, "init_declarator") => {
+                    let mut d = n.child_by_field_name("declarator");
+                    while let Some(x) = d.filter(|x| x.kind() != "identifier") {
+                        d = x.child_by_field_name("declarator");
+                    }
+                    if let Some(name) = d {
+                        let lit = n.child_by_field_name("value").and_then(|v| self.literal(v));
+                        record(self.text(name).to_string(), lit);
+                    }
+                }
+                (Lang::C | Lang::Cpp, "enumerator") => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let lit = n.child_by_field_name("value").and_then(|v| self.literal(v));
+                        record(self.text(name).to_string(), lit);
+                    }
                 }
                 (Lang::Go, "short_var_declaration") => {
                     if let (Some(l), Some(r)) = (
@@ -749,44 +994,32 @@ impl<'a> Analyzer<'a> {
                 _ => {}
             }
         });
+        // A name that is both imported and assigned here is never propagated.
+        let symbols = self.symbols.clone();
         self.consts = seen
-            .into_iter()
-            .filter_map(|(k, v)| v.map(|v| (k, v)))
+            .iter()
+            .filter(|(k, _)| !symbols.binds(k) && !params.contains(*k))
+            .filter_map(|(k, (_, v))| v.clone().map(|v| (k.clone(), v)))
             .collect();
+        self.counts = seen.into_iter().map(|(k, (c, _))| (k, c)).collect();
+        self.params = params;
         self.imports = imports;
+    }
+
+    /// `require('x')` or `require('x').y`.
+    fn is_require(&self, v: Node) -> bool {
+        let call = match v.kind() {
+            "member_expression" => v.child_by_field_name("object"),
+            _ => Some(v),
+        };
+        call.filter(|c| c.kind() == "call_expression")
+            .and_then(|c| c.child_by_field_name("function"))
+            .is_some_and(|f| self.text(f) == "require")
     }
 
     /// A literal string / integer node.
     fn literal(&self, n: Node) -> Option<Lit> {
-        let kind = n.kind();
-        match kind {
-            "integer"
-            | "decimal_integer_literal"
-            | "hex_integer_literal"
-            | "int_literal"
-            | "number"
-            | "integer_literal" => parse_int(self.text(n)).map(Lit::Int),
-            "string"
-            | "string_literal"
-            | "interpreted_string_literal"
-            | "raw_string_literal"
-            | "verbatim_string_literal"
-            | "template_string" => {
-                let interpolated = named_children(n).iter().any(|c| {
-                    matches!(
-                        c.kind(),
-                        "interpolation" | "template_substitution" | "string_interpolation"
-                    )
-                });
-                if interpolated {
-                    None
-                } else {
-                    Some(Lit::Str(strip_quotes(self.text(n))))
-                }
-            }
-            "parenthesized_expression" => named_children(n).first().and_then(|c| self.literal(*c)),
-            _ => None,
-        }
+        literal_of(n, self.src)
     }
 
     fn eval(&self, n: Node) -> Val {
@@ -796,12 +1029,32 @@ impl<'a> Analyzer<'a> {
                     return self.eval(last);
                 }
             }
+            "cast_expression" => {
+                if let Some(v) = n.child_by_field_name("value") {
+                    return self.eval(v);
+                }
+            }
             "identifier" => {
-                return match self.consts.get(self.text(n)) {
+                let name = self.text(n);
+                return match self.consts.get(name) {
                     Some(Lit::Str(s)) => Val::Str(s.clone(), Resolution::Constant),
                     Some(Lit::Int(i)) => Val::Int(*i, Resolution::Constant),
-                    None => Val::Unresolved,
+                    None => self
+                        .external(&[name.to_string()])
+                        .unwrap_or(Val::Unresolved),
                 };
+            }
+            "attribute"
+            | "member_expression"
+            | "field_access"
+            | "selector_expression"
+            | "member_access_expression"
+            | "qualified_identifier" => {
+                if let Some(path) = code_symbols::ref_path(n, self.src) {
+                    if let Some(v) = self.external(&path) {
+                        return v;
+                    }
+                }
             }
             _ => {}
         }
@@ -810,6 +1063,126 @@ impl<'a> Analyzer<'a> {
             Some(Lit::Int(i)) => Val::Int(i, Resolution::Literal),
             None => Val::Expr(self.tight(n)),
         }
+    }
+
+    /// Resolve a name this file does not define as a literal constant through
+    /// the project (imports, same package, includes). Records evidence.
+    fn external(&self, path: &[String]) -> Option<Val> {
+        let head = path.first()?;
+        let declared = self.counts.get(head).copied().unwrap_or(0);
+        if self.params.contains(head) {
+            return None;
+        }
+        let imported = self.symbols.binds(head);
+        let lookup_path: Vec<String> = if path.len() == 1 {
+            match (declared, imported) {
+                (0, _) => path.to_vec(),
+                // Declared once here as a reference to another constant
+                // (`KEY_SIZE = DEFAULT_BITS`, `static final int B = C.X;`).
+                (1, false) => self.own_ref_key(head)?,
+                _ => return None,
+            }
+        } else {
+            // `cfg.bits` on a local (or re-assigned) variable is not another
+            // file's constant.
+            if declared > 0 {
+                return None;
+            }
+            path.to_vec()
+        };
+        let sep = if self.lang.is_c() { "::" } else { "." };
+        let Some(resolver) = self.resolver else {
+            // Without a project, still use this file's own qualified
+            // constants (`Constants.KEY_SIZE` in the same file, `cfg::BITS`).
+            return match self
+                .symbols
+                .defs
+                .get(&lookup_path.join(sep))
+                .map(Vec::as_slice)
+            {
+                Some(
+                    [code_symbols::Def {
+                        value: code_symbols::Value::Lit(l),
+                        ..
+                    }],
+                ) => Some(match l {
+                    Lit::Int(i) => Val::Int(*i, Resolution::Constant),
+                    Lit::Str(s) => Val::Str(s.clone(), Resolution::Constant),
+                }),
+                _ => None,
+            };
+        };
+        let shown = path.join(sep);
+        let note = |k: &'static str, v: String| self.evidence.borrow_mut().push((k, v));
+        match resolver.resolve(&self.symbols, &lookup_path) {
+            Lookup::Found {
+                lit,
+                origin,
+                cross_file,
+            } => {
+                let res = if cross_file {
+                    let shown_value = match &lit {
+                        Lit::Int(i) => i.to_string(),
+                        Lit::Str(s) => format!("\"{s}\""),
+                    };
+                    note(
+                        "resolved_from",
+                        format!(
+                            "{shown} = {shown_value} ({}:{}, {})",
+                            origin.file, origin.line, origin.name
+                        ),
+                    );
+                    Resolution::CrossFile
+                } else {
+                    Resolution::Constant
+                };
+                Some(match lit {
+                    Lit::Int(i) => Val::Int(i, res),
+                    Lit::Str(s) => Val::Str(s, res),
+                })
+            }
+            Lookup::Ambiguous(c) => {
+                note(
+                    "unresolved_reference",
+                    format!("{shown}: ambiguous, candidates disagree"),
+                );
+                note("resolution_candidates", c.join("; "));
+                None
+            }
+            Lookup::Opaque(o) => {
+                note(
+                    "unresolved_reference",
+                    format!(
+                        "{shown}: defined at {}:{} by a non-constant expression",
+                        o.file, o.line
+                    ),
+                );
+                None
+            }
+            Lookup::Failed(why) => {
+                note("unresolved_reference", format!("{shown}: {why}"));
+                None
+            }
+            Lookup::NotFound => None,
+        }
+    }
+
+    /// The key of this file's single module- / class-level definition of
+    /// `name` whose value refers to another constant.
+    fn own_ref_key(&self, name: &str) -> Option<Vec<String>> {
+        let dot = format!(".{name}");
+        let colons = format!("::{name}");
+        let mut hits = self.symbols.defs.iter().filter(|(k, defs)| {
+            (k.as_str() == name || k.ends_with(&dot) || k.ends_with(&colons))
+                && defs.len() == 1
+                && matches!(defs[0].value, code_symbols::Value::Ref(_))
+        });
+        let (k, _) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        let sep = if self.lang.is_c() { "::" } else { "." };
+        Some(k.split(sep).map(str::to_string).collect())
     }
 
     fn alg_arg(&self, n: Option<Node>, ctx: Ctx) -> AlgArg {
@@ -888,6 +1261,18 @@ impl<'a> Analyzer<'a> {
                 n.child_by_field_name("arguments"),
                 true,
             ),
+            // C / C++: `f(...)`, `obj.m(...)`, `p->m(...)`, `ns::f(...)`.
+            (l, "call_expression") if l.is_c() => {
+                let f = self
+                    .tight(n.child_by_field_name("function")?)
+                    .replace("->", ".")
+                    .replace("::", ".");
+                (
+                    f.trim_start_matches('.').to_string(),
+                    n.child_by_field_name("arguments"),
+                    false,
+                )
+            }
             _ => return None,
         };
         // Drop generic arguments for matching: `Foo<Bar>` -> `Foo`.
@@ -1017,7 +1402,22 @@ impl<'a> Analyzer<'a> {
             }
         });
         for c in &calls {
-            for h in self.rules(c, &calls) {
+            self.evidence.borrow_mut().clear();
+            let hits = self.rules(c, &calls);
+            // Evidence of cross-file lookups made while evaluating this call.
+            let mut evidence: Vec<(&'static str, String)> = Vec::new();
+            for (k, v) in self.evidence.borrow_mut().drain(..) {
+                match evidence.iter_mut().find(|(ek, _)| *ek == k) {
+                    Some((_, ev)) if !ev.split("; ").any(|x| x == v) => {
+                        ev.push_str("; ");
+                        ev.push_str(&v);
+                    }
+                    Some(_) => {}
+                    None => evidence.push((k, v)),
+                }
+            }
+            for mut h in hits {
+                h.extra.extend(evidence.iter().cloned());
                 out.push(self.finish(c.node, h));
             }
         }
@@ -1067,6 +1467,7 @@ impl<'a> Analyzer<'a> {
             Lang::Java => self.rules_java(c, all),
             Lang::Go => self.rules_go(c),
             Lang::CSharp => self.rules_csharp(c),
+            Lang::C | Lang::Cpp => self.rules_c(c),
             _ => self.rules_js(c),
         };
         if let Some(h) = hit {
@@ -1575,6 +1976,138 @@ impl<'a> Analyzer<'a> {
         })
     }
 
+    // ----- C / C++ (OpenSSL, mbedTLS, wolfSSL, liboqs) --------------------
+
+    fn rules_c(&self, c: &Call) -> Option<Hit> {
+        // Library functions are free functions (`::f` / `ns::f` included).
+        let f = c.method.as_str();
+        let rsa = || alg(Family::Rsa, "RSA", None);
+        let dsa = || alg(Family::Dsa, "DSA", None);
+        let dh = || alg(Family::Dh, "DH", None);
+        let weak = |n: &str| alg(Family::WeakCipher, n, None);
+        let sized = |a: Alg, i: usize| Hit::api(f, a).sized(self.size_arg(self.pos(c, i)));
+        Some(match f {
+            "RSA_generate_key" | "EVP_RSA_gen" => sized(rsa(), 0),
+            "RSA_generate_key_ex"
+            | "RSA_generate_multi_prime_key"
+            | "EVP_PKEY_CTX_set_rsa_keygen_bits"
+            | "wc_MakeRsaKey" => sized(rsa(), 1),
+            "mbedtls_rsa_gen_key" => sized(rsa(), 3),
+            "DSA_generate_parameters" => sized(dsa(), 0),
+            "DSA_generate_parameters_ex" | "EVP_PKEY_CTX_set_dsa_paramgen_bits" => sized(dsa(), 1),
+            "DH_generate_parameters" => sized(dh(), 0),
+            "DH_generate_parameters_ex" | "EVP_PKEY_CTX_set_dh_paramgen_prime_len" => {
+                sized(dh(), 1)
+            }
+            "EC_KEY_new_by_curve_name" | "EC_GROUP_new_by_curve_name" => {
+                self.c_curve_hit(f, self.pos(c, 0))
+            }
+            "EVP_PKEY_CTX_set_ec_paramgen_curve_nid" => self.c_curve_hit(f, self.pos(c, 1)),
+            "EVP_EC_gen" => self.ec_hit(f.into(), "EC", self.pos(c, 0)),
+            // EVP_PKEY_Q_keygen(libctx, propq, "RSA", (size_t)bits) / ("EC", "P-256").
+            "EVP_PKEY_Q_keygen" => {
+                let mut h =
+                    self.hit_for_alg(f.into(), self.alg_arg(self.pos(c, 2), Ctx::KeyPair), true)?;
+                match h.alg.as_ref().map(|a| a.family) {
+                    Some(Family::Rsa) => h.size = self.size_arg(self.pos(c, 3)),
+                    Some(Family::Ec) => {
+                        let hc = self.ec_hit(h.api.clone(), "EC", self.pos(c, 3));
+                        h.alg = hc.alg;
+                        h.size = hc.size;
+                    }
+                    _ => {}
+                }
+                h
+            }
+            "EVP_md5"
+            | "EVP_md4"
+            | "EVP_sha1"
+            | "EVP_md5_sha1"
+            | "MD5"
+            | "MD5_Init"
+            | "MD4"
+            | "MD4_Init"
+            | "SHA1"
+            | "SHA1_Init"
+            | "mbedtls_md5"
+            | "mbedtls_md5_starts"
+            | "mbedtls_sha1"
+            | "mbedtls_sha1_starts"
+            | "wc_InitMd5"
+            | "wc_InitSha" => {
+                let name = compact(f);
+                let h = if name.contains("MD5") {
+                    "MD5"
+                } else if name.contains("MD4") {
+                    "MD4"
+                } else {
+                    "SHA1"
+                };
+                Hit::api(f, weak_hash(h)?)
+            }
+            "EVP_MD_fetch" => {
+                self.hit_for_alg(f.into(), self.alg_arg(self.pos(c, 1), Ctx::Digest), false)?
+            }
+            "EVP_get_digestbyname" => {
+                self.hit_for_alg(f.into(), self.alg_arg(self.pos(c, 0), Ctx::Digest), false)?
+            }
+            "EVP_CIPHER_fetch" => self.hit_for_alg(
+                f.into(),
+                self.alg_arg(self.pos(c, 1), Ctx::NodeCipher),
+                false,
+            )?,
+            "EVP_get_cipherbyname" => self.hit_for_alg(
+                f.into(),
+                self.alg_arg(self.pos(c, 0), Ctx::NodeCipher),
+                false,
+            )?,
+            "EVP_rc4" | "EVP_rc4_40" | "RC4_set_key" | "RC4" => Hit::api(f, weak("RC4")),
+            "DES_set_key"
+            | "DES_set_key_checked"
+            | "DES_set_key_unchecked"
+            | "DES_ecb_encrypt"
+            | "DES_ncbc_encrypt"
+            | "DES_ede3_cbc_encrypt"
+            | "mbedtls_des_setkey_enc"
+            | "mbedtls_des3_set3key_enc"
+            | "wc_Des_SetKey"
+            | "wc_Des3_SetKey" => Hit::api(f, weak(if f.contains('3') { "3DES" } else { "DES" })),
+            _ if f.starts_with("EVP_des_") => {
+                Hit::api(f, weak(if f.contains("ede") { "3DES" } else { "DES" }))
+            }
+            _ if f.starts_with("EVP_rc2_") || f.starts_with("EVP_bf_") => Hit::api(
+                f,
+                weak(if f.starts_with("EVP_rc2") {
+                    "RC2"
+                } else {
+                    "Blowfish"
+                }),
+            ),
+            _ if f.starts_with("EVP_aes_") && f.ends_with("_ecb") => {
+                Hit::api(f, weak(&f["EVP_".len()..].replace('_', "-").to_uppercase()))
+            }
+            "OQS_KEM_new" | "OQS_SIG_new" => {
+                let arg = self.pos(c, 0)?;
+                let a = match self.eval(arg) {
+                    Val::Str(s, _) => pqc_from_text(&s),
+                    _ => pqc_from_text(self.text(arg)),
+                }?;
+                Hit::api(f, a)
+            }
+            _ => return None,
+        })
+    }
+
+    /// EC by OpenSSL NID (`NID_X9_62_prime256v1`, `NID_secp384r1`) or by a
+    /// constant holding a curve name.
+    fn c_curve_hit(&self, api: &str, n: Option<Node>) -> Hit {
+        if let Some((cv, bits)) = n.and_then(|n| curve(self.text(n))) {
+            return Hit::api(api, alg(Family::Ec, format!("EC-{cv}"), Some(bits)))
+                .sized(Some((Some(bits), Resolution::Literal)));
+        }
+        self.ec_hit(api.into(), "EC", n)
+    }
+
     // ----- C# -------------------------------------------------------------
 
     fn rules_csharp(&self, c: &Call) -> Option<Hit> {
@@ -1950,6 +2483,45 @@ class A {
         assert_eq!(q.key_size_resolution, Some(Resolution::Unresolved));
     }
 
+    // ----- C / C++ ------------------------------------------------------------
+
+    #[test]
+    fn c_openssl_calls() {
+        let src = r#"#include <openssl/evp.h>
+#define BITS 1024
+static const int DH_LEN = 1536;
+void f(RSA *rsa, DH *dh, BIGNUM *e, EVP_PKEY_CTX *ctx, int n) {
+    RSA_generate_key_ex(rsa, BITS, e, NULL);
+    DH_generate_parameters_ex(dh, DH_LEN, 2, NULL);
+    EC_KEY *k = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+    const EVP_MD *md = EVP_md5();
+    EVP_CIPHER *c = EVP_CIPHER_fetch(NULL, "DES-EDE3-CBC", NULL);
+    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, n);
+    OQS_KEM *kem = OQS_KEM_new(OQS_KEM_alg_ml_kem_768);
+    EVP_aes_128_ecb();
+}
+"#;
+        let calls = run("c", src);
+        let r = find(&calls, "RSA-1024");
+        assert_eq!(r.line, 5);
+        assert_eq!(r.key_size_resolution, Some(Resolution::Constant));
+        assert_eq!(r.api, "RSA_generate_key_ex");
+        assert_eq!(find(&calls, "DH-1536").line, 6);
+        assert_eq!(find(&calls, "EC-P256").key_size, Some(256));
+        assert_eq!(find(&calls, "MD5").line, 8);
+        assert_eq!(find(&calls, "DES-EDE3-CBC").family, Family::WeakCipher);
+        let p = calls.iter().find(|c| c.line == 10).expect("param size");
+        assert_eq!(p.key_size_resolution, Some(Resolution::Unresolved));
+        assert_eq!(find(&calls, "ML-KEM-768").family, Family::PqcKem);
+        assert_eq!(find(&calls, "AES-128-ECB").line, 12);
+        // C++ goes through the C++ grammar; `::` qualified calls match too.
+        let cpp = run(
+            "cpp",
+            "namespace k { constexpr int B = 512; }\nvoid g(RSA *r) { ::RSA_generate_key_ex(r, k::B, e, nullptr); }\n",
+        );
+        assert_eq!(find(&cpp, "RSA-512").line, 2);
+    }
+
     // ----- shared -----------------------------------------------------------
 
     #[test]
@@ -1965,7 +2537,9 @@ class A {
     fn unsupported_languages_and_garbage_fall_back() {
         assert!(analyze("rb", "Digest::MD5.hexdigest(x)").is_none());
         assert!(analyze("rs", "let h = md5::compute(x);").is_none());
-        assert!(!supports_ext("c"));
+        assert!(!supports_ext("rb"));
+        assert!(supports_ext("c") && supports_ext("hpp"));
+        assert!(regex_supplement("cpp") && !regex_supplement("py"));
         // Mostly-garbage input is not trusted.
         assert!(analyze("java", "}}}} ((( @@@ ### ;;;; {{{ ))) ]]] [[[").is_none());
     }

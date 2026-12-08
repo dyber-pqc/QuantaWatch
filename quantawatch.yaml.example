@@ -264,7 +264,11 @@ scanner:
     exclude:
       - "vendor"
     # Syntax-aware (tree-sitter) call-site analysis runs for Python, Java, Go,
-    # JS/TS and C#; set true to use only the line regexes everywhere.
+    # JS/TS, C# and C/C++ (OpenSSL-family APIs). Key sizes and algorithm names
+    # held in constants are resolved across the scanned tree (imports, packages,
+    # classes, #include "..."); the finding names the defining file and line,
+    # and several disagreeing candidates are reported, never guessed.
+    # Set true to use only the line regexes everywhere.
     regex_only: false
   # Artifact discovery. These scanners always answer explicit requests
   # (POST /api/scans, `qw scan image|binary|keystore`); `enabled` adds the

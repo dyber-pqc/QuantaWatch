@@ -1106,7 +1106,8 @@ pub struct CodeScannerConfig {
     pub paths: Vec<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// Disable syntax-aware (tree-sitter) call-site analysis and use only the
+    /// Disable syntax-aware (tree-sitter) call-site analysis, including the
+    /// project-level constant resolution across files, and use only the
     /// line-regex patterns for every language.
     #[serde(default)]
     pub regex_only: bool,

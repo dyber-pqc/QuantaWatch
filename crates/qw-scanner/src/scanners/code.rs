@@ -1,4 +1,5 @@
 use super::code_ast::{self, CryptoCall, Family};
+use super::code_project::Project;
 use crate::registry::{Scanner, ScannerError};
 use crate::types::*;
 use async_trait::async_trait;
@@ -13,7 +14,7 @@ const MAX_FINDINGS: usize = 500;
 
 const SOURCE_EXTENSIONS: &[&str] = &[
     "rs", "py", "js", "ts", "jsx", "tsx", "go", "java", "rb", "c", "cpp", "h", "cs", "mjs", "cjs",
-    "mts", "cts",
+    "mts", "cts", "cc", "cxx", "hpp", "hh", "hxx",
 ];
 
 const DEFAULT_SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "dist", "build"];
@@ -45,7 +46,9 @@ fn lang_pqc_lib(ext: &str) -> Option<&'static str> {
         "js" | "ts" | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => {
             "@noble/post-quantum (ml-dsa / ml-kem)"
         }
-        "c" | "cpp" | "h" => "liboqs (OQS_SIG_ml_dsa_65, OQS_KEM_ml_kem_768)",
+        "c" | "cpp" | "h" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => {
+            "liboqs (OQS_SIG_ml_dsa_65, OQS_KEM_ml_kem_768)"
+        }
         "rb" => "liboqs-backed bindings (ML-DSA / ML-KEM)",
         _ => return None,
     })
@@ -157,8 +160,19 @@ fn call_site_finding(c: &CryptoCall, rel_path: &str, ext: &str) -> Finding {
     } else {
         "algorithm supplied at runtime (crypto-agile call site)".to_string()
     };
+    // Values resolved through other files name their definition.
+    let evidence: String = c
+        .extra
+        .iter()
+        .filter_map(|(k, v)| match *k {
+            "resolved_from" => Some(format!("; value from {v}")),
+            "unresolved_reference" => Some(format!("; unresolved: {v}")),
+            "resolution_candidates" => Some(format!(" [candidates: {v}]")),
+            _ => None,
+        })
+        .collect();
     let description = format!(
-        "{title} ({rel_path}:{}:{}) via {} [{}]; {agility}: {}",
+        "{title} ({rel_path}:{}:{}) via {} [{}]; {agility}: {}{evidence}",
         c.line, c.column, c.api, c.language, c.snippet
     );
     let agility_fix = if c.hardcoded() {
@@ -343,8 +357,15 @@ impl CodeScanner {
         DEFAULT_SKIP_DIRS.contains(&name) || exclude.iter().any(|e| e == name)
     }
 
-    /// Recursively collect source files under `dir`, honoring caps and exclusions.
-    fn collect_files(dir: &Path, exclude: &[String], files: &mut Vec<std::path::PathBuf>) {
+    /// Recursively collect source files under `dir`, honoring caps and
+    /// exclusions. Files over the size budget go to `oversized`, so a
+    /// cross-file lookup can say why a definition was not read.
+    fn collect_files(
+        dir: &Path,
+        exclude: &[String],
+        files: &mut Vec<std::path::PathBuf>,
+        oversized: &mut Vec<std::path::PathBuf>,
+    ) {
         if files.len() >= MAX_FILES {
             return;
         }
@@ -366,10 +387,13 @@ impl CodeScanner {
                 if Self::should_skip_dir(&name, exclude) {
                     continue;
                 }
-                Self::collect_files(&path, exclude, files);
+                Self::collect_files(&path, exclude, files, oversized);
             } else if file_type.is_file() && Self::has_source_extension(&path) {
                 if let Ok(meta) = entry.metadata() {
                     if meta.len() > MAX_FILE_SIZE {
+                        if oversized.len() < MAX_FILES {
+                            oversized.push(path);
+                        }
                         continue;
                     }
                 }
@@ -425,9 +449,13 @@ impl Scanner for CodeScanner {
         let root = Path::new(&target.address);
 
         let mut files = Vec::new();
-        Self::collect_files(root, &self.config.exclude, &mut files);
+        let mut oversized = Vec::new();
+        Self::collect_files(root, &self.config.exclude, &mut files, &mut oversized);
+        // Project-level symbol tables: a constant defined in another file is
+        // resolved through imports, packages, classes and includes.
+        let project = (!self.config.regex_only).then(|| Project::new(root, &files, &oversized));
 
-        'files: for path in &files {
+        'files: for (id, path) in files.iter().enumerate() {
             if findings.len() >= MAX_FINDINGS {
                 break;
             }
@@ -445,12 +473,19 @@ impl Scanner for CodeScanner {
 
             // Syntax-aware call-site analysis for supported languages; `None`
             // (unsupported, or too broken to parse) keeps the regex path.
-            let calls = if self.config.regex_only {
-                None
-            } else {
-                code_ast::analyze(&ext, &content)
-            };
-            let secrets_only = calls.is_some();
+            let calls = project.as_ref().and_then(|p| {
+                let view = p.view(id);
+                code_ast::analyze_in(&ext, &content, Some(&view)).map(|a| {
+                    p.store(id, a.symbols);
+                    a.calls
+                })
+            });
+            // The C / C++ rules cover a known API set: the line regexes still
+            // run there, except on lines that already have a call-site finding.
+            let supplement = calls.is_some() && code_ast::regex_supplement(&ext);
+            let secrets_only = calls.is_some() && !supplement;
+            let syntax_lines: std::collections::HashSet<u32> =
+                calls.iter().flatten().map(|c| c.line).collect();
             for c in calls.iter().flatten() {
                 findings.push(call_site_finding(c, &rel_str, &ext));
                 if findings.len() >= MAX_FINDINGS {
@@ -462,7 +497,11 @@ impl Scanner for CodeScanner {
                 for pat in &patterns {
                     // The syntax tree already classified the algorithms in this
                     // file; only the secret patterns still need the line scan.
-                    if secrets_only && !matches!(pat.category, FindingCategory::HardcodedKey) {
+                    let secret = matches!(pat.category, FindingCategory::HardcodedKey);
+                    if secrets_only && !secret {
+                        continue;
+                    }
+                    if supplement && !secret && syntax_lines.contains(&((line_no + 1) as u32)) {
                         continue;
                     }
                     if let Some(m) = pat.re.find(line) {

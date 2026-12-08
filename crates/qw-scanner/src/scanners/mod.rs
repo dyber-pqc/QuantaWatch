@@ -4,6 +4,8 @@ pub mod binary;
 pub mod certificate;
 pub mod code;
 pub mod code_ast;
+pub mod code_project;
+pub mod code_symbols;
 pub mod cryptolib;
 pub mod ct;
 pub mod data_at_rest;
