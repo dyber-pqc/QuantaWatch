@@ -207,7 +207,33 @@ that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
   to trust. `--ek-roots` takes a file or a directory of DER or PEM
   certificates. Self-signed ones are trust anchors and the rest are
   intermediates. The extracted `RootCA` and `IntermediateCA` folders of
-  Microsoft's `TrustedTpm.cab` work as-is.
+  Microsoft's `TrustedTpm.cab` work as-is, and `qw tpm-ca import` builds such
+  a directory for you (below).
+- **Importing Microsoft's TPM root package.** Microsoft publishes the TPM
+  vendor roots and intermediates it trusts as `TrustedTpm.cab`, downloadable
+  from <https://go.microsoft.com/fwlink/?linkid=2097925>. QuantaWatch does not
+  redistribute it. Download it yourself, check its Authenticode signature
+  (Windows: `Get-AuthenticodeSignature .\TrustedTpm.cab` must say `Valid`,
+  signed by Microsoft; `qw tpm-ca import` reads the cabinet but does **not**
+  check that signature), then:
+
+  ```bash
+  qw tpm-ca import TrustedTpm.cab -o ./tpm-vendor-cas/   # --verbose, --json
+  qw tpm-enroll --gateway https://<gateway>:9091 --ek-roots ./tpm-vendor-cas/ ...
+  ```
+
+  The importer reads the cabinet itself (MS-CAB with MSZIP or no compression,
+  which is what `TrustedTpm.cab` uses; LZX / Quantum cabinets are refused with
+  a hint to extract them with `expand` or `cabextract` and import the
+  directory). It also takes a directory (an already extracted cabinet), or a
+  single `.crt` / `.cer` / `.der` / `.pem` / `.p7b` file (`--vendor` names its
+  folder). Every certificate is parsed; it is filed by the vendor folder it
+  came from as `<vendor>/RootCA/` (self-signed, signature verified) or
+  `<vendor>/IntermediateCA/`, deduplicated by SHA-256, and counted per vendor
+  (roots, intermediates, expired, skipped non-certificate files). Existing
+  files in the output directory are never deleted or overwritten, so
+  re-running it after a newer package only adds certificates. The bundle is
+  then loaded the same way `--ek-roots` loads it, as a final check.
 - **Firmware TPMs.** Intel PTT and AMD fTPM often keep no EK certificate in
   NV; Windows downloads it from the vendor. Export it on the machine (as
   administrator: `Get-TpmEndorsementKeyInfo`) and pass `--ek-cert <file>`.
@@ -216,8 +242,21 @@ that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
   LocalSystem when enrolling.
 - **Supported EKs.** The low-range RSA 2048 and ECC P-256 EKs (TCG templates
   L-1 / L-2) and the high-range templates H-1 to H-4, H-6 and H-7 (RSA 2048 /
-  3072 / 4096, ECC P-256 / P-384 / P-521) are supported; H-5 (SM2) is not.
-  Pick one with `--ek-kind` (e.g. `ecc-p384-h3`).
+  3072 / 4096, ECC P-256 / P-384 / P-521) are supported. Pick one with
+  `--ek-kind` (e.g. `ecc-p384-h3`).
+- **SM2 EK (H-5).** `--ek-kind sm2-p256-h5` uses the high-range SM2 P-256
+  template of the TCG EK Credential Profile 2.6 (rev. 25, Table 8: SM3-256
+  name algorithm, SM4-128-CFB symmetric, curve TPM_ECC_SM2_P256, PolicyB SM3),
+  EK certificate NV index `0x01C0001A`, template NV index `0x01C0001B`, and
+  Policy Index I-4 (`0x01C07F04`) for the PolicyC branch. Credential activation
+  uses SM2 ECDH with SM3 KDFs and SM4-CFB. The template bytes, the SM3 policy
+  digests and the MakeCredential / ActivateCredential round trip are checked
+  against the spec values in unit tests, but **H-5 has not been run against a
+  TPM**: the TPM simulator used in CI (swtpm / libtpms) has no SM3 or SM4, and
+  so cannot create it. Treat it as untested end to end. EK chains signed with
+  SM2 (as Chinese-market TPM vendors issue them) cannot be verified yet, so
+  for now an H-5 EK certificate only anchors if its CA chain uses RSA or ECDSA
+  signatures.
 - **PCR reference values.** `tpm-enroll` records a PCR 0-7 baseline from a
   fresh quote. `verify-attestation --enrollment` fails on drift unless you pass
   `--allow-pcr-drift`; `--pcr-policy policy.json` lists acceptable digests per

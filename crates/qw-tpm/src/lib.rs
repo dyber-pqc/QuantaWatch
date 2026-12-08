@@ -33,6 +33,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod ca_bundle;
+pub mod cab;
 pub mod client;
 pub mod ek;
 pub mod pcr;

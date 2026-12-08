@@ -155,6 +155,22 @@ pub enum AuditEvent {
         subject: String,
         reason: String,
     },
+    /// An admin granted or revoked an override of a migration wave's entry
+    /// gate (the interop canary), with the reason given.
+    MigrationGateOverride {
+        principal: String,
+        tenant: String,
+        wave_id: String,
+        /// `granted` or `revoked`.
+        action: String,
+        reason: String,
+        /// RFC 3339 expiry of a granted override.
+        #[serde(default)]
+        expires_at: Option<String>,
+        /// Why the gate was blocking when the override was granted.
+        #[serde(default)]
+        blocked_reasons: Vec<String>,
+    },
 }
 
 impl AuditEntry {

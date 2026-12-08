@@ -51,8 +51,40 @@ Recorded: TLS version, cipher, key-exchange group, certificate key /
 signature / expiry, `tdsEncryption`, `tdsStrict` and the PRELOGIN server
 version. Without `perl`, `qw-agent.sh` fingerprints strict-mode servers only
 and records other SQL Server listeners as not fingerprinted.
-`test/probe-listener.ps1` runs the PowerShell probe against one port, and CI
-checks it against SQL Server 2022 and 2025 containers.
+`test/probe-listener.ps1` runs the PowerShell probe against one port. CI
+checks it against SQL Server 2022 and 2025 Linux containers, and against SQL
+Server 2022 Express on Windows Server 2022 and 2025 Express on Windows Server
+2025 (`test/setup-sqlserver-windows.ps1`): TCP on a fixed port, Force
+Encryption with a self-signed RSA 2048 certificate from the machine store,
+whose private key the SQL Server service account can read. There the probe
+must report `required`, TLS 1.2 or 1.3, an AEAD cipher suite and exactly that
+certificate, under Windows PowerShell 5.1 and PowerShell 7.
+
+## Hardware facts
+
+The `hardware` section (CPU vendor / model / crypto extensions, memory,
+system and firmware) and the `tpm` and `osCrypto` sections feed the upgrade
+engine. Where they come from:
+
+| | Source |
+|---|---|
+| Windows (5.1 and 7) | CIM (`Win32_Processor`, `Win32_ComputerSystem`, `Win32_BIOS`), `IsProcessorFeaturePresent`; under PowerShell 7 also the .NET hardware intrinsics (AES-NI, PCLMULQDQ, SHA, VAES, AVX2, Arm AES / SHA) |
+| Linux (`qw-agent.sh`, or the PowerShell functions under `pwsh`) | `/proc/cpuinfo` flags (`lscpu` fallback), `/proc/meminfo`, DMI in `/sys/class/dmi/id`, `/sys/class/tpm` |
+| macOS | `sysctl` (`machdep.cpu.*`, `hw.optional.arm.FEAT_*`, `hw.memsize`, `hw.model`), `system_profiler`; Secure Enclave from the `AppleSEPManager` IOKit service |
+
+A Mac reports a Secure Enclave only if `AppleSEPManager` is present (Apple
+silicon, or an Intel Mac with a T2 chip). Virtual Macs, including CI runners,
+have none and report `"present": false, "kind": "secure-enclave"`.
+
+CI runs the collection on GitHub-hosted **CI virtual machines, not physical
+hardware**: Linux x86-64, Windows Server x86-64 (Windows PowerShell 5.1 and
+PowerShell 7), macOS on Apple silicon (`macos-latest`) and macOS on Intel
+(`macos-15-intel`). The POSIX agent, the PowerShell agent and the PowerShell
+hardware functions on their own under `pwsh` (`test/hardware-facts.ps1`) must
+agree with what the runner itself reports (architecture, TPM / Secure Enclave
+presence, macOS version) and carry the must-have fields
+(`test/validate-hardware.ps1`). Physical-machine quirks (real TPMs, T2 Macs,
+Arm servers) are not covered by CI.
 
 ## Enroll
 

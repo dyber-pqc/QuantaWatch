@@ -86,6 +86,42 @@ pub struct GatewayConfig {
     /// snapshot file, refresh URL and NIST request pacing.
     #[serde(default)]
     pub assurance: qw_assurance::AssuranceConfig,
+    /// Migration program: gateway-wide wave entry rules (the interop canary
+    /// as a hard gate). Tenants can tighten these, not loosen them.
+    #[serde(default)]
+    pub migration: MigrationConfig,
+}
+
+/// `migration:` section.
+///
+/// ```yaml
+/// migration:
+///   waves:
+///     w4-servers:
+///       entry:
+///         require_canary: path_tolerant   # advisory (default) | path_tolerant | pass
+///         max_canary_age_days: 30
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MigrationConfig {
+    #[serde(default)]
+    pub waves: std::collections::BTreeMap<String, MigrationWaveConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MigrationWaveConfig {
+    #[serde(default)]
+    pub entry: qw_cbom::WaveEntryRule,
+}
+
+impl MigrationConfig {
+    /// Entry rules keyed by wave id.
+    pub fn entry_rules(&self) -> std::collections::BTreeMap<String, qw_cbom::WaveEntryRule> {
+        self.waves
+            .iter()
+            .map(|(id, w)| (id.clone(), w.entry.clone()))
+            .collect()
+    }
 }
 
 /// Per-client (per-IP) token-bucket rate limiting. Protects the in-path proxy
@@ -1010,6 +1046,7 @@ impl Default for GatewayConfig {
             rate_limit: RateLimitConfig::default(),
             hardware: qw_hardware::HardwareConfig::default(),
             assurance: qw_assurance::AssuranceConfig::default(),
+            migration: MigrationConfig::default(),
         }
     }
 }

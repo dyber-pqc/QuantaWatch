@@ -23,6 +23,7 @@ use qw_scanner::{
 };
 
 mod migration_program;
+pub use migration_program::DerivedWrite;
 
 pub const DEFAULT_TENANT: &str = "default";
 

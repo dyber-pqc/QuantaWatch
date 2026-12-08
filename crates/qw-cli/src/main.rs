@@ -6,6 +6,7 @@ mod assurance;
 mod migration;
 mod pin;
 mod tee;
+mod tpm_ca;
 
 #[derive(Parser)]
 #[command(
@@ -196,16 +197,17 @@ enum Commands {
         /// Or enroll a local TPM directly: auto, tbs, /dev/tpmrm0, swtpm:HOST:PORT
         #[arg(long)]
         device: Option<String>,
-        /// TPM vendor CA certificates (file or directory, DER or PEM), e.g. the
-        /// extracted RootCA and IntermediateCA folders of Microsoft's TrustedTpm.cab
+        /// TPM vendor CA certificates (file or directory, DER or PEM): e.g. a
+        /// bundle built by `qw tpm-ca import TrustedTpm.cab`
         #[arg(long)]
         ek_roots: PathBuf,
         /// EK certificate to use when the TPM holds none in NV (firmware TPMs)
         #[arg(long)]
         ek_cert: Option<PathBuf>,
         /// Enroll with this EK template only: rsa (L-1), ecc (L-2), rsa2048-h1,
-        /// ecc-p256-h2, ecc-p384-h3, ecc-p521-h4, rsa3072-h6, rsa4096-h7 (or the
-        /// template ID, e.g. H-3). Default: the first EK with a trusted certificate
+        /// ecc-p256-h2, ecc-p384-h3, ecc-p521-h4, sm2-p256-h5, rsa3072-h6,
+        /// rsa4096-h7 (or the template ID, e.g. H-3). Default: the first EK with
+        /// a trusted certificate
         #[arg(long)]
         ek_kind: Option<String>,
         /// Admin API token (or set QW_API_TOKEN)
@@ -217,6 +219,12 @@ enum Commands {
         /// Where to write the enrollment record
         #[arg(short, long, default_value = "tpm-enrollment.json")]
         output: PathBuf,
+    },
+    /// TPM vendor CA bundle for EK certificate verification (`tpm-enroll
+    /// --ek-roots`): import Microsoft's TrustedTpm.cab or vendor CA files.
+    TpmCa {
+        #[command(subcommand)]
+        action: tpm_ca::TpmCaAction,
     },
     /// Sign a file with ML-DSA-65 (post-quantum). Signs the file's SHA3-256
     /// digest; writes a hex signature and prints the signer's public key.
@@ -1883,6 +1891,7 @@ async fn async_main() -> Result<()> {
             format,
         } => hardware_assess(&reports, rules, catalog, in_service, &format)?,
         Commands::Migration { action } => migration::run(action).await?,
+        Commands::TpmCa { action } => tpm_ca::run(action)?,
         Commands::Assurance(args) => {
             let code = assurance::run(args).await?;
             if code != 0 {

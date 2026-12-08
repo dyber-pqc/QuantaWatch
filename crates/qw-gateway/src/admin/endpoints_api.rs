@@ -208,7 +208,18 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
 
     // TPM — the hardware root of trust.
     if let Some(t) = &r.tpm {
-        if !t.present {
+        if !t.present && t.kind.as_deref() == Some("secure-enclave") {
+            // macOS without a Secure Enclave: an Intel Mac without a T2 chip,
+            // or a macOS virtual machine (the agent reports how it decided).
+            out.push(comp(
+                "tpm",
+                "Secure Enclave",
+                "No Apple Secure Enclave (Intel Mac without T2, or a virtual machine) — no hardware root of trust for keys or attestation.".into(),
+                None,
+                "unknown",
+                "medium",
+            ));
+        } else if !t.present {
             out.push(comp(
                 "tpm",
                 "TPM",

@@ -79,13 +79,20 @@ elif [ "$OSKIND" = macos ] && sysctl -n kern.hv_vmm_present 2>/dev/null | grep -
 TPM_JSON='{"present":false}'; SB_JSON=''; MB_JSON=''; DE_JSON='{"enabled":false}'
 if [ "$OSKIND" = macos ]; then
   # Apple silicon and T2 Macs: the Secure Enclave (P-256 only) is the root of
-  # trust; the boot chain is verified by Apple's Image4 signatures.
-  SEP=false
-  if [ "$ARCH" = arm64 ]; then SEP=true
-  elif system_profiler SPiBridgeDataType 2>/dev/null | grep -qi 'T2'; then SEP=true; fi
+  # trust; the boot chain is verified by Apple's Image4 signatures. The SEP
+  # driver (AppleSEPManager) in the IORegistry is the direct evidence. A macOS
+  # virtual machine (e.g. a CI runner) on Apple silicon has no Secure Enclave,
+  # so arm64 alone only counts on bare metal.
+  SEP=false; SEP_HOW=""
+  if have ioreg && ioreg -r -d 1 -c AppleSEPManager 2>/dev/null | grep -q AppleSEPManager; then SEP=true; SEP_HOW=ioreg
+  elif [ "$VIRT" = true ]; then SEP_HOW="virtual machine"
+  elif [ "$ARCH" = arm64 ]; then SEP=true; SEP_HOW=arch
+  elif system_profiler SPiBridgeDataType 2>/dev/null | grep -qi 'T2'; then SEP=true; SEP_HOW=T2; fi
   if [ "$SEP" = true ]; then
-    TPM_JSON='{"present":true,"version":"Secure Enclave","manufacturer":"Apple","algorithms":["ecc-p256"],"kind":"secure-enclave"}'
+    TPM_JSON="{\"present\":true,\"version\":\"Secure Enclave\",\"manufacturer\":\"Apple\",\"algorithms\":[\"ecc-p256\"],\"kind\":\"secure-enclave\",\"detection\":$(jstr "$SEP_HOW")}"
     SB_JSON='{"enabled":true,"signatureAlgorithm":"Apple Image4 (classical ECDSA/RSA)"}'
+  else
+    TPM_JSON="{\"present\":false,\"kind\":\"secure-enclave\",\"detection\":$(jstr "$SEP_HOW")}"
   fi
   if fdesetup status 2>/dev/null | grep -qi 'FileVault is On'; then
     DE_JSON='{"enabled":true,"kind":"FileVault","cipher":"AES-XTS","keyBits":256}'
@@ -686,6 +693,9 @@ if [ "$OSKIND" = linux ]; then
 elif [ "$OSKIND" = macos ]; then
   HW_MANU=Apple; HW_MODEL=$(sysctl -n hw.model 2>/dev/null)
   HW_CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+  # Intel Macs report GenuineIntel; Apple silicon has no machdep.cpu.vendor.
+  HW_CPU_VENDOR=$(sysctl -n machdep.cpu.vendor 2>/dev/null)
+  [ -z "$HW_CPU_VENDOR" ] && [ "$ARCH" = arm64 ] && HW_CPU_VENDOR=Apple
   _b=$(sysctl -n hw.memsize 2>/dev/null)
   [ -n "$_b" ] && HW_MEM=$(awk -v b="$_b" 'BEGIN{printf "%.2f", b/1073741824}')
   if [ "$ARCH" = arm64 ]; then
@@ -697,7 +707,11 @@ elif [ "$OSKIND" = macos ]; then
     HW_FLAGS=$(printf '%s %s' "$(sysctl -n machdep.cpu.features 2>/dev/null)" "$(sysctl -n machdep.cpu.leaf7_features 2>/dev/null)" | tr 'A-Z' 'a-z')
     HW_FLAGS_SRC="sysctl machdep.cpu"
   fi
-  FW_VER=$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': *' '/System Firmware Version/{print $2; exit}')
+  # "System Firmware Version" (Apple silicon, recent Intel macOS) or "Boot ROM
+  # Version" (older Intel macOS). Apple silicon boots via iBoot, Intel via UEFI.
+  FW_VER=$(system_profiler SPHardwareDataType 2>/dev/null | awk -F': *' '/System Firmware Version|Boot ROM Version/{print $2; exit}')
+  FW_VENDOR=Apple
+  if [ "$ARCH" = arm64 ]; then FW_TYPE=iBoot; else FW_TYPE=UEFI; fi
 fi
 HW_JSON=""
 if [ "$OSKIND" = linux ] || [ "$OSKIND" = macos ]; then

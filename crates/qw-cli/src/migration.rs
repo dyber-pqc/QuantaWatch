@@ -1,9 +1,10 @@
 //! `qw migration …` — the post-quantum migration program from the command line:
-//! the hybrid interop canary, the wave plan, the CNSA 2.0 / NIST IR 8547
-//! timelines, and the OMB M-23-02 inventory export. Plan and export read the
-//! gateway's store offline (SQLite directory or postgres:// URL).
+//! the hybrid interop canary, the wave plan and its entry gates, the burn-down
+//! backfill, the CNSA 2.0 / NIST IR 8547 timelines, and the OMB M-23-02
+//! inventory export. Plan, gate, backfill and export use the gateway's store
+//! offline (SQLite directory or postgres:// URL); only backfill writes to it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -34,6 +35,31 @@ pub enum MigrationAction {
         #[arg(long)]
         timeline: Option<String>,
         /// Print the full JSON program
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check each wave's entry gate (the interop canary) against the stored
+    /// canary results. Exits 3 when a gated wave is blocked.
+    Gate {
+        #[command(flatten)]
+        src: StoreArgs,
+        /// Only this wave (e.g. w4-servers)
+        #[arg(long)]
+        wave: Option<String>,
+        /// Print the gates as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rebuild burn-down points from the scans the store holds from before
+    /// snapshots began. Idempotent; never touches a live snapshot; every point
+    /// it writes is marked derived (source: backfill).
+    Backfill {
+        #[command(flatten)]
+        src: StoreArgs,
+        /// Show what would be written without writing it
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the full result as JSON
         #[arg(long)]
         json: bool,
     },
@@ -88,17 +114,67 @@ fn open_store(data: &str) -> Result<qw_store::Store> {
     }
 }
 
-fn load_assets(config: &Option<PathBuf>) -> Result<Vec<DeclaredAsset>> {
+fn load_config_doc(config: &Option<PathBuf>) -> Result<Option<serde_yaml::Value>> {
     let Some(path) = config else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).context("parsing config YAML")?;
-    match doc.get("assets") {
+    Ok(Some(
+        serde_yaml::from_str(&text).context("parsing config YAML")?,
+    ))
+}
+
+fn load_assets(config: &Option<PathBuf>) -> Result<Vec<DeclaredAsset>> {
+    match load_config_doc(config)?
+        .as_ref()
+        .and_then(|d| d.get("assets"))
+    {
         Some(v) => Ok(serde_yaml::from_value(v.clone()).context("parsing `assets:`")?),
         None => Ok(Vec::new()),
     }
+}
+
+/// Gateway-wide wave entry rules: `migration.waves.<id>.entry` in the config.
+fn load_wave_rules(config: &Option<PathBuf>) -> Result<BTreeMap<String, qw_cbom::WaveEntryRule>> {
+    let doc = load_config_doc(config)?;
+    let Some(waves) = doc
+        .as_ref()
+        .and_then(|d| d.get("migration"))
+        .and_then(|m| m.get("waves"))
+        .and_then(|w| w.as_mapping())
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in waves {
+        let Some(id) = k.as_str() else { continue };
+        if let Some(entry) = v.get("entry") {
+            let rule: qw_cbom::WaveEntryRule = serde_yaml::from_value(entry.clone())
+                .with_context(|| format!("parsing `migration.waves.{id}.entry`"))?;
+            out.insert(id.to_string(), rule);
+        }
+    }
+    Ok(out)
+}
+
+/// The tenant's program from the store, offline (no HNDL ranking).
+fn offline_program(
+    store: &qw_store::Store,
+    tenant: &str,
+    assets: &[DeclaredAsset],
+    settings: &qw_cbom::ProgramSettings,
+) -> qw_cbom::MigrationProgram {
+    let findings = store.all_findings(tenant);
+    // The attack-path graph lives in the gateway; offline, HNDL exposure is
+    // not applied to the within-wave ranking.
+    let hndl = HashMap::new();
+    qw_cbom::build_migration_program(
+        &findings,
+        |f| hints_for(assets, &hndl, f),
+        settings,
+        chrono::Utc::now(),
+    )
 }
 
 pub async fn run(action: MigrationAction) -> Result<()> {
@@ -126,6 +202,7 @@ pub async fn run(action: MigrationAction) -> Result<()> {
         } => {
             let store = open_store(&src.data)?;
             let assets = load_assets(&src.config)?;
+            let rules = load_wave_rules(&src.config)?;
             let mut settings = store.migration_settings(&src.tenant);
             if let Some(t) = timeline {
                 anyhow::ensure!(
@@ -134,20 +211,101 @@ pub async fn run(action: MigrationAction) -> Result<()> {
                 );
                 settings.timeline = t;
             }
-            let findings = store.all_findings(&src.tenant);
-            // The attack-path graph lives in the gateway; offline, HNDL
-            // exposure is not applied to the within-wave ranking.
-            let hndl = HashMap::new();
-            let program = qw_cbom::build_migration_program(
-                &findings,
-                |f| hints_for(&assets, &hndl, f),
-                &settings,
+            let mut program = offline_program(&store, &src.tenant, &assets, &settings);
+            qw_cbom::apply_entry_gates(
+                &mut program,
+                &rules,
+                &store.list_canaries(&src.tenant),
                 chrono::Utc::now(),
             );
             if json {
                 println!("{}", serde_json::to_string_pretty(&program)?);
             } else {
                 print_program(&program);
+            }
+        }
+        MigrationAction::Gate { src, wave, json } => {
+            let store = open_store(&src.data)?;
+            let assets = load_assets(&src.config)?;
+            let rules = load_wave_rules(&src.config)?;
+            let settings = store.migration_settings(&src.tenant);
+            let program = offline_program(&store, &src.tenant, &assets, &settings);
+            let canaries = store.list_canaries(&src.tenant);
+            let now = chrono::Utc::now();
+            let ids: Vec<String> = match &wave {
+                Some(w) => {
+                    anyhow::ensure!(
+                        qw_cbom::migration_program::wave_ids().contains(&w.as_str()),
+                        "unknown wave '{w}' ({})",
+                        qw_cbom::migration_program::wave_ids().join(" | ")
+                    );
+                    vec![w.clone()]
+                }
+                None => program.waves.iter().map(|w| w.id.clone()).collect(),
+            };
+            let gates: Vec<qw_cbom::EntryGate> = ids
+                .iter()
+                .map(|id| {
+                    let rule = qw_cbom::migration_gate::effective_rule(&settings, &rules, id);
+                    qw_cbom::migration_gate::evaluate_gate(
+                        id,
+                        program.waves.iter().find(|w| &w.id == id),
+                        &rule,
+                        settings.gate_overrides.get(id),
+                        &canaries,
+                        now,
+                    )
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&gates)?);
+            } else {
+                for g in &gates {
+                    print_gate(g);
+                }
+            }
+            if gates.iter().any(|g| g.blocking) {
+                std::process::exit(3);
+            }
+        }
+        MigrationAction::Backfill { src, dry_run, json } => {
+            let store = open_store(&src.data)?;
+            let assets = load_assets(&src.config)?;
+            let settings = store.migration_settings(&src.tenant);
+            let cutoff = store.first_live_migration_snapshot(&src.tenant);
+            let scans = store.list_scans(&src.tenant, 1_000_000);
+            let findings = store.all_findings(&src.tenant);
+            let hndl = HashMap::new();
+            let plan = qw_cbom::plan_migration_backfill(
+                &scans,
+                &findings,
+                |f| hints_for(&assets, &hndl, f),
+                &settings,
+                cutoff,
+            );
+            let write = if dry_run || plan.points.is_empty() {
+                qw_store::DerivedWrite::default()
+            } else {
+                store.insert_derived_migration_snapshots(&src.tenant, &plan.points)
+            };
+            let summary =
+                plan.summary((!dry_run).then_some((write.inserted, write.already_present)));
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "tenant": src.tenant,
+                        "dryRun": dry_run,
+                        "noOlderData": plan.no_older_data(),
+                        "summary": summary,
+                        "inserted": write.inserted,
+                        "alreadyPresent": write.already_present,
+                        "refused": write.refused,
+                        "plan": plan,
+                    }))?
+                );
+            } else {
+                print_backfill(&plan, dry_run, &summary);
             }
         }
         MigrationAction::Timelines => {
@@ -242,6 +400,70 @@ fn print_canary(r: &qw_scanner::canary::CanaryReport) {
     println!("  {}", r.summary);
 }
 
+fn print_gate(g: &qw_cbom::EntryGate) {
+    let state = if g.blocking {
+        "BLOCKED"
+    } else if g.override_.is_some() && !g.satisfied {
+        "overridden"
+    } else if g.satisfied {
+        "pass"
+    } else {
+        "advisory"
+    };
+    println!(
+        "[{}] entry gate: require_canary={} max_age={}d -> {state}",
+        g.wave_id,
+        g.require_canary.label(),
+        g.max_canary_age_days
+    );
+    for t in &g.targets {
+        println!(
+            "  {:<40} {:<9} {}",
+            t.target,
+            format!("{:?}", t.state).to_lowercase(),
+            t.tested_at
+                .map(|d| d.date_naive().to_string())
+                .unwrap_or_else(|| "-".into())
+        );
+    }
+    if !g.satisfied {
+        for r in &g.reasons {
+            println!("  - {r}");
+        }
+    }
+    if let Some(o) = &g.override_ {
+        println!(
+            "  override by {} until {}: {}",
+            o.by,
+            o.expires_at.date_naive(),
+            o.reason
+        );
+    }
+}
+
+fn print_backfill(p: &qw_cbom::BackfillPlan, dry_run: bool, summary: &str) {
+    println!(
+        "Burn-down backfill ({}) — timeline {}, before {}",
+        if dry_run { "dry run" } else { "write" },
+        p.timeline,
+        p.cutoff
+            .map(|c| c.to_rfc3339())
+            .unwrap_or_else(|| "now (no live snapshots yet)".into())
+    );
+    for s in &p.points {
+        println!(
+            "  {}  {:>5} assets  {:>5} items  derived",
+            s.timestamp.date_naive(),
+            s.remaining_assets,
+            s.remaining_items
+        );
+    }
+    for s in &p.skipped {
+        println!("  {}  skipped: {}", s.date, s.reason);
+    }
+    println!("{summary}");
+}
+
 fn print_program(p: &qw_cbom::MigrationProgram) {
     println!(
         "Migration program — timeline {} | {} items on {} assets | {:.1} person-days | start {} -> projected {}",
@@ -292,6 +514,20 @@ fn print_program(p: &qw_cbom::MigrationProgram) {
         );
         for r in &w.risk_reasons {
             println!("  ! {r}");
+        }
+        if let Some(g) = &w.entry_gate {
+            println!(
+                "  entry gate ({}): {}{}",
+                g.require_canary.label(),
+                if g.blocking {
+                    "BLOCKED — "
+                } else if g.satisfied {
+                    "pass — "
+                } else {
+                    ""
+                },
+                g.summary()
+            );
         }
         for i in w.items.iter().take(5) {
             println!(

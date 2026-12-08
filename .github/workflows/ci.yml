@@ -305,10 +305,181 @@ jobs:
           path: ${{ runner.temp }}/reports/*.json
           if-no-files-found: warn
 
+  # SQL Server running natively on Windows Server (the job above covers the
+  # Linux containers): SQL Server 2022 Express on windows-2022 and 2025
+  # Express on windows-2025, TCP on fixed port 14333, Force Encryption with a
+  # self-signed RSA 2048 certificate from LocalMachine\My whose private key
+  # the SQL Server service account is granted read access to. The probe (the
+  # agent's own functions, under Windows PowerShell 5.1 and PowerShell 7) must
+  # report ENCRYPT_REQ, the TLS version, an AEAD cipher suite and exactly that
+  # certificate; then the full agent runs in active mode and the report is
+  # validated and sent to the gateway classifier.
+  agent-sqlserver-windows:
+    name: Agent - SQL Server ${{ matrix.sql }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            sql: "2022"
+          - os: windows-2025
+            sql: "2025"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install SQL Server Express (TCP 14333, Force Encryption, machine certificate)
+        shell: powershell
+        timeout-minutes: 45
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\reports" | Out-Null
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\test\setup-sqlserver-windows.ps1 -Version ${{ matrix.sql }} -Port 14333 -ExpectOut "$env:RUNNER_TEMP\qw-expect.json"
+          if ($LASTEXITCODE -ne 0) { throw "SQL Server setup failed ($LASTEXITCODE)" }
+
+      - name: TDS / TLS fingerprint - Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $fail = 0
+          $exp = "$env:RUNNER_TEMP\qw-expect.json"
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\test\probe-listener.ps1 -Port 14333 -Process sqlservr -ExpectFromJson $exp
+          if ($LASTEXITCODE) { $fail++ }
+          pwsh -NoProfile -File deploy/agent/test/probe-listener.ps1 -Port 14333 -Process sqlservr -ExpectFromJson $exp
+          if ($LASTEXITCODE) { $fail++ }
+          # Not 1433 and no process name: found by the PRELOGIN fallback.
+          pwsh -NoProfile -File deploy/agent/test/probe-listener.ps1 -Port 14333 -ExpectFromJson $exp
+          if ($LASTEXITCODE) { $fail++ }
+          if ($fail) { throw "$fail SQL Server probe(s) failed" }
+
+      - name: Agent active - Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'active'; $env:QW_SKIP_BUNDLED = '1'
+          $env:QW_OUT = "$env:RUNNER_TEMP\reports\sqlserver-${{ matrix.os }}-ps51-active.json"
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent (5.1) exited $LASTEXITCODE" }
+          $env:QW_OUT = "$env:RUNNER_TEMP\reports\sqlserver-${{ matrix.os }}-pwsh-active.json"
+          pwsh -NoProfile -File deploy/agent/qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent (pwsh) exited $LASTEXITCODE" }
+
+      - name: Validate reports
+        shell: pwsh
+        run: |
+          $fail = 0
+          Get-ChildItem "$env:RUNNER_TEMP\reports" -Filter *.json | ForEach-Object {
+            pwsh -NoProfile -File deploy/agent/test/validate-report.ps1 -Report $_.FullName -Mode active -Expect "$env:RUNNER_TEMP\qw-expect.json"
+            if ($LASTEXITCODE -ne 0) { $fail++ }
+          }
+          if ($fail -gt 0) { throw "$fail report(s) failed validation" }
+
+      - name: Upload agent reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-reports-sqlserver-${{ matrix.os }}
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: warn
+
+  # Hardware facts (the upgrade engine's input) on CI virtual machines - not
+  # physical hardware: Linux x86-64, Windows Server x86-64, macOS on Apple
+  # silicon (macos-latest) and on Intel (macos-15-intel). Each runner states
+  # what it has (architecture, TPM / Secure Enclave, macOS version) and the
+  # agents' reports must match it and carry the must-have fields: CPU vendor
+  # and model, crypto extension flags, memory, platform, OS crypto PQC facts.
+  # Runs the POSIX agent, the PowerShell agent (5.1 and 7 on Windows) and the
+  # PowerShell hardware collection on its own under pwsh on every OS, which
+  # covers the PowerShell 7 paths (.NET intrinsics; procfs / sysctl).
+  agent-hardware:
+    name: Hardware facts - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: What this runner reports
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/hw" | Out-Null
+          $e = [ordered]@{}
+          $a = "$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          $e.arch = if ($a -eq 'Arm64') { 'arm64' } else { 'x86_64' }
+          if ($IsWindows) {
+            $e.tpmPresent = [bool](Get-Tpm).TpmPresent
+          } elseif ($IsLinux) {
+            $e.tpmPresent = (Test-Path /dev/tpm0) -or (Test-Path /dev/tpmrm0) -or (Test-Path /sys/class/tpm/tpm0)
+            Write-Host "virtualization: $(systemd-detect-virt 2>$null)"
+          } else {
+            $e.secureEnclave = [bool](ioreg -r -d 1 -c AppleSEPManager 2>$null | Select-String -SimpleMatch AppleSEPManager)
+            $e.macosMajor = [int]((sw_vers -productVersion).Split('.')[0])
+            Write-Host "kern.hv_vmm_present = $(sysctl -n kern.hv_vmm_present 2>$null), hw.model = $(sysctl -n hw.model)"
+          }
+          $e | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/hw-expect.json"
+          Get-Content "$env:RUNNER_TEMP/hw-expect.json"
+
+      - name: POSIX agent (passive)
+        if: runner.os != 'Windows'
+        run: |
+          out="$RUNNER_TEMP/hw/${{ matrix.os }}-sh-passive.json"
+          QW_DRYRUN=1 QW_MODE=passive QW_SKIP_BUNDLED=1 QW_OUT="$out" sh deploy/agent/qw-agent.sh >/dev/null
+          jq '{os, osKind, platform, tpm, osCrypto, hardware}' "$out"
+
+      - name: PowerShell agent (passive) - Windows PowerShell 5.1 and PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $env:QW_DRYRUN = '1'; $env:QW_MODE = 'passive'; $env:QW_SKIP_BUNDLED = '1'
+          $env:QW_OUT = "$env:RUNNER_TEMP\hw\${{ matrix.os }}-ps51-passive.json"
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent (5.1) exited $LASTEXITCODE" }
+          $env:QW_OUT = "$env:RUNNER_TEMP\hw\${{ matrix.os }}-pwsh-passive.json"
+          pwsh -NoProfile -File deploy/agent/qw-agent.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "agent (pwsh) exited $LASTEXITCODE" }
+          foreach ($f in 'ps51', 'pwsh') {
+            $r = Get-Content -Raw "$env:RUNNER_TEMP\hw\${{ matrix.os }}-$f-passive.json" | ConvertFrom-Json
+            [ordered]@{ ps = $f; tpm = $r.tpm; osCrypto = $r.osCrypto; hardware = $r.hardware } | ConvertTo-Json -Depth 6
+          }
+
+      - name: PowerShell hardware collection on its own (pwsh; and 5.1 on Windows)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File deploy/agent/test/hardware-facts.ps1 -Out "$env:RUNNER_TEMP/hw/${{ matrix.os }}-pwsh-hardware.json"
+          if ($LASTEXITCODE -ne 0) { throw "hardware-facts.ps1 (pwsh) exited $LASTEXITCODE" }
+          if ($IsWindows) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy\agent\test\hardware-facts.ps1 -Out "$env:RUNNER_TEMP\hw\${{ matrix.os }}-ps51-hardware.json" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "hardware-facts.ps1 (5.1) exited $LASTEXITCODE" }
+          }
+
+      - name: Validate hardware facts
+        shell: pwsh
+        run: |
+          $fail = 0
+          Get-ChildItem "$env:RUNNER_TEMP/hw" -Filter *.json | ForEach-Object {
+            pwsh -NoProfile -File deploy/agent/test/validate-hardware.ps1 -Report $_.FullName -Expect "$env:RUNNER_TEMP/hw-expect.json"
+            if ($LASTEXITCODE -ne 0) { $fail++ }
+          }
+          if ($fail -gt 0) { throw "$fail hardware report(s) failed validation" }
+
+      - name: Upload hardware facts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hardware-facts-${{ matrix.os }}
+          path: ${{ runner.temp }}/hw/*.json
+          if-no-files-found: warn
+
   # Feed every real report above through the gateway's classifier.
   agent-classify:
     name: Agent - gateway classifies real reports
-    needs: [agent-windows-server, agent-unix, agent-sqlserver]
+    needs: [agent-windows-server, agent-unix, agent-sqlserver, agent-sqlserver-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -385,7 +556,9 @@ jobs:
           # swtpm_setup provisions an RSA 2048 EK certificate (template L-1, NV
           # 0x01C00002) and an ECC P-384 one (high-range template H-3, NV
           # 0x01C00016: SHA-384, AES-256, PolicyB). Both must be reported and
-          # activate.
+          # activate. The SM2 template H-5 is skipped as "not available":
+          # libtpms has no SM3-256 or SM4, so it cannot be tested here (unit
+          # tests only check it against the EK Credential Profile values).
           QW_TEST_EK_KINDS: rsa,ecc-p384-h3
           QW_TEST_CBOM_OUT: ${{ runner.temp }}/cbom.json
         run: |

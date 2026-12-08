@@ -162,6 +162,10 @@ pub fn route_permission(method: &Method, path: &str) -> String {
     if path.contains("/findings/") && path.contains("/status") {
         return "findings:write".to_string();
     }
+    // Overriding a migration wave's entry gate is admin-only (and audited).
+    if path.contains("/api/migration/waves/") && path.ends_with("/override") {
+        return "config:write".to_string();
+    }
     // The migration interop canary makes live handshakes against a target.
     if path.contains("/api/migration/canary") && write {
         return "scans:write".to_string();

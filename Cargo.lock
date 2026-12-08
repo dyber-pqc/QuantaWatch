@@ -5832,8 +5832,10 @@ name = "qw-tpm"
 version = "0.1.12"
 dependencies = [
  "aes",
+ "elliptic-curve",
  "hex",
  "hmac",
+ "miniz_oxide",
  "p256",
  "p384",
  "p521",
@@ -5843,6 +5845,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sm2",
+ "sm3",
+ "sm4",
  "thiserror 2.0.18",
  "x509-parser 0.16.0",
 ]
@@ -6914,6 +6919,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
 dependencies = [
  "version_check",
+]
+
+[[package]]
+name = "sm2"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b22092ef242a118f03ee41dc46b2720c0ca076f544116dbc915cacf532cfaa"
+dependencies = [
+ "elliptic-curve",
+ "primeorder",
+ "signature 2.2.0",
+]
+
+[[package]]
+name = "sm3"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebb9a3b702d0a7e33bc4d85a14456633d2b165c2ad839c5fd9a8417c1ab15860"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sm4"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d7abf5135ffd68fb4b438e1fb246923b80d25eda386d8b798bb4ad3ed00f75f"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]

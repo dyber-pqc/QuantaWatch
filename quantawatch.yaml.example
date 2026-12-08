@@ -487,6 +487,25 @@ assets:
   #     data_types: ["PII"]
   #     data_time_to_live: "25y"
 
+# Migration program (GET /api/migration/program). Per-wave entry rules make the
+# hybrid interop canary a HARD GATE on a wave's entry: the wave cannot be marked
+# started while any of its targets' canary is failing, older than
+# max_canary_age_days, or has never run. Without this section every wave stays
+# advisory (the canary is reported, never blocks). Tenants can tighten these
+# rules (PUT /api/migration/settings "waveEntry") but not loosen them; an admin
+# can record a time-limited, audited override
+# (POST /api/migration/waves/{id}/override). See docs/MIGRATION-PROGRAM.md.
+# migration:
+#   waves:
+#     w4-servers:
+#       entry:
+#         # advisory (default) | path_tolerant (the path carries the hybrid
+#         # ClientHello) | pass (safe to require hybrid)
+#         require_canary: path_tolerant
+#         max_canary_age_days: 30
+#         # Default: the wave's host:port assets.
+#         # canary_targets: ["shop.example.com:443"]
+
 # Agentless, API-first discovery connectors. Unlike a network probe, these pull
 # the inventory straight from a platform API — including certs that never appear
 # on a scannable endpoint (e.g. TLS secrets sitting in a cluster).

@@ -13,6 +13,8 @@ pub mod governance;
 pub mod history;
 pub mod interfaces;
 pub mod interop;
+pub mod migration_backfill;
+pub mod migration_gate;
 pub mod migration_program;
 pub mod model;
 pub mod posture;
@@ -45,6 +47,11 @@ pub use governance::{
 };
 pub use history::{PostureHistoryStore, PostureSnapshot};
 pub use interop::{import_document, merge as merge_cboms, DocumentKind, ImportReport, Imported};
+pub use migration_backfill::{plan_backfill as plan_migration_backfill, BackfillPlan};
+pub use migration_gate::{
+    apply_entry_gates, blocked_entries, CanaryRequirement, EntryGate, GateBlock, GateOverride,
+    WaveEntryRule,
+};
 pub use migration_program::{
     build_program as build_migration_program, burndown as migration_burndown,
     snapshot_of as migration_snapshot, timeline as migration_timeline,

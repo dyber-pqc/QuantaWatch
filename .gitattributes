@@ -22,3 +22,5 @@
 *.ico  binary
 *.svg  text eol=lf
 *.safetensors binary
+*.cab  binary
+*.der  binary

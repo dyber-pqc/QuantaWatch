@@ -1278,7 +1278,117 @@ $report.runtimes = $runtimes.ToArray()
 # Local reads only (CIM / registry / CPU feature queries) - no network traffic.
 # Feeds the gateway's hardware upgrade engine: can this device's crypto be fixed
 # in software, or is it fixed in silicon / firmware? Unknown values are null.
+
+# .NET hardware-intrinsic flags (PowerShell 7+ only; any OS). x86: AES-NI,
+# PCLMULQDQ, AVX2, AVX-512F, and VAES / VPCLMULQDQ where the runtime exposes
+# them (.NET 9+: Aes.V256 / Pclmulqdq.V256). Arm64: AES (+PMULL, which .NET
+# folds into its Aes class), SHA-1, SHA-256. Returns $true if it ran.
+function Set-QwIntrinsicFlags($ext, [string]$arch) {
+  if ($PSVersionTable.PSVersion.Major -lt 7) { return $false }
+  try {
+    if ($arch -like 'x86*') {
+      $ext.aes = [System.Runtime.Intrinsics.X86.Aes]::IsSupported
+      $ext.pclmulqdq = [System.Runtime.Intrinsics.X86.Pclmulqdq]::IsSupported
+      $ext.avx2 = [System.Runtime.Intrinsics.X86.Avx2]::IsSupported
+      try { $ext.avx512f = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch { }
+      $v = 'System.Runtime.Intrinsics.X86.Aes+V256' -as [type]; if ($v) { $ext.vaes = [bool]$v::IsSupported }
+      $v = 'System.Runtime.Intrinsics.X86.Pclmulqdq+V256' -as [type]; if ($v) { $ext.vpclmulqdq = [bool]$v::IsSupported }
+    } elseif ($arch -like 'arm*') {
+      $ext.arm_aes = [System.Runtime.Intrinsics.Arm.Aes]::IsSupported
+      $ext.arm_pmull = $ext.arm_aes
+      $ext.arm_sha1 = [System.Runtime.Intrinsics.Arm.Sha1]::IsSupported
+      $ext.arm_sha2 = [System.Runtime.Intrinsics.Arm.Sha256]::IsSupported
+    }
+    return $true
+  } catch { return $false }
+}
+
+# PowerShell 7 on Linux / macOS has no CIM: read the same facts from procfs /
+# sysfs (Linux) or sysctl (macOS). The POSIX agent (qw-agent.sh) is the
+# supported agent there; this keeps the PowerShell agent's hardware section
+# truthful when it is run under pwsh off Windows.
+function Get-QwHardwareFactsUnix {
+  $hw = [ordered]@{}
+  $osArch = "$([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+  $arch = switch ($osArch) { 'X64' { 'x86_64' } 'Arm64' { 'arm64' } 'X86' { 'x86' } 'Arm' { 'arm' } default { $osArch.ToLower() } }
+  $ext = [ordered]@{ aes = $null; pclmulqdq = $null; sha = $null; vaes = $null; vpclmulqdq = $null; avx2 = $null; avx512f = $null; sse42 = $null; arm_aes = $null; arm_pmull = $null; arm_sha1 = $null; arm_sha2 = $null; arm_sha3 = $null }
+  $src = New-Object System.Collections.Generic.List[string]
+  $vendor = $null; $model = $null; $flags = $null
+  function Read-Sysfs([string]$p) { try { if (Test-Path -LiteralPath $p) { return "$(Get-Content -LiteralPath $p -Raw -ErrorAction Stop)".Trim() } } catch { }; return $null }
+  function Read-Sysctl([string]$k) { try { $o = & sysctl -n $k 2>$null; if ($LASTEXITCODE -eq 0 -and $o) { return "$o".Trim() } } catch { }; return $null }
+  if ($IsLinux) {
+    $cpuinfo = @(Get-Content /proc/cpuinfo -ErrorAction SilentlyContinue)
+    function Get-CpuField([string]$name) { $l = $cpuinfo | Where-Object { $_ -match "^$name\s*:" } | Select-Object -First 1; if ($l) { return ($l -split ':', 2)[1].Trim() }; return $null }
+    $model = Get-CpuField 'model name'
+    $vendor = Get-CpuField 'vendor_id'
+    if (-not $vendor) {
+      # Arm: MIDR implementer code.
+      $impl = Get-CpuField 'CPU implementer'
+      $vendor = switch ($impl) { '0x41' { 'ARM' } '0x42' { 'Broadcom' } '0x43' { 'Cavium' } '0x46' { 'Fujitsu' } '0x48' { 'HiSilicon' } '0x4e' { 'NVIDIA' } '0x50' { 'Ampere (APM)' } '0x51' { 'Qualcomm' } '0x61' { 'Apple' } '0xc0' { 'Ampere' } default { $impl } }
+    }
+    if (-not $model -and (Get-Command lscpu -ErrorAction SilentlyContinue)) {
+      $l = & lscpu 2>$null | Where-Object { $_ -match '^Model name\s*:' } | Select-Object -First 1
+      if ($l) { $model = ($l -split ':', 2)[1].Trim() }
+    }
+    $flags = Get-CpuField 'flags'; if (-not $flags) { $flags = Get-CpuField 'Features' }
+    if ($flags) { $src.Add('/proc/cpuinfo') }
+    $mt = Get-Content /proc/meminfo -ErrorAction SilentlyContinue | Where-Object { $_ -match '^MemTotal:\s+(\d+)' } | Select-Object -First 1
+    if ($mt -match '^MemTotal:\s+(\d+)') { $hw.memory = [ordered]@{ totalGiB = [math]::Round([double]$Matches[1] / 1MB, 2) } }
+    $dmi = '/sys/class/dmi/id'
+    $hw.system = [ordered]@{ manufacturer = (Read-Sysfs "$dmi/sys_vendor"); model = (Read-Sysfs "$dmi/product_name"); family = (Read-Sysfs "$dmi/product_family") }
+    $bd = Read-Sysfs "$dmi/bios_date"; $rd = $null
+    if ($bd -match '^(\d\d)/(\d\d)/(\d{4})$') { $rd = "$($Matches[3])-$($Matches[1])-$($Matches[2])" }
+    $hw.firmware = [ordered]@{
+      type        = $(if (Test-Path /sys/firmware/efi) { 'UEFI' } elseif (Read-Sysfs "$dmi/bios_vendor") { 'Legacy' } else { $null })
+      vendor      = (Read-Sysfs "$dmi/bios_vendor")
+      version     = (Read-Sysfs "$dmi/bios_version")
+      releaseDate = $rd
+    }
+    if (Test-Path /sys/class/tpm/tpm0) {
+      $maj = Read-Sysfs /sys/class/tpm/tpm0/tpm_version_major
+      $hw.tpm = [ordered]@{ present = $true; specFamily = $(if ($maj) { "$maj.0" } else { $null }) }
+    }
+  } elseif ($IsMacOS) {
+    $model = Read-Sysctl 'machdep.cpu.brand_string'
+    $vendor = Read-Sysctl 'machdep.cpu.vendor'
+    if (-not $vendor -and $arch -eq 'arm64') { $vendor = 'Apple' }
+    $memB = Read-Sysctl 'hw.memsize'; if ($memB) { $hw.memory = [ordered]@{ totalGiB = [math]::Round([double]$memB / 1GB, 2) } }
+    $hw.system = [ordered]@{ manufacturer = 'Apple'; model = (Read-Sysctl 'hw.model'); family = $null }
+    if ($arch -eq 'arm64') {
+      $f = New-Object System.Collections.Generic.List[string]
+      foreach ($ft in 'AES', 'PMULL', 'SHA1', 'SHA256', 'SHA3', 'SHA512') { if ((Read-Sysctl "hw.optional.arm.FEAT_$ft") -eq '1') { $f.Add($ft.ToLower()) } }
+      $flags = $f -join ' '; if ($f.Count) { $src.Add('sysctl hw.optional.arm') }
+    } else {
+      $flags = ("$(Read-Sysctl 'machdep.cpu.features') $(Read-Sysctl 'machdep.cpu.leaf7_features')").ToLower()
+      if ($flags.Trim()) { $src.Add('sysctl machdep.cpu') }
+    }
+  }
+  if ($flags) {
+    $fl = " $($flags.ToLower()) "
+    $has = { param([string[]]$names) foreach ($n in $names) { if ($fl.Contains(" $n ")) { return $true } }; return $false }
+    if ($arch -like 'x86*') {
+      $ext.aes = & $has 'aes'; $ext.pclmulqdq = & $has 'pclmulqdq'; $ext.sha = & $has 'sha_ni', 'sha'
+      $ext.vaes = & $has 'vaes'; $ext.vpclmulqdq = & $has 'vpclmulqdq'; $ext.avx2 = & $has 'avx2'
+      $ext.avx512f = & $has 'avx512f'; $ext.sse42 = & $has 'sse4_2', 'sse4.2'
+    } elseif ($arch -like 'arm*') {
+      $ext.arm_aes = & $has 'aes'; $ext.arm_pmull = & $has 'pmull'; $ext.arm_sha1 = & $has 'sha1'
+      $ext.arm_sha2 = & $has 'sha2', 'sha256'; $ext.arm_sha3 = & $has 'sha3'
+    }
+  }
+  if (Set-QwIntrinsicFlags $ext $arch) { $src.Add('.NET intrinsics') }
+  $hw.cpu = [ordered]@{
+    arch              = $arch
+    vendor            = $vendor
+    model             = $model
+    logicalProcessors = [Environment]::ProcessorCount
+    extensions        = $ext
+    extensionsSource  = ($src -join ', ')
+  }
+  return $hw
+}
+
 function Get-QwHardwareFacts {
+  if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return (Get-QwHardwareFactsUnix) }
   $hw = [ordered]@{}
   try {
     $csys = Get-CimInstance Win32_ComputerSystem
@@ -1301,7 +1411,7 @@ function Get-QwHardwareFacts {
     $procs = @(Get-CimInstance Win32_Processor)
     $p = $procs | Select-Object -First 1
     $arch = switch ([int]$p.Architecture) { 0 { 'x86' } 5 { 'arm' } 9 { 'x86_64' } 12 { 'arm64' } default { "$($p.Architecture)" } }
-    $ext = [ordered]@{ aes = $null; pclmulqdq = $null; sha = $null; vaes = $null; avx2 = $null; avx512f = $null; sse42 = $null; arm_aes = $null; arm_pmull = $null; arm_sha1 = $null; arm_sha2 = $null; arm_sha3 = $null }
+    $ext = [ordered]@{ aes = $null; pclmulqdq = $null; sha = $null; vaes = $null; vpclmulqdq = $null; avx2 = $null; avx512f = $null; sse42 = $null; arm_aes = $null; arm_pmull = $null; arm_sha1 = $null; arm_sha2 = $null; arm_sha3 = $null }
     $src = New-Object System.Collections.Generic.List[string]
     if ($langMode -eq 'FullLanguage') {
       try {
@@ -1322,21 +1432,7 @@ public static class QwCpuFeature {
         }
         $src.Add('IsProcessorFeaturePresent')
       } catch { }
-      if ($PSVersionTable.PSVersion.Major -ge 7) {
-        try {
-          if ($arch -like 'x86*') {
-            $ext.aes = [System.Runtime.Intrinsics.X86.Aes]::IsSupported
-            $ext.pclmulqdq = [System.Runtime.Intrinsics.X86.Pclmulqdq]::IsSupported
-            $ext.avx2 = [System.Runtime.Intrinsics.X86.Avx2]::IsSupported
-            try { $ext.avx512f = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch { }
-          } elseif ($arch -like 'arm*') {
-            $ext.arm_aes = [System.Runtime.Intrinsics.Arm.Aes]::IsSupported
-            $ext.arm_sha1 = [System.Runtime.Intrinsics.Arm.Sha1]::IsSupported
-            $ext.arm_sha2 = [System.Runtime.Intrinsics.Arm.Sha256]::IsSupported
-          }
-          $src.Add('.NET intrinsics')
-        } catch { }
-      }
+      if (Set-QwIntrinsicFlags $ext $arch) { $src.Add('.NET intrinsics') }
     }
     $hw.cpu = [ordered]@{
       arch              = $arch

@@ -8,7 +8,8 @@
 //!    provisions EK certificates (TCG EK Credential Profile) into TPM NV: the
 //!    low range holds RSA 2048 (`0x01C00002`, template L-1) and ECC P-256
 //!    (`0x01C0000A`, L-2); the high range (profile v2.3+) holds e.g. ECC P-384
-//!    at `0x01C00016` (H-3) or RSA 3072 at `0x01C0001C` (H-6) - see [`EkKind`].
+//!    at `0x01C00016` (H-3), SM2 P-256 at `0x01C0001A` (H-5) or RSA 3072 at
+//!    `0x01C0001C` (H-6) - see [`EkKind`].
 //!    [`verify_ek_certificate`] checks the chain against a trust store of vendor
 //!    CA certificates and that the certified key is the EK this TPM derives.
 //! 2. **The AK lives in the same TPM as that EK.** The EK is a decrypt-only key,
@@ -39,9 +40,15 @@ pub const TPM_ALG_RSA: u16 = 0x0001;
 pub const TPM_ALG_AES: u16 = 0x0006;
 pub const TPM_ALG_SHA384: u16 = 0x000C;
 pub const TPM_ALG_SHA512: u16 = 0x000D;
+/// SM3-256 hash (TCG Algorithm Registry; GM/T 0004-2012).
+pub const TPM_ALG_SM3_256: u16 = 0x0012;
+/// SM4 block cipher (TCG Algorithm Registry; GM/T 0002-2012).
+pub const TPM_ALG_SM4: u16 = 0x0013;
 pub const TPM_ALG_CFB: u16 = 0x0043;
 pub const TPM_ECC_NIST_P384: u16 = 0x0004;
 pub const TPM_ECC_NIST_P521: u16 = 0x0005;
+/// The SM2 curve (TPM_ECC_SM2_P256, GM/T 0003-2012).
+pub const TPM_ECC_SM2_P256: u16 = 0x0020;
 
 /// NV indices of the low-range EK certificates (TCG EK Credential Profile 2.0).
 pub const NV_EK_CERT_RSA: u32 = 0x01C0_0002;
@@ -80,6 +87,8 @@ pub enum HashAlg {
     Sha256,
     Sha384,
     Sha512,
+    /// SM3-256, the nameAlg of the SM2 template H-5.
+    Sm3,
 }
 
 impl HashAlg {
@@ -88,6 +97,7 @@ impl HashAlg {
             TPM_ALG_SHA256 => Some(Self::Sha256),
             TPM_ALG_SHA384 => Some(Self::Sha384),
             TPM_ALG_SHA512 => Some(Self::Sha512),
+            TPM_ALG_SM3_256 => Some(Self::Sm3),
             _ => None,
         }
     }
@@ -96,12 +106,13 @@ impl HashAlg {
             Self::Sha256 => TPM_ALG_SHA256,
             Self::Sha384 => TPM_ALG_SHA384,
             Self::Sha512 => TPM_ALG_SHA512,
+            Self::Sm3 => TPM_ALG_SM3_256,
         }
     }
     /// Digest size in bytes.
     pub fn size(self) -> usize {
         match self {
-            Self::Sha256 => 32,
+            Self::Sha256 | Self::Sm3 => 32,
             Self::Sha384 => 48,
             Self::Sha512 => 64,
         }
@@ -119,6 +130,7 @@ impl HashAlg {
             Self::Sha256 => run::<Sha256>(parts),
             Self::Sha384 => run::<Sha384>(parts),
             Self::Sha512 => run::<Sha512>(parts),
+            Self::Sm3 => run::<sm3::Sm3>(parts),
         }
     }
     /// HMAC(key, parts[0] || parts[1] || ...).
@@ -134,6 +146,7 @@ impl HashAlg {
             Self::Sha256 => run::<Hmac<Sha256>>(key, parts),
             Self::Sha384 => run::<Hmac<Sha384>>(key, parts),
             Self::Sha512 => run::<Hmac<Sha512>>(key, parts),
+            Self::Sm3 => run::<Hmac<sm3::Sm3>>(key, parts),
         }
     }
 }
@@ -144,6 +157,7 @@ impl std::fmt::Display for HashAlg {
             Self::Sha256 => "SHA-256",
             Self::Sha384 => "SHA-384",
             Self::Sha512 => "SHA-512",
+            Self::Sm3 => "SM3-256",
         })
     }
 }
@@ -167,13 +181,14 @@ pub fn policy_a(alg: HashAlg) -> Vec<u8> {
     alg.digest(&[&d])
 }
 
-/// The reserved Policy NV Index for `alg` (I-1 SHA-256 0x01C07F01, I-2 SHA-384
-/// 0x01C07F02, I-3 SHA-512 0x01C07F03).
+/// The reserved Policy NV Index for `alg` (B.5.2: I-1 SHA-256 0x01C07F01, I-2
+/// SHA-384 0x01C07F02, I-3 SHA-512 0x01C07F03, I-4 SM3-256 0x01C07F04).
 pub fn policy_index(alg: HashAlg) -> u32 {
     match alg {
         HashAlg::Sha256 => 0x01C0_7F01,
         HashAlg::Sha384 => 0x01C0_7F02,
         HashAlg::Sha512 => 0x01C0_7F03,
+        HashAlg::Sm3 => 0x01C0_7F04,
     }
 }
 
@@ -223,9 +238,8 @@ pub fn policy_or_branches(alg: HashAlg) -> [Vec<u8>; 2] {
 // EK templates
 // ---------------------------------------------------------------------------
 
-/// Which endorsement key: one of the default EK templates of the TCG EK
-/// Credential Profile (v2.6 annex B). Template H-5 (SM2 P-256, SM3/SM4) is not
-/// supported.
+/// Which endorsement key: one of the default storage EK templates of the TCG
+/// EK Credential Profile (v2.6 annex B.3 / B.4.4): L-1, L-2 and H-1 to H-7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EkKind {
     /// RSA 2048, template L-1 (SHA-256, AES-128, PolicyA). NV 0x01C00002.
@@ -246,6 +260,18 @@ pub enum EkKind {
     /// ECC NIST P-521, template H-4 (SHA-512, AES-256, PolicyB). NV 0x01C00018.
     #[serde(rename = "ecc-p521-h4")]
     EccP521,
+    /// ECC SM2 P-256, template H-5 (SM3-256, SM4-128, PolicyB). NV 0x01C0001A.
+    ///
+    /// TCG EK Credential Profile for TPM Family 2.0, Version 2.6 (Revision 25,
+    /// 10 July 2024), B.4.4.5 Table 8 "Default EK Template (TPMT_PUBLIC) H-5:
+    /// SM2 P256 (Storage)": type TPM_ALG_ECC, nameAlg TPM_ALG_SM3_256,
+    /// objectAttributes as H-1..H-4 (0x000300B2), authPolicy PolicyB for
+    /// SM3-256 (Table 36), symmetric TPM_ALG_SM4 / 128 / TPM_ALG_CFB, scheme
+    /// TPM_ALG_NULL, curveID TPM_ECC_SM2_P256, kdf TPM_ALG_NULL, unique empty.
+    /// Certificate NV index 0x01C0001A (section 2.2.2.5.1); Policy NV Index
+    /// I-4 0x01C07F04 (B.5.6, Table 32).
+    #[serde(rename = "sm2-p256-h5")]
+    Sm2P256,
     /// RSA 3072, template H-6 (SHA-384, AES-256, PolicyB). NV 0x01C0001C.
     #[serde(rename = "rsa3072-h6")]
     Rsa3072,
@@ -277,13 +303,14 @@ impl EkAlgorithm {
 
 impl EkKind {
     /// Every supported template, low range first.
-    pub const ALL: [EkKind; 8] = [
+    pub const ALL: [EkKind; 9] = [
         EkKind::Rsa,
         EkKind::Ecc,
         EkKind::Rsa2048High,
         EkKind::EccP256High,
         EkKind::EccP384,
         EkKind::EccP521,
+        EkKind::Sm2P256,
         EkKind::Rsa3072,
         EkKind::Rsa4096,
     ];
@@ -297,6 +324,7 @@ impl EkKind {
             EkKind::EccP256High => "H-2",
             EkKind::EccP384 => "H-3",
             EkKind::EccP521 => "H-4",
+            EkKind::Sm2P256 => "H-5",
             EkKind::Rsa3072 => "H-6",
             EkKind::Rsa4096 => "H-7",
         }
@@ -311,6 +339,7 @@ impl EkKind {
             EkKind::EccP256High => "ecc-p256-h2",
             EkKind::EccP384 => "ecc-p384-h3",
             EkKind::EccP521 => "ecc-p521-h4",
+            EkKind::Sm2P256 => "sm2-p256-h5",
             EkKind::Rsa3072 => "rsa3072-h6",
             EkKind::Rsa4096 => "rsa4096-h7",
         }
@@ -338,6 +367,7 @@ impl EkKind {
             EkKind::EccP256High => 0x01C0_0014,
             EkKind::EccP384 => 0x01C0_0016,
             EkKind::EccP521 => 0x01C0_0018,
+            EkKind::Sm2P256 => 0x01C0_001A,
             EkKind::Rsa3072 => 0x01C0_001C,
             EkKind::Rsa4096 => 0x01C0_001E,
         }
@@ -372,6 +402,7 @@ impl EkKind {
             }
             EkKind::EccP384 | EkKind::Rsa3072 | EkKind::Rsa4096 => HashAlg::Sha384,
             EkKind::EccP521 => HashAlg::Sha512,
+            EkKind::Sm2P256 => HashAlg::Sm3,
         }
     }
 
@@ -383,15 +414,39 @@ impl EkKind {
             EkKind::Ecc | EkKind::EccP256High => EkAlgorithm::Ecc(TPM_ECC_NIST_P256),
             EkKind::EccP384 => EkAlgorithm::Ecc(TPM_ECC_NIST_P384),
             EkKind::EccP521 => EkAlgorithm::Ecc(TPM_ECC_NIST_P521),
+            EkKind::Sm2P256 => EkAlgorithm::Ecc(TPM_ECC_SM2_P256),
         }
     }
 
-    /// AES key size of the template's symmetric (storage) parameters.
+    /// Block cipher of the template's symmetric (storage) parameters: AES,
+    /// or SM4 for H-5.
+    pub fn sym_alg(self) -> u16 {
+        match self {
+            EkKind::Sm2P256 => TPM_ALG_SM4,
+            _ => TPM_ALG_AES,
+        }
+    }
+
+    /// Key size of the template's symmetric (storage) parameters.
     pub fn sym_key_bits(self) -> u16 {
         match self {
-            EkKind::Rsa | EkKind::Ecc | EkKind::Rsa2048High | EkKind::EccP256High => 128,
+            EkKind::Rsa
+            | EkKind::Ecc
+            | EkKind::Rsa2048High
+            | EkKind::EccP256High
+            | EkKind::Sm2P256 => 128,
             _ => 256,
         }
+    }
+
+    /// "AES-128-CFB", "SM4-128-CFB", ...
+    pub fn sym_description(self) -> String {
+        let alg = if self.sym_alg() == TPM_ALG_SM4 {
+            "SM4"
+        } else {
+            "AES"
+        };
+        format!("{alg}-{}-CFB", self.sym_key_bits())
     }
 
     /// objectAttributes of the template.
@@ -442,7 +497,7 @@ impl EkKind {
             .u16(self.name_alg().id())
             .u32(self.attributes())
             .tpm2b(&self.auth_policy())
-            .u16(TPM_ALG_AES)
+            .u16(self.sym_alg())
             .u16(self.sym_key_bits())
             .u16(TPM_ALG_CFB)
             .u16(TPM_ALG_NULL); // scheme
@@ -464,6 +519,7 @@ impl std::fmt::Display for EkKind {
             EkAlgorithm::Rsa(bits) => format!("RSA {bits}"),
             EkAlgorithm::Ecc(TPM_ECC_NIST_P384) => "ECC P-384".into(),
             EkAlgorithm::Ecc(TPM_ECC_NIST_P521) => "ECC P-521".into(),
+            EkAlgorithm::Ecc(TPM_ECC_SM2_P256) => "ECC SM2 P-256".into(),
             EkAlgorithm::Ecc(_) => "ECC P-256".into(),
         };
         write!(f, "{alg} ({})", self.template_id())
@@ -545,7 +601,7 @@ impl EkPublic {
             return Err(TpmError::Malformed(match algorithm {
                 EkAlgorithm::Rsa(bits) => format!("RSA {bits} is not a supported EK key size"),
                 EkAlgorithm::Ecc(curve) => {
-                    format!("EK curve 0x{curve:04x} is not P-256, P-384 or P-521")
+                    format!("EK curve 0x{curve:04x} is not P-256, P-384, P-521 or SM2 P-256")
                 }
             }));
         };
@@ -587,7 +643,7 @@ impl EkPublic {
         self.name_alg == k.name_alg().id()
             && self.attributes & k.attributes() == k.attributes()
             && self.auth_policy == k.auth_policy()
-            && self.symmetric == (TPM_ALG_AES, k.sym_key_bits(), TPM_ALG_CFB)
+            && self.symmetric == (k.sym_alg(), k.sym_key_bits(), TPM_ALG_CFB)
     }
 }
 
@@ -669,7 +725,15 @@ pub(crate) fn kdfe(
 
 /// AES (128 or 256 by key length) in CFB mode with a zero IV (encrypt when
 /// `encrypt`, else decrypt).
+#[cfg(test)]
 pub(crate) fn aes_cfb(key: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    sym_cfb(TPM_ALG_AES, key, data, encrypt)
+}
+
+/// `alg` (TPM_ALG_AES with a 128/256-bit key, or TPM_ALG_SM4 with a 128-bit
+/// key) in CFB mode with a zero IV, as TPM 2.0 Part 1 section 24 uses for the
+/// credential's inner wrapper.
+pub(crate) fn sym_cfb(alg: u16, key: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use aes::cipher::{consts::U16, generic_array::GenericArray, BlockEncrypt, KeyInit};
     fn run<C: BlockEncrypt<BlockSize = U16>>(cipher: &C, data: &[u8], encrypt: bool) -> Vec<u8> {
         let mut feedback = [0u8; 16];
@@ -686,18 +750,25 @@ pub(crate) fn aes_cfb(key: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>,
         }
         out
     }
-    match key.len() {
-        16 => Ok(run(
+    match (alg, key.len()) {
+        (TPM_ALG_AES, 16) => Ok(run(
             &aes::Aes128::new(GenericArray::from_slice(key)),
             data,
             encrypt,
         )),
-        32 => Ok(run(
+        (TPM_ALG_AES, 32) => Ok(run(
             &aes::Aes256::new(GenericArray::from_slice(key)),
             data,
             encrypt,
         )),
-        n => Err(format!("unsupported AES key size {} bits", n * 8)),
+        (TPM_ALG_SM4, 16) => Ok(run(
+            &sm4::Sm4::new(GenericArray::from_slice(key)),
+            data,
+            encrypt,
+        )),
+        (TPM_ALG_AES, n) => Err(format!("unsupported AES key size {} bits", n * 8)),
+        (TPM_ALG_SM4, n) => Err(format!("unsupported SM4 key size {} bits", n * 8)),
+        (other, _) => Err(format!("unsupported symmetric algorithm 0x{other:04x}")),
     }
 }
 
@@ -753,9 +824,9 @@ pub fn make_credential(
     let kind = ek.kind;
     if !ek.is_default_template() {
         return Err(format!(
-            "{kind} EK does not use the default template ({} nameAlg, AES-{}-CFB, {} authPolicy)",
+            "{kind} EK does not use the default template ({} nameAlg, {}, {} authPolicy)",
             kind.name_alg(),
-            kind.sym_key_bits(),
+            kind.sym_description(),
             if kind.is_high_range() {
                 "PolicyB"
             } else {
@@ -786,6 +857,7 @@ pub fn make_credential(
                 HashAlg::Sha256 => oaep_encrypt!(Sha256, pk, &seed),
                 HashAlg::Sha384 => oaep_encrypt!(Sha384, pk, &seed),
                 HashAlg::Sha512 => oaep_encrypt!(Sha512, pk, &seed),
+                HashAlg::Sm3 => return Err("no default RSA EK template uses SM3".into()),
             }
             .map_err(|e| format!("RSA-OAEP: {e}"))?;
             (seed, enc)
@@ -796,6 +868,11 @@ pub fn make_credential(
                 EkAlgorithm::Ecc(TPM_ECC_NIST_P256) => ecdh_ephemeral!(p256, x, y, n),
                 EkAlgorithm::Ecc(TPM_ECC_NIST_P384) => ecdh_ephemeral!(p384, x, y, n),
                 EkAlgorithm::Ecc(TPM_ECC_NIST_P521) => ecdh_ephemeral!(p521, x, y, n),
+                // The TPM's ECC secret sharing (Part 1, annex C.6.1 / the
+                // reference CryptSecretDecrypt) is the same one-pass
+                // Diffie-Hellman on every curve: plain ECDH on the SM2 curve,
+                // not the SM2 key-exchange protocol.
+                EkAlgorithm::Ecc(TPM_ECC_SM2_P256) => sm2_ecdh_ephemeral(x, y, n)?,
                 other => return Err(format!("unsupported EK algorithm {other:?}")),
             };
             let seed = kdfe(
@@ -811,14 +888,43 @@ pub fn make_credential(
             (seed, enc.0)
         }
     };
-    let blob = protect_credential(alg, kind.sym_key_bits(), &seed, object_name, credential)?;
+    let blob = protect_credential(
+        alg,
+        kind.sym_alg(),
+        kind.sym_key_bits(),
+        &seed,
+        object_name,
+        credential,
+    )?;
     Ok((blob, encrypted_secret))
+}
+
+/// One-pass ECDH against an EK point on the SM2 curve: (Z, ephemeral x,
+/// ephemeral y). The `sm2` crate has no `ecdh` module, so this goes through
+/// `elliptic_curve::ecdh` directly.
+type EcdhParts = (Vec<u8>, Vec<u8>, Vec<u8>);
+fn sm2_ecdh_ephemeral(x: &[u8], y: &[u8], n: usize) -> Result<EcdhParts, String> {
+    use elliptic_curve::sec1::ToEncodedPoint;
+    let mut sec1 = vec![0x04];
+    sec1.extend_from_slice(&pad_left(x, n));
+    sec1.extend_from_slice(&pad_left(y, n));
+    let ek_pub = sm2::PublicKey::from_sec1_bytes(&sec1)
+        .map_err(|_| "EK point is not on the SM2 curve".to_string())?;
+    let eph = elliptic_curve::ecdh::EphemeralSecret::<sm2::Sm2>::random(&mut rand_core::OsRng);
+    let p = eph.public_key().to_encoded_point(false);
+    let shared = eph.diffie_hellman(&ek_pub);
+    Ok((
+        shared.raw_secret_bytes().to_vec(),
+        p.x().ok_or("ephemeral point")?.to_vec(),
+        p.y().ok_or("ephemeral point")?.to_vec(),
+    ))
 }
 
 /// Given the shared seed, build the TPMS_ID_OBJECT (integrity HMAC + CFB-
 /// encrypted TPM2B_DIGEST credential).
 pub(crate) fn protect_credential(
     alg: HashAlg,
+    sym_alg: u16,
     sym_bits: u16,
     seed: &[u8],
     object_name: &[u8],
@@ -827,7 +933,7 @@ pub(crate) fn protect_credential(
     let sym_key = kdfa(alg, seed, "STORAGE", object_name, &[], sym_bits as u32);
     let mut plain = Buf::default();
     plain.tpm2b(credential);
-    let enc_identity = aes_cfb(&sym_key, &plain.0, true)?;
+    let enc_identity = sym_cfb(sym_alg, &sym_key, &plain.0, true)?;
     let hmac_key = kdfa(alg, seed, "INTEGRITY", &[], &[], alg.size() as u32 * 8);
     let integrity = alg.hmac(&hmac_key, &[&enc_identity, object_name]);
     let mut blob = Buf::default();
@@ -1497,13 +1603,21 @@ pub(crate) mod tests {
                 ek_point.x().unwrap(),
                 alg.size() as u32 * 8,
             );
-            open_credential(alg, kind.sym_key_bits(), &seed, $name, $blob)
+            open_credential(
+                alg,
+                kind.sym_alg(),
+                kind.sym_key_bits(),
+                &seed,
+                $name,
+                $blob,
+            )
         }};
     }
 
     /// The inverse of [`protect_credential`].
     fn open_credential(
         alg: HashAlg,
+        sym_alg: u16,
         sym_bits: u16,
         seed: &[u8],
         object_name: &[u8],
@@ -1517,7 +1631,7 @@ pub(crate) mod tests {
             return Err("integrity HMAC".into());
         }
         let sym_key = kdfa(alg, seed, "STORAGE", object_name, &[], sym_bits as u32);
-        let plain = aes_cfb(&sym_key, enc_identity, false)?;
+        let plain = sym_cfb(sym_alg, &sym_key, enc_identity, false)?;
         let mut r = Reader::new(&plain);
         Ok(r.tpm2b().map_err(|e| e.to_string())?.to_vec())
     }
@@ -1570,6 +1684,51 @@ pub(crate) mod tests {
         )
     }
 
+    /// Software TPM2_ActivateCredential for an SM2 P-256 (H-5) EK: ECDH on
+    /// the SM2 curve, KDFe / KDFa / HMAC with SM3-256, SM4-128-CFB.
+    fn soft_activate_sm2(
+        ek_secret: &sm2::SecretKey,
+        object_name: &[u8],
+        blob: &[u8],
+        encrypted_secret: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use elliptic_curve::sec1::ToEncodedPoint;
+        let kind = EkKind::Sm2P256;
+        let alg = kind.name_alg();
+        let mut r = Reader::new(encrypted_secret);
+        let ex = r.tpm2b().map_err(|e| e.to_string())?.to_vec();
+        let ey = r.tpm2b().map_err(|e| e.to_string())?.to_vec();
+        let mut sec1 = vec![0x04];
+        sec1.extend_from_slice(&pad_left(&ex, 32));
+        sec1.extend_from_slice(&pad_left(&ey, 32));
+        let eph = sm2::PublicKey::from_sec1_bytes(&sec1).map_err(|e| e.to_string())?;
+        let shared =
+            elliptic_curve::ecdh::diffie_hellman(ek_secret.to_nonzero_scalar(), eph.as_affine());
+        let ek_point = ek_secret.public_key().to_encoded_point(false);
+        let seed = kdfe(
+            alg,
+            shared.raw_secret_bytes(),
+            "IDENTITY",
+            &ex,
+            ek_point.x().unwrap(),
+            alg.size() as u32 * 8,
+        );
+        open_credential(
+            alg,
+            kind.sym_alg(),
+            kind.sym_key_bits(),
+            &seed,
+            object_name,
+            blob,
+        )
+    }
+
+    fn sm2_ek_public(sk: &sm2::SecretKey) -> Vec<u8> {
+        use elliptic_curve::sec1::ToEncodedPoint;
+        let p = sk.public_key().to_encoded_point(false);
+        EkKind::Sm2P256.public_area(p.x().unwrap(), p.y().unwrap())
+    }
+
     pub fn ecc_ek_public(sk: &p256::SecretKey) -> Vec<u8> {
         use p256::elliptic_curve::sec1::ToEncodedPoint;
         let p = sk.public_key().to_encoded_point(false);
@@ -1619,6 +1778,45 @@ pub(crate) mod tests {
             assert_eq!(aes_cfb(&key, &enc, false).unwrap(), data);
         }
         assert!(aes_cfb(&[0u8; 24], &data, true).is_err());
+        // SM4-128-CFB (template H-5).
+        let enc = sym_cfb(TPM_ALG_SM4, &[5u8; 16], &data, true).unwrap();
+        assert_ne!(enc, data);
+        assert_ne!(enc, aes_cfb(&[5u8; 16], &data, true).unwrap());
+        assert_eq!(sym_cfb(TPM_ALG_SM4, &[5u8; 16], &enc, false).unwrap(), data);
+        assert!(sym_cfb(TPM_ALG_SM4, &[5u8; 32], &data, true).is_err());
+    }
+
+    /// SM4 known answer (GB/T 32907-2016 appendix A, example 1) for the block
+    /// cipher, then the CFB mode on top of it: with the TPM's zero IV the
+    /// first CFB block is E_K(0) XOR P, and decryption inverts it.
+    #[test]
+    fn sm4_matches_the_standard_test_vector() {
+        let key = hex::decode("0123456789abcdeffedcba9876543210").unwrap();
+        let pt = hex::decode("0123456789abcdeffedcba9876543210").unwrap();
+        let ct = hex::decode("681edf34d206965e86b3e94f536e4246").unwrap();
+        use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+        let c = sm4::Sm4::new(GenericArray::from_slice(&key));
+        let mut b = GenericArray::clone_from_slice(&pt);
+        c.encrypt_block(&mut b);
+        assert_eq!(b.to_vec(), ct);
+
+        let mut ek0 = GenericArray::clone_from_slice(&[0u8; 16]);
+        c.encrypt_block(&mut ek0);
+        let cfb = sym_cfb(TPM_ALG_SM4, &key, &pt, true).unwrap();
+        let expect: Vec<u8> = ek0.iter().zip(&pt).map(|(k, p)| k ^ p).collect();
+        assert_eq!(cfb, expect);
+        assert_eq!(sym_cfb(TPM_ALG_SM4, &key, &cfb, false).unwrap(), pt);
+    }
+
+    /// SM3 known answer (GB/T 32905-2016 appendix A.1: "abc").
+    #[test]
+    fn sm3_matches_the_standard_test_vector() {
+        assert_eq!(
+            hex::encode(HashAlg::Sm3.digest(&[b"abc"])),
+            "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+        );
+        assert_eq!(HashAlg::from_id(TPM_ALG_SM3_256), Some(HashAlg::Sm3));
+        assert_eq!(HashAlg::Sm3.size(), 32);
     }
 
     /// The policy digests, recomputed from their definitions (annex B.6),
@@ -1683,12 +1881,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// SM3-256 policies for template H-5, against the published values of
+    /// the EK Credential Profile v2.6 (Revision 25): PolicyA Table 33, Policy
+    /// Index I-4 name Table 34 (index 0x01C07F04, B.5.6 Table 32), PolicyC
+    /// Table 35, PolicyB Table 36 (= the H-5 authPolicy, B.4.4.5 Table 8).
+    #[test]
+    fn sm3_policy_digests_match_the_ek_credential_profile() {
+        assert_eq!(policy_index(HashAlg::Sm3), 0x01C0_7F04);
+        assert_eq!(
+            hex::encode(policy_a(HashAlg::Sm3)),
+            "c67f7d35f66f3bec13c89fe898921c651b0cb5a38a92690a62a43c0012e4fb8b"
+        );
+        assert_eq!(
+            hex::encode(policy_index_name(HashAlg::Sm3)),
+            "001298c4652e788dd7ddcccc353a5ea1a0e0b5efd2e7af1afb09cae8d9453c5f1152"
+        );
+        assert_eq!(
+            hex::encode(policy_c(HashAlg::Sm3)),
+            "2d4e81578c3531d9bd1cdd7d02ba298d5699a3e39fc3551bfeffcf132b49e11d"
+        );
+        assert_eq!(
+            hex::encode(policy_b(HashAlg::Sm3)),
+            "167860a35f2c5c3567f9c927ac56c032f3b3a6462f8d037998e7a10f77fa454a"
+        );
+        assert_eq!(EkKind::Sm2P256.auth_policy(), policy_b(HashAlg::Sm3));
+    }
+
     /// Every template's parameters as tabulated in annex B.3 / B.4.4.
     #[test]
     fn templates_follow_the_profile() {
         use EkKind::*;
         let user = ATTR_USER_WITH_AUTH;
-        let table: [(EkKind, u32, u16, u16, u32, &str); 8] = [
+        let table: [(EkKind, u32, u16, u16, u32, &str); 9] = [
             (Rsa, 0x01C0_0002, TPM_ALG_SHA256, 128, EK_ATTRS, "L-1"),
             (Ecc, 0x01C0_000A, TPM_ALG_SHA256, 128, EK_ATTRS, "L-2"),
             (
@@ -1722,6 +1946,14 @@ pub(crate) mod tests {
                 256,
                 EK_ATTRS | user,
                 "H-4",
+            ),
+            (
+                Sm2P256,
+                0x01C0_001A,
+                TPM_ALG_SM3_256,
+                128,
+                EK_ATTRS | user,
+                "H-5",
             ),
             (
                 Rsa3072,
@@ -1786,6 +2018,31 @@ pub(crate) mod tests {
                 "00000000"      // unique: empty point
             )
         );
+        // The exact bytes of H-5 (annex B.4.4.5, Table 8).
+        assert_eq!(
+            hex::encode(EkKind::Sm2P256.template()),
+            concat!(
+                "0023",     // TPM_ALG_ECC
+                "0012",     // nameAlg TPM_ALG_SM3_256
+                "000300f2", // fixedTPM fixedParent sensitiveDataOrigin userWithAuth adminWithPolicy restricted decrypt
+                "0020",     // authPolicy: PolicyB (SM3-256)
+                "167860a35f2c5c3567f9c927ac56c032f3b3a6462f8d037998e7a10f77fa454a",
+                "0013",     // TPM_ALG_SM4
+                "0080",     // 128
+                "0043",     // TPM_ALG_CFB
+                "0010",     // scheme NULL
+                "0020",     // TPM_ECC_SM2_P256
+                "0010",     // kdf NULL
+                "00000000"  // unique: empty point
+            )
+        );
+        assert_eq!(EkKind::Sm2P256.nv_template_index(), 0x01C0_001B);
+        assert_eq!(EkKind::Sm2P256.persistent_handle(), 0x8101_001A);
+        assert_eq!(EkKind::Sm2P256.to_string(), "ECC SM2 P-256 (H-5)");
+        assert_eq!(
+            serde_json::to_string(&EkKind::Sm2P256).unwrap(),
+            "\"sm2-p256-h5\""
+        );
     }
 
     #[test]
@@ -1842,6 +2099,42 @@ pub(crate) mod tests {
             soft_activate_p521(&ek_sk, &name, &blob, &enc).unwrap(),
             vec![7u8; 32]
         );
+    }
+
+    /// H-5: SM2-curve ECDH, SM3-256 KDFe/KDFa/HMAC, SM4-128-CFB. Checked
+    /// against a software ActivateCredential only: libtpms (swtpm) has no
+    /// SM3-256 or SM4, so no CI TPM can create this EK.
+    #[test]
+    fn sm2_credential_round_trips_with_sm3_and_sm4() {
+        let ek_sk = sm2::SecretKey::from_slice(&[9u8; 32]).unwrap();
+        let public = sm2_ek_public(&ek_sk);
+        let ek = EkPublic::parse(&public).unwrap();
+        assert_eq!(ek.kind, EkKind::Sm2P256);
+        assert!(ek.is_default_template());
+        assert_eq!(ek.symmetric, (TPM_ALG_SM4, 128, TPM_ALG_CFB));
+        // EK name: SM3-256 nameAlg.
+        let name = public_name(&public).unwrap();
+        assert_eq!(&name[..2], &TPM_ALG_SM3_256.to_be_bytes());
+        assert_eq!(name.len(), 34);
+        let ak = object_name(b"some AK public area");
+        let secret = [0x3cu8; 32];
+        let (blob, enc) = make_credential(&ek, &ak, &secret).unwrap();
+        // 32-byte SM3 integrity HMAC, then the 34-byte encrypted TPM2B.
+        assert_eq!(blob.len(), 2 + 32 + 34);
+        assert_eq!(soft_activate_sm2(&ek_sk, &ak, &blob, &enc).unwrap(), secret);
+        assert!(soft_activate_sm2(&ek_sk, &object_name(b"other"), &blob, &enc).is_err());
+        let wrong = sm2::SecretKey::from_slice(&[8u8; 32]).unwrap();
+        assert!(soft_activate_sm2(&wrong, &ak, &blob, &enc).is_err());
+        // A P-256 point is not on the SM2 curve.
+        let p256_sk = p256::SecretKey::from_slice(&[9u8; 32]).unwrap();
+        let pt = p256_sk.public_key().to_encoded_point(false);
+        let bogus = EkKind::Sm2P256.public_area(pt.x().unwrap(), pt.y().unwrap());
+        let bogus = EkPublic::parse(&bogus).unwrap();
+        assert!(make_credential(&bogus, &ak, &secret).is_err());
+        // The challenge records the kind and the SM3 EK name.
+        let ch = ActivationChallenge::new(&public, &ak, &secret).unwrap();
+        assert_eq!(ch.ek_kind, EkKind::Sm2P256);
+        assert_eq!(ch.ek_name.as_deref(), Some(hex::encode(&name).as_str()));
     }
 
     /// Low- and high-range keys of the same type are told apart by policy,
@@ -2018,7 +2311,7 @@ pub(crate) mod tests {
         assert_eq!((store.roots.len(), store.intermediates.len()), (1, 1));
     }
 
-    fn base64_encode(b: &[u8]) -> String {
+    pub fn base64_encode(b: &[u8]) -> String {
         const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
         for c in b.chunks(3) {

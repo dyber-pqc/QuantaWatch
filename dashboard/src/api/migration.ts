@@ -26,6 +26,33 @@ export interface Timeline {
   milestones: { date: string; label: string; source: string }[];
 }
 
+export type CanaryRequirement = "advisory" | "path_tolerant" | "pass";
+
+export interface WaveEntryRule {
+  requireCanary: CanaryRequirement;
+  maxCanaryAgeDays?: number;
+  canaryTargets?: string[];
+}
+
+export interface GateOverride {
+  by: string;
+  reason: string;
+  grantedAt: string;
+  expiresAt: string;
+  blockedReasons: string[];
+}
+
+export interface EntryGate {
+  waveId: string;
+  requireCanary: CanaryRequirement;
+  maxCanaryAgeDays: number;
+  satisfied: boolean;
+  blocking: boolean;
+  targets: { target: string; state: "pass" | "failing" | "stale" | "never_run"; verdict?: string; testedAt?: string; ageDays?: number }[];
+  reasons: string[];
+  override?: GateOverride;
+}
+
 export interface ProgramSettings {
   timeline: string;
   startDate?: string | null;
@@ -34,6 +61,8 @@ export interface ProgramSettings {
   waveStatus: Record<string, WaveStatus>;
   notes?: string | null;
   updatedAt?: string | null;
+  waveEntry?: Record<string, WaveEntryRule>;
+  gateOverrides?: Record<string, GateOverride>;
 }
 
 export interface ProgramItem {
@@ -90,6 +119,7 @@ export interface Wave {
   riskReasons: string[];
   entryCriteria: string[];
   exitCriteria: string[];
+  entryGate?: EntryGate;
   items: ProgramItem[];
 }
 
@@ -166,6 +196,9 @@ export interface ProgramSnapshot {
   effortRemainingDays: number;
   byWave: Record<string, number>;
   byCategory: Record<string, number>;
+  /** Rebuilt from older scans by the backfill, not recorded after a scan. */
+  derived?: boolean;
+  source?: string;
 }
 
 export interface SeriesBurndown {
@@ -181,6 +214,7 @@ export interface SeriesBurndown {
 
 export interface Burndown {
   points: ProgramSnapshot[];
+  derivedPoints?: number;
   remainingAssets: number;
   velocityPerWeek?: number;
   projectedCompletion?: string;

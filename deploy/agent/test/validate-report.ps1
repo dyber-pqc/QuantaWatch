@@ -115,6 +115,12 @@ if ($Mode -eq 'active' -and $exp -and $exp.sqlserver) {
     Check ($pr.tdsEncryption -eq $s.encryption) "SQL Server $($s.port) ENCRYPTION $($s.encryption) ($($pr.tdsEncryption))"
     Check ("$($pr.tlsVersion)" -match '^TLS 1\.[0-3]$' -and [bool]$pr.keyExchange) "SQL Server $($s.port) TLS $($pr.tlsVersion) / $($pr.keyExchange)"
     Check ($pr.certKeyBits -gt 0) "SQL Server $($s.port) certificate $($pr.certKeyAlgorithm)-$($pr.certKeyBits)"
+    # Optional exact values (SQL Server on Windows, configured by the job).
+    if ($s.tlsVersion) { Check ("$($pr.tlsVersion)" -match $s.tlsVersion) "SQL Server $($s.port) TLS version matches '$($s.tlsVersion)'" }
+    if ($s.cipher) { Check ("$($pr.cipher)" -match $s.cipher) "SQL Server $($s.port) cipher $($pr.cipher) matches '$($s.cipher)'" }
+    if ($s.certKeyAlgorithm) { Check ("$($pr.certKeyAlgorithm)" -match $s.certKeyAlgorithm) "SQL Server $($s.port) certificate key algorithm matches '$($s.certKeyAlgorithm)'" }
+    if ($s.certKeyBits) { Check ([int]$pr.certKeyBits -eq [int]$s.certKeyBits) "SQL Server $($s.port) certificate key is $($s.certKeyBits) bits" }
+    if ($s.certSubject) { Check ("$($pr.certSubject)" -match $s.certSubject) "SQL Server $($s.port) serves the configured certificate ($($pr.certSubject))" }
   }
 }
 

@@ -99,8 +99,14 @@ function BurndownChart() {
   if (isLoading) return <Spinner className="py-10" />;
   if (!b) return <EmptyState title="No burn-down yet">A snapshot is recorded after each scan.</EmptyState>;
 
-  type Row = { t: number; remaining?: number; projected?: number; ideal?: number };
-  const data: Row[] = b.points.map((p) => ({ t: ts(p.timestamp), remaining: p.remainingAssets }));
+  type Row = { t: number; remaining?: number; derived?: number; projected?: number; ideal?: number };
+  // Backfilled points (rebuilt from older scans) get their own, lighter series;
+  // the first recorded point repeats on it so the two lines join.
+  const data: Row[] = b.points.map((p) =>
+    p.derived ? { t: ts(p.timestamp), derived: p.remainingAssets } : { t: ts(p.timestamp), remaining: p.remainingAssets });
+  const hasDerived = data.some((r) => r.derived != null);
+  const firstRecorded = data.find((r) => r.remaining != null);
+  if (hasDerived && firstRecorded) firstRecorded.derived = firstRecorded.remaining;
   const deadline = ts(b.finalDeadline);
   // Projection from now to the trend's completion (or the schedule's when
   // there is no downward trend yet), and the straight line to the deadline.
@@ -132,12 +138,21 @@ function BurndownChart() {
             <Tooltip labelFormatter={(v) => fmtDate(Number(v))}
               contentStyle={{ background: "#1f1f1f", border: "1px solid #3b3a39", fontSize: 12 }} />
             <ReferenceLine x={deadline} stroke="#f2c94c" strokeDasharray="4 4" label={{ value: "final deadline", fill: "#f2c94c", fontSize: 10, position: "insideTopRight" }} />
+            {hasDerived && (
+              <Line type="stepAfter" dataKey="derived" name="Remaining assets (backfilled, derived)" stroke="#7f85f5" strokeOpacity={0.45} strokeWidth={2} strokeDasharray="2 3" dot={{ r: 2, fillOpacity: 0.45, strokeOpacity: 0.45 }} connectNulls isAnimationActive={false} />
+            )}
             <Line type="stepAfter" dataKey="remaining" name="Remaining assets" stroke="#7f85f5" strokeWidth={2.5} dot={{ r: 2 }} connectNulls={false} isAnimationActive={false} />
             <Line type="linear" dataKey="projected" name="Projected" stroke="#7f85f5" strokeDasharray="6 4" dot={false} connectNulls isAnimationActive={false} />
             <Line type="linear" dataKey="ideal" name="Needed to hit deadline" stroke="#f2c94c" strokeOpacity={0.6} dot={false} connectNulls isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
       </Box>
+      {hasDerived && (
+        <Group gap="md" mt={6}>
+          <Group gap={6}><Box w={14} h={3} bg="#7f85f5" /><Text size="11px" c="dimmed">recorded after each scan</Text></Group>
+          <Group gap={6}><Box w={14} h={3} bg="#7f85f5" style={{ opacity: 0.45 }} /><Text size="11px" c="dimmed">backfilled from older scans (derived)</Text></Group>
+        </Group>
+      )}
       <Text size="11px" c="dimmed" mt={6}>{b.method}</Text>
       <Table mt="sm" fz="12px" verticalSpacing={4} withRowBorders={false}>
         <Table.Thead>
@@ -175,6 +190,16 @@ function WaveCard({ wave, onStatus, saving }: { wave: Wave; onStatus: (s: WaveSt
             <Badge size="sm" radius={2} variant="light" color={st.color} tt="none">{st.label}</Badge>
             {wave.atRisk && <Badge size="sm" radius={2} variant="filled" color="red" tt="none">At risk</Badge>}
             {wave.milestoneOverdue && <Badge size="sm" radius={2} variant="light" color="yellow" tt="none">Interim milestone passed</Badge>}
+            {wave.entryGate?.blocking && (
+              <MTooltip label={wave.entryGate.reasons.join("; ")} multiline w={360}>
+                <Badge size="sm" radius={2} variant="light" color="red" tt="none">Entry gated: canary {wave.entryGate.requireCanary}</Badge>
+              </MTooltip>
+            )}
+            {wave.entryGate?.override && (
+              <MTooltip label={`${wave.entryGate.override.by}: ${wave.entryGate.override.reason}`} multiline w={360}>
+                <Badge size="sm" radius={2} variant="light" color="yellow" tt="none">Gate overridden until {fmtDate(wave.entryGate.override.expiresAt)}</Badge>
+              </MTooltip>
+            )}
           </Group>
           <Text fw={600} c="white">{wave.name}</Text>
           <Text size="12px" c="dimmed" mt={4} maw="90ch">{wave.rationale}</Text>

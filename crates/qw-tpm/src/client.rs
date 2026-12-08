@@ -932,10 +932,10 @@ mod tests {
                 entry.kind
             );
             eprintln!(
-                "{} EK: credential activation OK ({} nameAlg, AES-{}-CFB, {})",
+                "{} EK: credential activation OK ({} nameAlg, {}, {})",
                 entry.kind,
                 entry.kind.name_alg(),
-                entry.kind.sym_key_bits(),
+                entry.kind.sym_description(),
                 if entry.kind.is_high_range() {
                     "PolicySecret + PolicyOR -> PolicyB"
                 } else {

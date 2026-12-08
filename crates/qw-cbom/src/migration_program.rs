@@ -311,6 +311,11 @@ fn wave_def(id: &str) -> Option<&'static WaveDef> {
     WAVES.iter().find(|w| w.id == id)
 }
 
+/// The wave ids, in dependency order.
+pub fn wave_ids() -> Vec<&'static str> {
+    WAVES.iter().map(|w| w.id).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Inputs and settings
 // ---------------------------------------------------------------------------
@@ -473,7 +478,7 @@ pub fn system_context_for(
 }
 
 /// Locations whose identity is the whole string (files, cloud ARNs), not a host.
-fn is_file_location(loc: &str) -> bool {
+pub(crate) fn is_file_location(loc: &str) -> bool {
     loc.starts_with("arn:")
         || !loc.contains("://")
             && (loc.starts_with('.')
@@ -517,6 +522,15 @@ pub struct ProgramSettings {
     pub notes: Option<String>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
+    /// Per-wave entry rules, keyed by wave id: the interop canary as an
+    /// optional hard gate (see [`crate::migration_gate`]). Empty = advisory.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wave_entry: BTreeMap<String, crate::migration_gate::WaveEntryRule>,
+    /// Admin overrides of a blocking entry gate, keyed by wave id. Written
+    /// only through the audited override endpoint; a settings PUT keeps the
+    /// stored ones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gate_overrides: BTreeMap<String, crate::migration_gate::GateOverride>,
 }
 
 fn default_timeline() -> String {
@@ -539,6 +553,8 @@ impl Default for ProgramSettings {
             wave_status: BTreeMap::new(),
             notes: None,
             updated_at: None,
+            wave_entry: BTreeMap::new(),
+            gate_overrides: BTreeMap::new(),
         }
     }
 }
@@ -631,6 +647,10 @@ pub struct Wave {
     pub risk_reasons: Vec<String>,
     pub entry_criteria: Vec<String>,
     pub exit_criteria: Vec<String>,
+    /// The interop-canary entry gate, when evaluated
+    /// ([`crate::migration_gate::apply_entry_gates`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_gate: Option<crate::migration_gate::EntryGate>,
     pub items: Vec<ProgramItem>,
 }
 
@@ -1230,6 +1250,7 @@ pub fn build_program(
             risk_reasons: Vec::new(),
             entry_criteria: def.entry.iter().map(|s| s.to_string()).collect(),
             exit_criteria: def.exit.iter().map(|s| s.to_string()).collect(),
+            entry_gate: None,
             items: wi,
         });
     }
@@ -1393,6 +1414,13 @@ pub struct ProgramSnapshot {
     pub by_wave: BTreeMap<String, u32>,
     /// Remaining assets per timeline category id.
     pub by_category: BTreeMap<String, u32>,
+    /// True for a point rebuilt from older scans by the backfill
+    /// ([`crate::migration_backfill`]) rather than recorded after a scan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
+    /// Where a derived point came from (`backfill`); absent for live snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl ProgramSnapshot {
@@ -1423,6 +1451,8 @@ pub fn snapshot_of(p: &MigrationProgram) -> ProgramSnapshot {
         effort_remaining_days: p.total_effort_days,
         by_wave,
         by_category,
+        derived: false,
+        source: None,
     }
 }
 
@@ -1451,6 +1481,8 @@ pub struct SeriesBurndown {
 #[serde(rename_all = "camelCase")]
 pub struct Burndown {
     pub points: Vec<ProgramSnapshot>,
+    /// How many of `points` were rebuilt by the backfill (`derived: true`).
+    pub derived_points: u32,
     pub remaining_assets: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub velocity_per_week: Option<f64>,
@@ -1557,9 +1589,13 @@ pub fn burndown(
         .cloned()
         .collect();
     points.sort_by_key(|p| p.timestamp);
-    // Always end on "now" so the chart reflects the current inventory.
+    // Always end on "now" so the chart reflects the current inventory (and
+    // on a live point, even when the last derived point has the same counts).
     let current = snapshot_of(program);
-    if points.last().is_none_or(|l| !l.same_counts(&current)) {
+    if points
+        .last()
+        .is_none_or(|l| l.derived || !l.same_counts(&current))
+    {
         points.push(current);
     }
     let window_start = now - Duration::days(TREND_WINDOW_DAYS);
@@ -1616,13 +1652,14 @@ pub fn burndown(
         })
         .collect();
     Burndown {
+        derived_points: points.iter().filter(|p| p.derived).count() as u32,
         remaining_assets: program.total_assets,
         velocity_per_week: total.velocity_per_week,
         projected_completion: total.projected_completion,
         scheduled_completion: program.projected_completion,
         final_deadline,
         method: format!(
-            "Velocity is the least-squares slope of remaining assets over the last {TREND_WINDOW_DAYS} days of snapshots (one is recorded after each scan); projected completion = remaining / velocity. The scheduled completion comes from the wave schedule and team capacity instead."
+            "Velocity is the least-squares slope of remaining assets over the last {TREND_WINDOW_DAYS} days of snapshots (one is recorded after each scan; points marked derived were rebuilt from older scans by the backfill); projected completion = remaining / velocity. The scheduled completion comes from the wave schedule and team capacity instead."
         ),
         points,
         waves,

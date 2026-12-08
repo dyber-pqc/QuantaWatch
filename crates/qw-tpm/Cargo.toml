@@ -20,6 +20,16 @@ aes = "0.8"
 rsa = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 x509-parser = { version = "0.16", features = ["verify"] }
+# ShangMi algorithms for the SM2 P-256 EK (EK Credential Profile template
+# H-5): SM3-256 nameAlg / policy / KDFs, SM4-128-CFB credential wrapping and
+# SM2-curve ECDH for MakeCredential.
+sm2 = { version = "0.13", default-features = false, features = ["arithmetic", "std"] }
+sm3 = "0.4"
+sm4 = "0.5"
+elliptic-curve = { version = "0.13", default-features = false, features = ["ecdh", "sec1", "std"] }
+# Raw-deflate decoder for MSZIP blocks in Microsoft's TrustedTpm.cab
+# (`qw tpm-ca import`); already in the dependency tree via flate2.
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 rcgen = "0.13"
