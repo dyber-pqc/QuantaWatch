@@ -326,7 +326,7 @@ curl -s -X POST http://localhost:9091/api/onboarding/scan \
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `hardware-assess`, `hardware-requirements`, `migration` |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`, `jose`, `oidc`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -495,28 +495,33 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 - **Hardware roots of trust are tested against software, not yet physical
   hardware.**
   - *TPM 2.0:* EK certification and credential activation cover the TCG
-    low-range templates and the high-range RSA 2048/3072/4096 and ECC
-    P-256/P-384/P-521 templates (H-5, SM2, is not supported). CI runs it end
-    to end against swtpm, including the P-384 EK; RSA 4096 is untested
-    because swtpm can't create it. On real hardware, reading an Infineon SLB
-    9672's EK certificates is verified; credential activation has not yet
-    been run on a physical TPM. No TPM vendor CA bundle ships (use e.g.
-    Microsoft's `TrustedTpm.cab`); firmware TPMs often keep no EK certificate
-    in NV (pass `--ek-cert`); on Windows the gateway must run elevated or as
-    LocalSystem for activation. PCR values are now compared against the
-    enrollment baseline and an optional `--pcr-policy`.
+    low-range templates and the high-range RSA 2048/3072/4096, ECC
+    P-256/P-384/P-521 and SM2 P-256 (H-5) templates. CI runs it end to end
+    against swtpm, including the P-384 EK; RSA 4096 and H-5 are untested end
+    to end because swtpm can't create them (H-5 is checked against the TCG
+    spec values in unit tests). On real hardware, reading an Infineon SLB
+    9672's EK certificates is verified; credential activation has not yet been
+    run on a physical TPM. No TPM vendor CA bundle ships, but
+    `qw tpm-ca import TrustedTpm.cab` builds one from Microsoft's published
+    cabinet (check its Authenticode signature first); firmware TPMs often keep
+    no EK certificate in NV (pass `--ek-cert`); on Windows the gateway must run
+    elevated or as LocalSystem for activation. PCR values are compared against
+    the enrollment baseline and an optional `--pcr-policy`.
   - *AWS Nitro, AMD SEV-SNP and Intel TDX:* collection and offline
-    verification are implemented and tested with generated certificate chains
-    plus the real pinned AWS, AMD and Intel roots, but have not yet run inside
-    a real enclave, SEV-SNP guest or TD. The `Live integrations` workflow has
-    a job for a self-hosted runner in an SEV-SNP or TDX guest
-    ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)). The AWS SEV-SNP signing
-    key (VLEK) needs its chain passed with `--sev-chain`; VCEKs are not
-    fetched automatically. For TDX, the PCK chain, QE report, Intel's TD
-    quoting-enclave identity and the quote signature are verified, but Intel
-    TCB collateral (TCB Info, QE identity TCB levels) and CRLs are not
-    evaluated, so verdicts say `tcb_status: not_evaluated`. Every provider
-    reports its actual type.
+    verification against the pinned AWS, AMD and Intel roots are tested with
+    generated quotes and real Intel and AMD collateral, but have not yet run
+    inside a real enclave, SEV-SNP guest or TD. The `Live integrations`
+    workflow has a job for a self-hosted runner in an SEV-SNP or TDX guest
+    ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)). For TDX, Intel's TCB Info
+    and QE Identity are signature-checked, the PCK chain is checked against
+    Intel's CRLs, and the TCB level is evaluated (only UpToDate passes by
+    default; Revoked never does) when collateral is supplied or fetched
+    (`--fetch-tdx-collateral`); without it the verdict says
+    `tcb_status: not_evaluated`. For SEV-SNP the VCEK can be fetched from AMD
+    KDS (`--fetch-vcek`) and the ASK is checked against AMD's CRL; SEV-SNP TCB
+    levels are shown but not judged, and no minimum Intel TCB evaluation data
+    number is enforced. The AWS VLEK still needs its chain passed with
+    `--sev-chain`. Every provider reports its actual type.
 - **The bundled classifier adds coverage; it is not a large model.** Trained
   on seven permissively licensed datasets plus machine translations of them,
   it catches 91% of held-out attacks in English, German, French, Spanish,
@@ -538,30 +543,43 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 - **Cloud connectors are fixture-tested; Kubernetes also runs live.** The
   Kubernetes connector runs against a real cluster (kind) on every push to
   `main`, and the Vault PKI connector was run against a real Vault. AWS
-  (incl. CloudFront), Azure (Key Vault, Application Gateway), GCP (Cloud KMS,
-  load-balancer SSL policies), cert-manager and Redfish are tested against
-  recorded API responses. The `Live integrations` workflow runs AWS (with
-  temporary OIDC credentials), Azure and GCP against real accounts once
+  (incl. CloudFront), Azure (Key Vault, Application Gateway certificates with
+  key algorithm, size and expiry, including Key Vault-held ones), GCP (Cloud
+  KMS, load-balancer SSL policies), cert-manager and Redfish are tested
+  against recorded API responses. The `Live integrations` workflow runs AWS
+  (with temporary OIDC credentials), Azure and GCP against real accounts once
   they are configured ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)); until
-  that has run, treat them as untested against live accounts. Application
-  Gateway certificate key algorithms aren't read.
-- **Discovery depth has edges.** The image scanner doesn't read RPM databases
-  (RHEL/UBI) or `node_modules`; code analysis resolves constants within one
-  file only; JKS key entries are never decrypted. Passive TLS can't see
-  certificates in TLS 1.3 traffic (they're encrypted), and Suricata doesn't
-  log the negotiated key-exchange group, so it is inferred.
+  that has run, treat them as untested against live accounts.
+- **Discovery depth has edges.** The image and binary scanners read apk, dpkg
+  and RPM databases (SQLite, Berkeley DB and NDB, without librpm) and
+  `node_modules`, but not Yarn Plug'n'Play caches or an un-checkpointed rpm
+  SQLite WAL, and end-of-life verdicts use upstream versions without modelling
+  distribution backports. Code analysis follows constants across files through
+  imports and includes (Python, JS/TS, Java, Go, C/C++, C#) within the scan's
+  file budgets, but not into third-party packages, system headers, build-time
+  defines, or Kotlin, Rust and Ruby sources; when candidates disagree it
+  reports the value as unresolved rather than picking one. JKS / JCEKS key
+  entries are decrypted only with a password you configure (the JKS fixtures
+  are synthetic and haven't been checked against `keytool` output). Passive
+  TLS can't see certificates in TLS 1.3 traffic (they're encrypted); Zeek's
+  `ssl.log` gives the measured key-exchange group, while for Suricata it is
+  inferred and labelled as such.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.
-  The agents' PowerShell 7 and macOS hardware paths haven't been run on real
-  machines yet.
+  The agents' hardware collection runs in CI under Windows PowerShell 5.1,
+  PowerShell 7 and POSIX sh on Linux, Windows and macOS (Apple silicon and
+  Intel) — GitHub-hosted virtual machines, not physical hardware.
 - **CBOM profiles track a draft.** The PKI Consortium CBOM Profiles Working
   Group's rules are unreleased drafts (we follow `pkic/cbom@6938d23`); our
   profiles are implementations of those drafts, and our `pqc-migration`
-  profile also accepts deployment-stage records. In a real estate many
-  per-interface answers are still "unknown" (for example the implementing
-  library unless an `implementation:` tag names it), so tenant CBOMs often
-  won't conform yet. There's no JWS/JWT discovery source.
+  profile also accepts deployment-stage records. Each interface's
+  implementing library is filled from evidence and labelled declared,
+  measured or inferred; only declared and measured values count toward
+  `implementationPurl`, there is no TLS stack fingerprinting (JA3S/JARM), and
+  with no evidence the answer stays "unknown", so tenant CBOMs often won't
+  conform yet. JWS/JWT discovery covers JWKS files, OIDC issuers and JWT
+  library configuration.
 - **Module assurance: curated matches plus the full public registers.** A
   curated library of 74 certificates across 31 module families gives
   version-matched, high-confidence answers. Behind it, an embedded index of
@@ -570,9 +588,12 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   Criteria and EUCC certificate (12,904 entries, retrieved 2026-12-07) answers
   "listed", "in process" or "not listed as of 2026-12-07". The registers carry
   no module versions, so a register listing is reported as a candidate, never
-  as a validation of the version you run. The scanners don't yet report
-  FIPS-build signals. The ServiceNow connector is tested against a mock
-  instance, not a live one.
+  as a validation of the version you run. A validation is claimed only with an
+  exact version match and a measured FIPS-build signal from the module itself
+  (provider binary, active provider, FIPS build markers); an OS FIPS switch is
+  context, never proof. BoringCrypto, wolfSSL and NSS FIPS builds carry no
+  version, so they stay candidates. The ServiceNow connector is tested
+  against a mock instance, not a live one.
 - **FPGAs and custom silicon are mostly declared, not measured.** Discovery
   proves an FPGA is present (and Redfish reports its firmware), but bitstream
   authentication, bitstream encryption and the crypto inside a loaded design
@@ -581,27 +602,35 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   entered. The agents' FPGA and RISC-V paths haven't run on real FPGA or
   RISC-V hardware yet.
 - **AI inventory reads metadata; model signatures are verified.** Sigstore
-  keyless, key- and certificate-based model-signing bundles are verified,
-  and tested against bundles made by the OpenSSF `model_signing` tool and a
-  real Sigstore keyless signature. A key- or certificate-signed model is
-  reported as unverifiable until you supply its public key or CA root
-  (`--model-key`, `--model-ca`, `ai_model.verify`). The Fulcio certificate's
-  SCT, RFC 3161 timestamps, Rekor v2 entries and certificate revocation are
-  not checked. Pickle scanning is static and allowlist-based, so an unusual but
-  benign global is reported as unknown. Endpoint identification covers the
-  services listed above; other AI servers are only found if they expose an
-  OpenAI-compatible `/v1/models` or MCP endpoint.
-- **Migration program.** Burn-down history starts when snapshots begin (no
-  backfill from older scans), and the interop canary is advisory: it is not
-  yet a hard gate on a wave's entry criteria.
+  keyless, key- and certificate-based model-signing bundles are verified end
+  to end: the DSSE signature, the Fulcio chain at a verified signing time
+  (RFC 3161 timestamp or Rekor SET), the certificate's CT SCT, Rekor v1 and v2
+  inclusion proofs and checkpoints, identity and issuer policy, and every
+  file's digest, tested against the sigstore-conformance suite, the OpenSSF
+  `model_signing` tool and a real Sigstore keyless signature. Certificate-
+  signed models can be checked against your CA's CRLs; Fulcio certificates
+  have no CRL. A key- or certificate-signed model is reported as unverifiable
+  until you supply its public key or CA root (`--model-key`, `--model-ca`,
+  `ai_model.verify`). OCSP, delta CRLs and checkpoint witness cosignatures
+  aren't checked. Pickle scanning is static and allowlist-based, so an
+  unusual but benign global is reported as unknown. Endpoint identification
+  covers the services listed above; other AI servers are only found if they
+  expose an OpenAI-compatible `/v1/models` or MCP endpoint.
+- **Migration program.** Burn-down points rebuilt from scans taken before
+  snapshots began are marked derived and written only for dates the stored
+  data reproduces exactly; on most installs rescans overwrite history, so
+  little can be recovered. The interop canary can be made a hard gate on a
+  wave's entry (`entry.require_canary`), with audited, time-limited admin
+  overrides; it stays advisory by default, and only the gateway's canary (not
+  `qw migration canary`) satisfies the gate.
 - **Host-agent coverage varies by platform.** The Windows agent is the most
-  complete and is exercised in CI on real Windows Server 2022 and 2025
-  Datacenter runners (IIS, AD CS, DNSSEC); the POSIX agent runs in CI on
-  Ubuntu and macOS. Some facts are inferred rather than measured and are
-  labelled as such in the report: SChannel protocol defaults by OS build, TPM
-  algorithm lists, and macOS PQC support by OS version. SQL Server TLS is now
-  fingerprinted (tested against SQL Server 2022 and 2025 on Linux); on POSIX
-  hosts it needs `perl`, and SQL Server running on Windows hasn't been tested.
+  complete and is exercised in CI on Windows Server 2022 and 2025 Datacenter
+  runners (IIS, AD CS, DNSSEC, and SQL Server 2022 / 2025 Express with Force
+  Encryption); the POSIX agent runs in CI on Ubuntu and macOS. Some facts are
+  inferred rather than measured and are labelled as such in the report:
+  SChannel protocol defaults by OS build, TPM algorithm lists, and macOS PQC
+  support by OS version. SQL Server TLS is fingerprinted on Windows and Linux;
+  on POSIX hosts it needs `perl`.
 - **Windows artifacts are not yet code-signed.** Authenticode signing through
   SSL.com eSigner is wired into the release workflow (desktop exe, MSI,
   `setup.exe` and the PowerShell agent scripts), but eSigner cloud signing is
@@ -610,10 +639,11 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   release run reports the real signature state of every Windows artifact. The
   integrity of every artifact is still covered by the ML-DSA-65 and
   Sigstore-signed `SHA256SUMS`.
-- **Packages.** The Python SDK (PyPI) and container images are published. The
-  Rust crates (incl. the `qw` verifier, `cargo install qw-cli`) and the npm SDK
-  pass the publish dry run and are wired into the release workflow, pending
-  registry credentials.
+- **Packages.** The Python SDK is on PyPI, the TypeScript SDK on GitHub
+  Packages, and the gateway and dashboard container images are public on
+  GHCR. The Rust crates (incl. the `qw` verifier, `cargo install qw-cli`) and
+  the npmjs.com SDK pass the publish dry run and are wired into the release
+  workflow, pending registry credentials.
 
 ## Development
 

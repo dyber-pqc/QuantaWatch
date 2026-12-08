@@ -63,6 +63,113 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.13] - 2026-12-08
+
+### Added — attestation collateral and revocation
+
+- Intel TDX: Intel PCS collateral (from files, or fetched with
+  `--fetch-tdx-collateral` / `attestation.tdx_fetch_collateral`) is
+  signature-checked against the pinned Intel SGX Root CA; the PCK chain is
+  checked against Intel's PCK and Root CA CRLs; and the TCB level is evaluated
+  the way Intel's QVL does it, reporting the status, advisory IDs and
+  collateral dates. Revoked platforms and stale collateral fail; only
+  UpToDate passes by default (`--tdx-accept-tcb`). Without collateral the
+  verdict still says `tcb_status: not_evaluated`.
+- AMD SEV-SNP: the VCEK can be fetched from AMD KDS (`--fetch-vcek`, Milan,
+  Genoa and Turin) with an on-disk cache, and the ASK / VCEK are checked
+  against the ARK-signed KDS CRL (`--sev-crl`, `--sev-require-crl`). The
+  gateway can fetch the same documents at startup (never when air-gapped),
+  checks its own evidence and ships them with every quote.
+- Tested with real Intel PCS and AMD KDS documents fetched on 2026-12-08 and
+  with generated quotes; not yet run on real TEE hardware.
+
+### Added — model-signature verification
+
+- Keyless verification checks the Fulcio certificate's CT SCT against the
+  trusted root's CT logs, RFC 3161 signed timestamps against its TSAs (at
+  least one verified signing time is required, per the Sigstore client spec)
+  and Rekor v2 (rekor-tiles) entries: the rebuilt canonical body, inclusion
+  proof and signed checkpoint. `--no-require-sct` relaxes the SCT check.
+- Certificate-signed models can be checked against your CA's CRLs
+  (`--model-crl`, `ai_model.verify.crls`). Fulcio certificates have no CRL.
+- Tested against 40 sigstore-conformance cases (Apache-2.0).
+
+### Added — module assurance: FIPS-build signals
+
+- Scanners and host agents report FIPS-build evidence: the OpenSSL 3 FIPS
+  provider (file, version, `openssl.cnf` / `fipsmodule.cnf`), the OpenSSL
+  1.0.x FIPS Object Module, BoringCrypto, Go boringcrypto and Go 1.24+ FIPS
+  140-3, AWS-LC FIPS, wolfSSL FIPS, NSS FIPS mode, Bouncy Castle FIPS and
+  SunPKCS11-NSS-FIPS, each labelled measured or inferred
+  (`quantawatch:fips:signal`). Agents report the OS FIPS policy.
+- A certificate match is established only with an exact version and a
+  measured signal from the module itself; an OS policy flag alone never
+  upgrades a module.
+
+### Added — discovery
+
+- RPM databases (SQLite `rpmdb.sqlite`, Berkeley DB `Packages`, NDB
+  `Packages.db`) are read in pure Rust by the image and binary scanners.
+- Installed npm packages under `node_modules` (scoped, nested, workspace and
+  pnpm layouts), with 23 npm crypto libraries in the knowledge base.
+- JKS / JCEKS private-key entries are decrypted with configured passwords
+  (`password_env`, `password_files`, `--keystore-password-env`,
+  `--keystore-password-file`); passwords are never logged or stored.
+- Passive TLS records whether each server's key-exchange group was measured
+  (Zeek `ssl.log` `curve`) or inferred (`kex_evidence`); Zeek TSV escapes are
+  decoded correctly.
+- Code analysis resolves constants across files (Python, JS/TS, Java, Go,
+  C/C++, C#), naming the defining file and line; disagreeing candidates are
+  reported as unresolved. C and C++ get syntax-aware call-site analysis.
+- JWS/JWT discovery (`jose` scanner, `qw scan jose|oidc`): JWKS files, saved
+  OIDC discovery documents, JWT library configuration and literal JWT headers
+  in code, and live OIDC issuers' advertised algorithms and keys. `alg: none`
+  is flagged; the ML-DSA / ML-KEM JOSE drafts are recognised.
+- Azure Application Gateway certificates: key algorithm, size, signature
+  algorithm and expiry from `publicCertData` and Key Vault references, plus
+  trusted root and client certificates.
+- Interface records fill the implementing library from evidence, labelled
+  declared / measured / inferred; only declared and measured values satisfy
+  `implementationPurl`.
+
+### Added — migration program
+
+- `qw migration backfill` / `POST /api/migration/backfill` rebuild burn-down
+  points from stored scans taken before snapshots began; points are marked
+  derived, kept apart from real snapshots, idempotent, and written only for
+  dates the stored data reproduces exactly.
+- Optional per-wave interop-canary entry gate
+  (`migration.waves.<id>.entry.require_canary`): a gated wave can't start
+  while a target's canary is failing, stale or never run. Admins can grant
+  time-limited, audited overrides with a reason. Advisory by default.
+
+### Added — TPM
+
+- `qw tpm-ca import` builds an EK CA bundle from Microsoft's `TrustedTpm.cab`
+  (MSZIP or uncompressed), a directory or certificate files. The cabinet
+  itself is not redistributed.
+- TCG EK Credential Profile high-range SM2 P-256 template H-5
+  (`--ek-kind sm2-p256-h5`) with SM3 / SM4 credential activation, checked
+  against the spec values in unit tests; swtpm can't create it, so it has not
+  run against a TPM.
+
+### Fixed
+
+- The PowerShell agent recognises SQL Server 2022+ on unrecognised ports:
+  those versions accept TLS first (TDS 8.0), so a successful direct TLS
+  handshake is now confirmed with a PRELOGIN before the port is reported as
+  generic TLS.
+- PowerShell 7 hardware collection on Linux and macOS (it only used Windows
+  CIM calls); macOS Secure Enclave detection uses `AppleSEPManager`, so
+  virtual Macs no longer report one.
+
+### CI
+
+- SQL Server 2022 and 2025 Express with Force Encryption on Windows Server
+  2022 / 2025, fingerprinted under Windows PowerShell 5.1 and PowerShell 7.
+- Agent hardware collection on Linux, Windows and macOS (Apple silicon and
+  Intel) runners.
+
 ## [0.1.12] - 2026-12-08
 
 ### Changed — prompt-injection classifier: Russian, Chinese and Arabic
