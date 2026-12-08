@@ -185,9 +185,9 @@ monitor:
   # heuristic detectors. Release binaries and the Docker image are built with
   # the `ml` feature and ship a trained model (models/prompt-injection/; in the
   # image /app/models/prompt-injection/). Read its MODEL_CARD.md first: it is a
-  # small hashed n-gram model (injection data in 11 languages; ru/zh/ar from
-  # machine translation) with ~1.4% false positives on ordinary prompts at
-  # threshold 0.5.
+  # small hashed n-gram model (9.6 MB; injection data in 13 languages, ru/zh/ar/
+  # ja/hi from machine translation) with ~1.1% false positives on ordinary
+  # prompts at threshold 0.5.
   ml:
     enabled: false
     model_path: ""        # e.g. ./models/prompt-injection/model.safetensors

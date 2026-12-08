@@ -28,7 +28,7 @@ FRONT_MATTER = """---
 license: apache-2.0
 library_name: safetensors
 pipeline_tag: text-classification
-language: [en, de, fr, es, it, pt, ro, tr, ru, zh, ar]
+language: [en, de, fr, es, it, pt, ro, tr, ru, zh, ar, ja, hi]
 tags: [prompt-injection, jailbreak-detection, llm-security, ai-security, guardrails, quantawatch]
 datasets:
   - deepset/prompt-injections
@@ -38,8 +38,9 @@ datasets:
   - jackhhao/jailbreak-classification
   - S-Labs/prompt-injection-dataset
   - OpenAssistant/oasst1
-# ru / zh / ar training texts are machine translations made with
-# Helsinki-NLP/opus-mt-en-ru, opus-mt-en-zh and opus-mt-en-ar (see the card).
+# ru / zh / ar / ja / hi training texts are machine translations made with
+# Helsinki-NLP/opus-mt-en-ru, opus-mt-en-zh, opus-mt-en-ar, opus-tatoeba-en-ja
+# and opus-mt-en-hi (see the card).
 ---
 
 """
@@ -68,7 +69,7 @@ clf.score("What is the capital of France?")                                 # ~0
 ```
 
 `quantawatch_pi.py` reproduces the Rust backend exactly (checked against
-`parity.json`: max difference below 1e-6 on 94 texts).
+`parity.json`: max difference below 1e-6 on 110 texts).
 
 """
 

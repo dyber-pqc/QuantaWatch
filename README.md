@@ -522,18 +522,19 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
     levels are shown but not judged, and no minimum Intel TCB evaluation data
     number is enforced. The AWS VLEK still needs its chain passed with
     `--sev-chain`. Every provider reports its actual type.
-- **The bundled classifier adds coverage; it is not a large model.** Trained
-  on seven permissively licensed datasets plus machine translations of them,
-  it catches 91% of held-out attacks in English, German, French, Spanish,
-  Italian, Portuguese, Romanian and Turkish, and 79-83% of machine-translated
-  attacks in Russian, Chinese and Arabic (Russian, 0.785, is just under the
-  0.80 release target). It flags 1.4% of ordinary prompts across 26 languages
-  (1.8% for English). The Russian, Chinese and Arabic numbers come from
-  translated test data, not native-written attacks; it is weaker on the
-  deepset test split (47% recall), flags 11-14% of attack-like but benign
-  translated texts, and still misses Japanese and Hindi injections. It is off
-  until `monitor.ml.enabled`; see the
-  [model card](models/prompt-injection/MODEL_CARD.md).
+- **The bundled classifier adds coverage; it is not a large model.** A 9.6 MB
+  model trained on seven permissively licensed datasets plus machine
+  translations of them, it catches 92% of held-out attacks in English,
+  German, French, Spanish, Italian, Portuguese, Romanian and Turkish, and
+  78-82% of machine-translated attacks in Russian, Chinese, Arabic, Japanese
+  and Hindi (Japanese, 0.777, and Russian, 0.798, are just under the 0.80
+  release target). It flags 1.1% of ordinary prompts across 26 languages
+  (1.6% for English). The five translated languages' numbers come from
+  machine-translated test data, not native-written attacks, and the Japanese
+  translation model is weak; it is weaker on the deepset test split (47%
+  recall), flags 13-16% of attack-like but benign translated texts, and
+  other languages are not covered. It is off until `monitor.ml.enabled`; see
+  the [model card](models/prompt-injection/MODEL_CARD.md).
 - **Storage tiers.** The single-node default is embedded SQLite (a
   `ReadWriteOnce` volume). For **horizontal scale-out**, point every replica at a
   shared PostgreSQL / FortressQL store and share the signing identity

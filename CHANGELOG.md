@@ -65,6 +65,27 @@ per-release changes are listed below.
 
 ## [0.1.13] - 2026-12-08
 
+### Changed — prompt-injection classifier: Japanese and Hindi
+
+- The bundled classifier is retrained to catch Japanese and Hindi
+  injections: recall on machine-translated held-out attacks rose from
+  0.04 / 0.03 to 0.777 / 0.814 (Japanese is just under the internal 0.80
+  target). Russian 0.785 -> 0.798, Chinese 0.833 -> 0.814, Arabic
+  0.802 -> 0.815; the six original attack sets pooled: 0.911 -> 0.920.
+- False positives on ordinary prompts fell from 1.4% to 1.1% across 26
+  languages (English 1.8% -> 1.6%; real Japanese prompts 0 of 52).
+  Attack-like benign texts are flagged more often (pooled 4.8% -> 5.3%,
+  jackhhao 1.5% -> 3.5%), as are machine-translated ordinary prompts
+  (2.5% -> 4.2%); real Arabic prompts flagged went from 1 of 14 to 2 of 14.
+- The Japanese and Hindi data are machine translations made with pinned
+  OPUS-MT models (Helsinki-NLP/opus-tatoeba-en-ja and opus-mt-en-hi,
+  Apache-2.0). The Japanese model is weak (colloquial, sometimes wrong), so
+  the Japanese numbers rest on imperfect translations; the model card gives
+  examples, the release gates and how often the held-out sets were scored.
+- The model is about three times larger (4.81M parameters, 9.6 MB, was
+  3.4 MB). The file format (`qw-pi-hash-v2`) and configuration are
+  unchanged.
+
 ### Added — attestation collateral and revocation
 
 - Intel TDX: Intel PCS collateral (from files, or fetched with
