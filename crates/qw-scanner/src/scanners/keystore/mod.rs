@@ -7,10 +7,16 @@
 //! copied into findings, metadata or logs; a fingerprint is only emitted when
 //! it can be computed from public material.
 //!
-//! PKCS#12 containers are opened with the empty password and then with the
-//! values of the environment variables named in `keystore.password_env`; a
-//! finding records only *how* it was opened (`empty_password` or the env var's
-//! name), never the value.
+//! Candidate passwords come only from configuration: the values of the
+//! environment variables named in `keystore.password_env` and the first line
+//! of each file in `keystore.password_files`. PKCS#12 containers are opened
+//! with the empty password and then with each candidate; JKS / JCEKS
+//! private-key entries are decrypted (Sun's SHA-1 keystream protector and
+//! PBEWithMD5AndTripleDES, see [`jks`]) only with configured candidates, so
+//! without one they are inventoried from their certificate chain as before. A
+//! finding records only *how* a key was opened (`empty_password` or
+//! `configured_password`, plus the env var's name or the password file's
+//! path), never the value.
 
 mod der;
 mod jks;
@@ -33,6 +39,11 @@ const MAX_FILES_VISITED: usize = 50_000;
 const MAX_FINDINGS: usize = 5_000;
 const SNIFF_BYTES: usize = 4096;
 const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", "__pycache__", ".venv"];
+/// Candidate names with this prefix came from `password_files` (the rest of
+/// the name is the file's path); other names are env var names.
+const PASSWORD_FILE_PREFIX: &str = "file:";
+/// Password files larger than this are ignored.
+const MAX_PASSWORD_FILE_BYTES: u64 = 64 * 1024;
 
 /// Extensions that name a key/cert/keystore container outright.
 const KEY_EXTS: &[&str] = &[
@@ -103,19 +114,16 @@ impl Scanner for KeystoreScanner {
             )));
         }
         let env_names = self.config.password_env.clone();
+        let files = self.config.password_files.clone();
         let findings = tokio::task::spawn_blocking(move || {
             // Read candidate passwords at scan time; they live only on this
-            // stack and are never logged or stored.
-            let candidates: Vec<(String, String)> = env_names
-                .iter()
-                .filter_map(|n| {
-                    std::env::var(n)
-                        .ok()
-                        .filter(|v| !v.is_empty())
-                        .map(|v| (n.clone(), v))
-                })
-                .collect();
-            scan_root(&root, &candidates)
+            // stack, are wiped afterwards, and are never logged or stored.
+            let mut candidates = password_candidates(&env_names, &files);
+            let findings = scan_root(&root, &candidates);
+            for (_, v) in &mut candidates {
+                zeroize::Zeroize::zeroize(v);
+            }
+            findings
         })
         .await
         .map_err(|e| ScannerError::Other(format!("keystore scan task failed: {e}")))?;
@@ -129,6 +137,46 @@ impl Scanner for KeystoreScanner {
             status: ScanStatus::Completed,
             error: None,
         })
+    }
+}
+
+/// Candidate passwords as (provenance name, value): env var names as-is,
+/// password files as `file:<path>`. Empty values are skipped; a password file
+/// contributes its first line without the line ending.
+fn password_candidates(env_names: &[String], files: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env_names
+        .iter()
+        .filter_map(|n| {
+            std::env::var(n)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|v| (n.clone(), v))
+        })
+        .collect();
+    for f in files {
+        let p = Path::new(f);
+        if std::fs::metadata(p).map_or(true, |m| m.len() > MAX_PASSWORD_FILE_BYTES) {
+            tracing::debug!(path = %f, "keystore: password file missing or oversized");
+            continue;
+        }
+        let Ok(mut text) = std::fs::read_to_string(p) else {
+            tracing::debug!(path = %f, "keystore: password file unreadable");
+            continue;
+        };
+        let line = text.lines().next().unwrap_or("").to_string();
+        zeroize::Zeroize::zeroize(&mut text);
+        if !line.is_empty() {
+            out.push((format!("{PASSWORD_FILE_PREFIX}{f}"), line));
+        }
+    }
+    out
+}
+
+/// Record where a configured password came from (never its value).
+fn set_password_source(m: &mut Meta, name: &str) {
+    match name.strip_prefix(PASSWORD_FILE_PREFIX) {
+        Some(path) => m.set("password_file", path),
+        None => m.set("password_env", name),
     }
 }
 
@@ -248,7 +296,7 @@ fn scan_bytes(
     let name = name_of(p);
 
     if let Some(m) = jks::magic(bytes) {
-        scan_jks(path, bytes, m == jks::JCEKS_MAGIC, sink);
+        scan_jks(path, bytes, m == jks::JCEKS_MAGIC, candidates, sink);
         return;
     }
     if pkcs12::is_pfx(bytes) {
@@ -454,7 +502,7 @@ fn scan_pkcs12(path: &str, bytes: &[u8], candidates: &[(String, String)], sink: 
                 scheme_meta(&mut m);
                 m.set("opened_with", opened_with);
                 if let Some(n) = env_name {
-                    m.set("password_env", n);
+                    set_password_source(&mut m, n);
                 }
                 m.set("alias", alias);
                 m.set("entry", &format!("{path}#{alias}"));
@@ -517,17 +565,37 @@ fn leaf_key(cert_der: &[u8]) -> Option<KeyInfo> {
     der::parse_spki(c.tbs_certificate.subject_pki.raw)
 }
 
-fn scan_jks(path: &str, bytes: &[u8], jceks: bool, sink: &mut Sink) {
+fn scan_jks(
+    path: &str,
+    bytes: &[u8],
+    jceks: bool,
+    candidates: &[(String, String)],
+    sink: &mut Sink,
+) {
     let format = if jceks { "jceks" } else { "jks" };
     let Some(ks) = jks::parse(bytes) else {
         sink.unparsed(path, format);
         return;
     };
+    // Store integrity: does any configured password verify the trailing
+    // SHA-1 digest? Only reported with candidates and a complete parse.
+    let mut integrity = None;
+    for (_, pw) in candidates {
+        match jks::verify_integrity(bytes, &ks, pw) {
+            Some(true) => {
+                integrity = Some("verified");
+                break;
+            }
+            Some(false) => integrity = Some("not_verified"),
+            None => {}
+        }
+    }
     for e in &ks.entries {
         match e {
             jks::Entry::PrivateKey {
                 alias,
                 protection_alg,
+                encrypted,
                 chain,
             } => {
                 let mut m = Meta::new(format);
@@ -542,9 +610,30 @@ fn scan_jks(path: &str, bytes: &[u8], jceks: bool, sink: &mut Sink) {
                         weak: true,
                         ..Default::default()
                     });
-                match chain.first().and_then(|c| leaf_key(c)) {
-                    Some(k) => sink.private_key(path, &k, m, Some(&prot), Some(alias)),
-                    None => sink.encrypted_unknown(path, m, &prot, Some(alias)),
+                let leaf = chain.first().and_then(|c| leaf_key(c));
+                match open_jks_key(encrypted, candidates) {
+                    Some((k, source)) => {
+                        m.set("key_source", "decrypted");
+                        m.set("opened_with", "configured_password");
+                        set_password_source(&mut m, source);
+                        if let Some(s) = integrity {
+                            m.set("store_integrity", s);
+                        }
+                        if let (Some(a), Some(b)) = (
+                            k.fingerprint.as_ref(),
+                            leaf.as_ref().and_then(|l| l.fingerprint.as_ref()),
+                        ) {
+                            m.set("matches_certificate", if a == b { "true" } else { "false" });
+                        }
+                        sink.private_key(path, &k, m, Some(&prot), Some(alias));
+                    }
+                    None => match leaf {
+                        Some(k) => {
+                            m.set("key_source", "certificate_chain");
+                            sink.private_key(path, &k, m, Some(&prot), Some(alias))
+                        }
+                        None => sink.encrypted_unknown(path, m, &prot, Some(alias)),
+                    },
                 }
                 for c in chain {
                     let mut m = Meta::new(format);
@@ -582,8 +671,31 @@ fn scan_jks(path: &str, bytes: &[u8], jceks: bool, sink: &mut Sink) {
                 .iter()
                 .any(|e| matches!(e, jks::Entry::PrivateKey { .. })))
     {
-        sink.legacy_keystore(path, format, &ks);
+        sink.legacy_keystore(path, format, &ks, integrity);
     }
+}
+
+/// Try each configured password on a JKS/JCEKS key entry; on success return
+/// the decrypted key's description and the password's provenance name. The
+/// PKCS#8 plaintext is parsed here and wiped when it goes out of scope.
+fn open_jks_key<'a>(
+    encrypted: &[u8],
+    candidates: &'a [(String, String)],
+) -> Option<(KeyInfo, &'a str)> {
+    for (name, pw) in candidates {
+        match jks::recover_key(encrypted, pw) {
+            Ok(plain) => {
+                // A JCEKS padding check passes by chance about 1 time in 256;
+                // the PKCS#8 parse is the real confirmation.
+                if let Some(k) = der::parse_pkcs8(&plain) {
+                    return Some((k, name.as_str()));
+                }
+            }
+            Err(jks::RecoverError::Unsupported | jks::RecoverError::Malformed) => return None,
+            Err(jks::RecoverError::WrongPassword) => {}
+        }
+    }
+    None
 }
 
 // --- Finding construction --------------------------------------------------
@@ -942,7 +1054,7 @@ impl Sink {
             format!(
                 "Encrypted private key material in {path}{label}, protected with {}; the key algorithm \
                  cannot be determined without its password. Add the password's env var to \
-                 keystore.password_env to inventory it.",
+                 keystore.password_env (or a file to keystore.password_files) to inventory it.",
                 p.scheme
             ),
             CryptoAssetType::SigningKey,
@@ -1113,8 +1225,17 @@ impl Sink {
         );
     }
 
-    fn legacy_keystore(&mut self, path: &str, format: &str, ks: &jks::Keystore) {
+    fn legacy_keystore(
+        &mut self,
+        path: &str,
+        format: &str,
+        ks: &jks::Keystore,
+        integrity: Option<&str>,
+    ) {
         let mut meta = Meta::new(format);
+        if let Some(i) = integrity {
+            meta.set("store_integrity", i);
+        }
         meta.set("entries", &ks.entries.len().to_string());
         meta.set("declared_entries", &ks.declared_entries.to_string());
         meta.set("store_version", &ks.version.to_string());

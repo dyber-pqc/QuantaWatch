@@ -48,6 +48,7 @@ fn pinned_amd_arks_match_shipped_chains_and_sign_their_asks() {
     for (pem, ark_cn, ask_cn) in [
         (sev::AMD_MILAN_CERT_CHAIN_PEM, "ARK-Milan", "SEV-Milan"),
         (sev::AMD_GENOA_CERT_CHAIN_PEM, "ARK-Genoa", "SEV-Genoa"),
+        (sev::AMD_TURIN_CERT_CHAIN_PEM, "ARK-Turin", "SEV-Turin"),
     ] {
         let certs = sev::certs_from_pem_or_der(pem.as_bytes()).unwrap();
         assert_eq!(certs.len(), 2);
@@ -83,8 +84,8 @@ fn pinned_amd_arks_match_shipped_chains_and_sign_their_asks() {
     );
     assert!(x509::verify_issued_by(&m_ask, &g_ark).is_err());
     let t = sev::SevTrust::amd();
-    assert_eq!(t.ark_sha256.len(), 2);
-    assert_eq!(t.certs.len(), 4);
+    assert_eq!(t.ark_sha256.len(), 3);
+    assert_eq!(t.certs.len(), 6);
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +586,7 @@ fn evidence_round_trips_and_binds_signed_measurements() {
         platform: crate::PLATFORM_NITRO.into(),
         evidence: hex::encode(nitro_document(&npki, &DocSpec::new(&npki, &DIGEST))),
         certs: vec![],
+        collateral: vec![],
     };
     let json = serde_json::to_string(&ev).unwrap();
     assert!(json.contains("\"platform\":\"aws-nitro\"") && !json.contains("certs"));
@@ -633,6 +635,7 @@ fn sev_evidence_uses_embedded_or_supplied_vcek() {
         platform: crate::PLATFORM_SEV_SNP.into(),
         evidence: hex::encode(&report),
         certs: vec![hex::encode(&pki.vcek)],
+        collateral: vec![],
     };
     let o = opts_for(None, Some(&pki));
     let v = crate::verify_evidence(&ev, &DIGEST, &o).unwrap();
@@ -671,6 +674,7 @@ fn tdx_trust(pki: &IntelPki) -> tdx::TdxTrust {
         certs: vec![],
         qe_mrsigner: TEST_QE_MRSIGNER,
         qe_isv_prod_id: tdx::INTEL_TD_QE_ISV_PROD_ID,
+        tcb_signer_cn: TEST_TCB_SIGNER_CN.into(),
     }
 }
 
@@ -1073,6 +1077,7 @@ fn tdx_evidence_round_trips_and_binds_signed_measurements() {
         platform: crate::PLATFORM_TDX.into(),
         evidence: hex::encode(tdx_quote_for(&pki, |_| {})),
         certs: vec![],
+        collateral: vec![],
     };
     // The pinned Intel root rejects the test chain.
     let mut o = crate::VerifyOptions {
@@ -1125,6 +1130,7 @@ fn tdx_evidence_round_trips_and_binds_signed_measurements() {
         platform: crate::PLATFORM_TDX.into(),
         evidence: hex::encode(q),
         certs: vec![],
+        collateral: vec![],
     };
     o.tdx.certs = vec![pki.root.clone()];
     assert!(crate::verify_evidence(&ev2, &DIGEST, &o).is_err());

@@ -525,6 +525,7 @@ async fn scan_directory_reads_env_passwords_and_never_leaks_material() {
         enabled: true,
         paths: vec![],
         password_env: vec![env_name.to_string()],
+        ..Default::default()
     });
     let target = ScanTarget::keystore(&dir.path().to_string_lossy());
     let r = scanner.scan(&target).await.unwrap();
@@ -595,4 +596,254 @@ fn malformed_inputs_do_not_panic() {
         scan_bytes("x.p12", Path::new("x.p12"), junk, &[], &mut sink, true);
     }
     assert!(sink.findings.is_empty());
+}
+
+// --- JKS / JCEKS key-entry decryption ---------------------------------------
+//
+// SYNTHETIC fixtures built without a JDK by tests/fixtures/keystore/
+// gen_java_keystores.py (openssl CLI + Python hashlib; see the README there).
+
+const FIXTURE_JKS: &[u8] = include_bytes!("../../../tests/fixtures/keystore/synthetic.jks");
+const FIXTURE_JCEKS: &[u8] = include_bytes!("../../../tests/fixtures/keystore/synthetic.jceks");
+const FIXTURE_PASSWORD: &str = "qw-fixture-Passw0rd";
+
+fn scan_store(name: &str, bytes: &[u8], candidates: &[(String, String)]) -> Vec<Finding> {
+    let mut sink = Sink::default();
+    scan_bytes(name, Path::new(name), bytes, candidates, &mut sink, false);
+    sink.findings
+}
+
+/// The inventory finding (not the weak-protection one) of a key entry.
+fn key_inventory<'a>(f: &'a [Finding], alias: &str) -> &'a Finding {
+    f.iter()
+        .find(|x| {
+            meta(x, "alias") == Some(alias)
+                && meta(x, "entry_type") == Some("protected private key entry")
+                && x.category.to_string() != "weak_algorithm"
+        })
+        .unwrap_or_else(|| panic!("no key inventory for {alias}: {f:#?}"))
+}
+
+/// Every encoding of every decrypted PKCS#8 plaintext in a store, plus the
+/// password: none may appear in findings.
+fn store_secrets(bytes: &[u8]) -> Vec<String> {
+    let mut out = vec![FIXTURE_PASSWORD.to_string()];
+    for e in jks::parse(bytes).unwrap().entries {
+        if let jks::Entry::PrivateKey { encrypted, .. } = e {
+            let plain = jks::recover_key(&encrypted, FIXTURE_PASSWORD).unwrap();
+            // The last 32 bytes hold private scalar material for every key type.
+            let tail = &plain[plain.len() - 32..];
+            out.push(base64::engine::general_purpose::STANDARD.encode(plain.as_slice()));
+            out.push(base64::engine::general_purpose::STANDARD.encode(tail));
+            out.push(tail.iter().map(|b| format!("{b:02x}")).collect());
+        }
+    }
+    out
+}
+
+fn assert_decrypted(f: &[Finding], alias: &str, alg: &str, bits: Option<u32>) -> Finding {
+    let k = key_inventory(f, alias).clone();
+    assert_eq!(k.asset.algorithm.as_deref(), Some(alg), "{alias}");
+    assert_eq!(k.asset.key_length, bits, "{alias}");
+    assert_eq!(meta(&k, "key_source"), Some("decrypted"), "{alias}");
+    assert_eq!(meta(&k, "opened_with"), Some("configured_password"));
+    assert_eq!(meta(&k, "encrypted"), Some("true"));
+    k
+}
+
+#[test]
+fn jks_fixture_decrypts_with_configured_password() {
+    let candidates = vec![("QW_FIXTURE_KS_PW".to_string(), FIXTURE_PASSWORD.to_string())];
+    let f = scan_store("synthetic.jks", FIXTURE_JKS, &candidates);
+
+    let rsa = assert_decrypted(&f, "rsa-key", "RSA-2048", Some(2048));
+    assert_eq!(meta(&rsa, "password_env"), Some("QW_FIXTURE_KS_PW"));
+    assert_eq!(meta(&rsa, "store_integrity"), Some("verified"));
+    assert_eq!(meta(&rsa, "matches_certificate"), Some("true"));
+    assert!(meta(&rsa, "protection")
+        .unwrap()
+        .contains("JKS proprietary"));
+    let ec = assert_decrypted(&f, "ec-key", "ECDSA-P256", Some(256));
+    assert!(meta(&ec, "curve").unwrap().contains("256"));
+    assert_eq!(meta(&ec, "matches_certificate"), Some("true"));
+    assert_decrypted(&f, "ed25519-key", "Ed25519", Some(256));
+
+    // JKS protection is still weak, decrypted or not.
+    assert_eq!(
+        f.iter()
+            .filter(
+                |x| meta(x, "entry_type") == Some("protected private key entry")
+                    && x.category.to_string() == "weak_algorithm"
+            )
+            .count(),
+        3
+    );
+    assert!(by_cat(&f, "hardcoded_key").is_empty());
+    let legacy = f
+        .iter()
+        .find(|x| x.title == "Legacy JKS keystore format")
+        .unwrap();
+    assert_eq!(meta(legacy, "store_integrity"), Some("verified"));
+    assert!(f
+        .iter()
+        .any(|x| meta(x, "entry") == Some("synthetic.jks#trusted-ca")));
+    assert_no_leak(&f, &store_secrets(FIXTURE_JKS));
+}
+
+#[test]
+fn jceks_fixture_decrypts_pbe_md5_tdes_and_jks_protected_keys() {
+    let candidates = vec![("QW_FIXTURE_KS_PW".to_string(), FIXTURE_PASSWORD.to_string())];
+    let f = scan_store("synthetic.jceks", FIXTURE_JCEKS, &candidates);
+    let rsa = assert_decrypted(&f, "rsa-key", "RSA-2048", Some(2048));
+    assert!(meta(&rsa, "protection")
+        .unwrap()
+        .contains("PBEWithMD5AndTripleDES"));
+    assert_eq!(meta(&rsa, "kdf_iterations"), Some("2048"));
+    assert_eq!(meta(&rsa, "store_integrity"), Some("verified"));
+    // Equal salt halves (the PBECipherCore reversal quirk), 20 iterations.
+    let ec = assert_decrypted(&f, "ec-key", "ECDSA-P256", Some(256));
+    assert_eq!(meta(&ec, "kdf_iterations"), Some("20"));
+    // A JKS-protected key inside a JCEKS store.
+    let ed = key_inventory(&f, "ed25519-key");
+    assert_eq!(ed.asset.algorithm.as_deref(), Some("Ed25519"));
+    assert_eq!(meta(ed, "key_source"), Some("decrypted"));
+    assert!(meta(ed, "protection").unwrap().contains("JKS proprietary"));
+    assert!(f.iter().any(|x| x.title == "Legacy JCEKS keystore format"));
+    assert_no_leak(&f, &store_secrets(FIXTURE_JCEKS));
+}
+
+#[test]
+fn jks_without_or_with_wrong_password_keeps_todays_inventory() {
+    for (name, bytes) in [("s.jks", FIXTURE_JKS), ("s.jceks", FIXTURE_JCEKS)] {
+        let none = scan_store(name, bytes, &[]);
+        let wrong_pw = "not-the-Passw0rd";
+        let wrong = scan_store(
+            name,
+            bytes,
+            &[("QW_WRONG".to_string(), wrong_pw.to_string())],
+        );
+        for f in [&none, &wrong] {
+            for (alias, alg) in [
+                ("rsa-key", "RSA-2048"),
+                ("ec-key", "ECDSA-P256"),
+                ("ed25519-key", "Ed25519"),
+            ] {
+                let k = key_inventory(f, alias);
+                // Inferred from the certificate chain, as before decryption existed.
+                assert_eq!(k.asset.algorithm.as_deref(), Some(alg));
+                assert_eq!(meta(k, "key_source"), Some("certificate_chain"));
+                assert_eq!(meta(k, "encrypted"), Some("true"));
+                assert!(meta(k, "opened_with").is_none());
+                assert!(meta(k, "password_env").is_none());
+            }
+        }
+        assert!(none.iter().all(|x| meta(x, "store_integrity").is_none()));
+        assert!(wrong
+            .iter()
+            .any(|x| meta(x, "store_integrity") == Some("not_verified")));
+        assert_eq!(none.len(), wrong.len());
+        assert_no_leak(&wrong, &[wrong_pw.to_string()]);
+        assert_no_leak(&none, &store_secrets(bytes));
+    }
+}
+
+#[test]
+fn jks_check_digest_mismatch_is_detected() {
+    // Flip one ciphertext byte of the RSA entry: its SHA-1 check digest (and
+    // the store digest) no longer verify, the other entries still decrypt.
+    let ks = jks::parse(FIXTURE_JKS).unwrap();
+    let jks::Entry::PrivateKey { encrypted, .. } = &ks.entries[0] else {
+        panic!("first entry is the RSA key");
+    };
+    let at = memchr::memmem::find(FIXTURE_JKS, encrypted).unwrap() + encrypted.len() - 30;
+    let mut tampered = FIXTURE_JKS.to_vec();
+    tampered[at] ^= 0x01;
+    let ks2 = jks::parse(&tampered).unwrap();
+    let jks::Entry::PrivateKey {
+        encrypted: enc2, ..
+    } = &ks2.entries[0]
+    else {
+        panic!()
+    };
+    assert_eq!(
+        jks::recover_key(enc2, FIXTURE_PASSWORD).unwrap_err(),
+        jks::RecoverError::WrongPassword
+    );
+    assert_eq!(
+        jks::verify_integrity(&tampered, &ks2, FIXTURE_PASSWORD),
+        Some(false)
+    );
+    assert_eq!(
+        jks::verify_integrity(FIXTURE_JKS, &ks, FIXTURE_PASSWORD),
+        Some(true)
+    );
+
+    let candidates = vec![("P".to_string(), FIXTURE_PASSWORD.to_string())];
+    let f = scan_store("t.jks", &tampered, &candidates);
+    assert_eq!(
+        meta(key_inventory(&f, "rsa-key"), "key_source"),
+        Some("certificate_chain")
+    );
+    assert_eq!(
+        meta(key_inventory(&f, "ec-key"), "key_source"),
+        Some("decrypted")
+    );
+    assert!(f
+        .iter()
+        .any(|x| meta(x, "store_integrity") == Some("not_verified")));
+}
+
+#[tokio::test]
+async fn scanner_reads_keystore_passwords_from_files_and_env() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.jks"), FIXTURE_JKS).unwrap();
+    std::fs::write(dir.path().join("app.jceks"), FIXTURE_JCEKS).unwrap();
+    let secrets = tempfile::tempdir().unwrap();
+    let pw_file = secrets.path().join("keystore-password");
+    // Mounted-secret style: trailing CRLF, extra lines ignored.
+    std::fs::write(&pw_file, format!("{FIXTURE_PASSWORD}\r\nsecond line\n")).unwrap();
+    let missing = secrets.path().join("absent").to_string_lossy().to_string();
+    let pw_file = pw_file.to_string_lossy().to_string();
+
+    let scanner = KeystoreScanner::new(KeystoreScannerConfig {
+        enabled: true,
+        paths: vec![],
+        password_env: vec!["QW_KEYSTORE_TEST_UNSET_9C1E".to_string()],
+        password_files: vec![missing, pw_file.clone()],
+    });
+    let r = scanner
+        .scan(&ScanTarget::keystore(&dir.path().to_string_lossy()))
+        .await
+        .unwrap();
+    let decrypted: Vec<_> = r
+        .findings
+        .iter()
+        .filter(|x| meta(x, "key_source") == Some("decrypted"))
+        .collect();
+    // 3 keys x 2 stores, each an inventory and a weak-protection finding.
+    assert_eq!(decrypted.len(), 12);
+    assert!(decrypted
+        .iter()
+        .all(|x| meta(x, "password_file") == Some(pw_file.as_str())
+            && meta(x, "password_env").is_none()));
+    assert_no_leak(&r.findings, &[FIXTURE_PASSWORD.to_string()]);
+
+    // The same through an environment variable.
+    let env_name = "QW_KEYSTORE_TEST_JKS_PW_51D2";
+    std::env::set_var(env_name, FIXTURE_PASSWORD);
+    let scanner = KeystoreScanner::new(KeystoreScannerConfig {
+        password_env: vec![env_name.to_string()],
+        ..Default::default()
+    });
+    let r = scanner
+        .scan(&ScanTarget::keystore(
+            &dir.path().join("app.jks").to_string_lossy(),
+        ))
+        .await
+        .unwrap();
+    std::env::remove_var(env_name);
+    let rsa = key_inventory(&r.findings, "rsa-key");
+    assert_eq!(meta(rsa, "key_source"), Some("decrypted"));
+    assert_eq!(meta(rsa, "password_env"), Some(env_name));
+    assert_no_leak(&r.findings, &[FIXTURE_PASSWORD.to_string()]);
 }

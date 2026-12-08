@@ -11,7 +11,7 @@ set, so a plain `cargo test` never touches a network or a device.
 |---|---|---|
 | Kubernetes (kind) | every push to `main` | the connector lists `kubernetes.io/tls` secrets from a real API server with a scoped service-account token and a cluster CA, and classifies an RSA and an ECDSA certificate |
 | Cloud accounts | weekly, and on demand | AWS, Azure and GCP discovery against real accounts with real credentials, for each provider that is configured |
-| TEE hardware | on demand | fresh SEV-SNP or TDX evidence from the device, verified offline against the pinned AMD / Intel roots |
+| TEE hardware | on demand | fresh SEV-SNP or TDX evidence from the device, verified against the pinned AMD / Intel roots plus freshly fetched AMD KDS CRLs / Intel PCS collateral |
 
 ## Cloud accounts
 
@@ -90,16 +90,29 @@ that configfs-tsm can return a quote.
 * **AMD SEV-SNP**: an SNP guest on Azure (DCasv5 / ECasv5), GCP
   (`n2d` with `--confidential-compute-type=SEV_SNP`) or AWS (`m6a`, `c6a`,
   `r6a` with AMD SEV-SNP enabled). The check fetches the chip's VCEK from AMD
-  KDS. Set `QW_LIVE_SEV_VCEK` on the runner if KDS is unreachable, or if the
-  platform uses a VLEK, as AWS does.
+  KDS (`qw_tee::fetch`, the code behind `--fetch-vcek`), and always fetches
+  the product's KDS CRL and requires the ASK not to be revoked. Set
+  `QW_LIVE_SEV_VCEK` on the runner if the VCEK cannot be fetched, or if the
+  platform uses a VLEK, as AWS does. The runner needs to reach
+  `kdsintf.amd.com`.
 * **Intel TDX**: a TD on GCP (`c3` with `--confidential-compute-type=TDX`),
-  Azure (DCesv5 / ECesv5) or your own host.
+  Azure (DCesv5 / ECesv5) or your own host. The check fetches the Intel PCS
+  collateral for the quote's FMSPC (the code behind `--fetch-tdx-collateral`)
+  and evaluates the TCB status; only `UpToDate` passes unless
+  `QW_LIVE_TDX_ACCEPT`, set on the runner, lists more statuses
+  (comma-separated, e.g. `UpToDate,SWHardeningNeeded`). The runner needs to reach
+  `api.trustedservices.intel.com` and `certificates.trustedservices.intel.com`.
 
 Then run **Live integrations** and choose the TEE platform. The check requests
 evidence with fresh `REPORT_DATA`. It verifies the evidence against the pinned
-vendor roots exactly as `qw verify-attestation` does, and prints the
-measurement and any warnings (debug policy, migratable TD, TCB status not
-evaluated).
+vendor roots and the fetched CRLs / collateral as `qw verify-attestation`
+does, and prints the measurement, the revocation or TCB evaluation, any
+warnings (debug policy, migratable TD, accepted non-`UpToDate` status) and
+what was not evaluated.
+
+These checks have not yet been run on real hardware: until they are, the
+collateral code is tested only with real Intel PCS / AMD KDS documents
+(`crates/qw-tee/testdata`) and generated quotes and reports.
 
 ### AWS Nitro Enclaves
 

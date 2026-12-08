@@ -13,10 +13,14 @@
 //! * `QW_LIVE_TEE` = `nitro`, `sev-snp` or `tdx`: collect fresh evidence from
 //!   the device and verify it offline against the pinned vendor roots.
 //!   SEV-SNP needs the chip's VCEK: `QW_LIVE_SEV_VCEK` (PEM/DER file), else it
-//!   is fetched from AMD KDS.
+//!   is fetched from AMD KDS; the KDS CRL is always fetched and required.
+//!   TDX fetches the Intel PCS collateral for the quote's FMSPC and evaluates
+//!   the TCB status (`QW_LIVE_TDX_ACCEPT` = comma list of accepted statuses,
+//!   default `UpToDate`).
 
+use qw_gateway::attest_tee::http_get;
 use qw_gateway::config::ConnectorConfig;
-use qw_tee::{collect, nitro, sev, tdx};
+use qw_tee::{collect, fetch, nitro, sev, tdx};
 
 fn list(var: &str) -> Vec<String> {
     std::env::var(var)
@@ -89,24 +93,39 @@ async fn live_cloud_connectors() {
     );
 }
 
-async fn fetch_vcek(report: &sev::SnpReport) -> Vec<u8> {
-    if let Ok(path) = std::env::var("QW_LIVE_SEV_VCEK") {
-        let b = std::fs::read(&path).expect("QW_LIVE_SEV_VCEK readable");
-        return sev::certs_from_pem_or_der(&b)
-            .expect("VCEK parses")
-            .remove(0);
-    }
+/// The VCEK from `QW_LIVE_SEV_VCEK`, else fetched from AMD KDS (the same
+/// `qw_tee::fetch` code the gateway and `qw verify-attestation --fetch-vcek`
+/// use), and the product's KDS CRL.
+async fn sev_endorsements(report: &sev::SnpReport) -> (Vec<u8>, Vec<u8>) {
     let client = reqwest::Client::new();
-    for product in ["Milan", "Genoa", "Turin"] {
-        let url = sev::kds_vcek_url(product, report);
-        if let Ok(r) = client.get(&url).send().await {
-            if r.status().is_success() {
-                println!("VCEK from {url}");
-                return r.bytes().await.unwrap().to_vec();
-            }
+    let get = |url: String| {
+        let c = client.clone();
+        async move { http_get(&c, url).await }
+    };
+    let (product, vcek) = match std::env::var("QW_LIVE_SEV_VCEK") {
+        Ok(path) => {
+            let b = std::fs::read(&path).expect("QW_LIVE_SEV_VCEK readable");
+            let vcek = sev::certs_from_pem_or_der(&b)
+                .expect("VCEK parses")
+                .remove(0);
+            let p = sev::product_from_ek_cert(&vcek)
+                .or_else(|| sev::product_from_report(report))
+                .expect("product of the VCEK");
+            (p, vcek)
         }
-    }
-    panic!("could not fetch this chip's VCEK from AMD KDS; set QW_LIVE_SEV_VCEK");
+        Err(_) => {
+            let (p, vcek) = fetch::fetch_vcek(&get, report, None, None)
+                .await
+                .expect("VCEK from AMD KDS (or set QW_LIVE_SEV_VCEK)");
+            println!("VCEK from {}", sev::kds_vcek_url(p.as_str(), report));
+            (p, vcek)
+        }
+    };
+    let crl = fetch::fetch_kds_crl(&get, product, None, now())
+        .await
+        .expect("AMD KDS CRL");
+    println!("CRL from {}", sev::kds_crl_url(product));
+    (vcek, crl)
 }
 
 #[tokio::test]
@@ -129,24 +148,62 @@ async fn live_tee_evidence() {
                 .find_map(|vmpl| collect::sev_snp_report(&rd, vmpl).ok().map(|r| (vmpl, r)))
                 .expect("SEV-SNP report at some VMPL");
             let parsed = sev::parse_report(&report).expect("report parses");
-            let vcek = fetch_vcek(&parsed).await;
-            let v = sev::verify_report(&report, &vcek, &digest, &sev::SevTrust::amd(), now())
-                .expect("report verifies against the pinned AMD roots");
+            let (vcek, crl) = sev_endorsements(&parsed).await;
+            let v = sev::verify_report_with(
+                &report,
+                &vcek,
+                &digest,
+                &sev::SevTrust::amd(),
+                &[crl],
+                &sev::RevocationPolicy {
+                    require_crl: true,
+                    ..Default::default()
+                },
+                now(),
+            )
+            .expect("report verifies against the pinned AMD roots and the KDS CRL");
             println!(
-                "SEV-SNP: VMPL {vmpl}, product root {}, measurement {}",
-                v.product_root, v.measurement
+                "SEV-SNP: VMPL {vmpl}, product root {}, measurement {}, reported TCB {}",
+                v.product_root, v.measurement, v.reported_tcb
             );
+            println!("revocation: {:?}", v.revocation);
             println!("warnings: {:?}", v.warnings);
+            println!("not evaluated: {:?}", v.not_evaluated);
         }
         "tdx" => {
             let quote = collect::tdx_quote(&rd).expect("TDX quote via configfs-tsm");
-            let v = tdx::verify_quote(&quote, &digest, &tdx::TdxTrust::intel(), now())
-                .expect("quote verifies against the pinned Intel root");
+            // Intel PCS collateral for this platform's FMSPC; set
+            // QW_LIVE_TDX_ACCEPT (comma list) to accept statuses other than
+            // UpToDate.
+            let client = reqwest::Client::new();
+            let get = |url: String| {
+                let c = client.clone();
+                async move { http_get(&c, url).await }
+            };
+            let pck = tdx::pck_info(&quote).expect("PCK FMSPC");
+            let collateral = fetch::fetch_tdx_collateral(&get, &pck, None, now())
+                .await
+                .expect("Intel PCS collateral");
+            let mut policy = tdx::TcbPolicy::default();
+            if let Ok(list) = std::env::var("QW_LIVE_TDX_ACCEPT") {
+                policy.accepted = tdx::TcbStatus::parse_list(&list).expect("TCB statuses");
+            }
+            let v = tdx::verify_quote_with(
+                &quote,
+                &digest,
+                &tdx::TdxTrust::intel(),
+                Some(&collateral),
+                &policy,
+                now(),
+            )
+            .expect("quote verifies against the pinned Intel root and PCS collateral");
             println!(
-                "TDX: MRTD {} FMSPC {:?} TCB status {:?}",
+                "TDX: MRTD {} FMSPC {:?} TCB status {}",
                 v.mr_td, v.fmspc, v.tcb_status
             );
+            println!("TCB evaluation: {:?}", v.tcb);
             println!("warnings: {:?}", v.warnings);
+            println!("not evaluated: {:?}", v.not_evaluated);
         }
         other => panic!("QW_LIVE_TEE must be nitro, sev-snp or tdx, not {other:?}"),
     }

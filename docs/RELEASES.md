@@ -263,17 +263,62 @@ that AK. `--device <spec>` enrolls a local TPM directly, without a gateway.
   PCR (`{"pcrs": {"0": ["<hex>", "<hex>"], "7": "<hex>"}}`) and a mismatch
   always fails.
 
-### AWS Nitro Enclaves and AMD SEV-SNP
+### AWS Nitro Enclaves, AMD SEV-SNP and Intel TDX
 
 With `attestation.provider: nitro`, `sev-snp` or `tdx`, the quote carries a
 Nitro attestation document, an SEV-SNP report or a TDX DCAP quote whose nonce /
 `REPORT_DATA` is the SHA-256 of the quote payload. `qw verify-attestation`
 checks it offline against the pinned AWS Nitro Enclaves root G1, AMD ARK
-(Milan, Genoa) or Intel SGX Provisioning Certification Root CA. For SEV-SNP,
-set `attestation.sev_vcek` on the gateway so the VCEK travels with the report,
-or pass `--sev-vcek` (and `--sev-chain` for a VLEK). TDX quotes carry their own
-PCK chain; Intel TCB collateral is not evaluated (`tcb_status:
-not_evaluated`).
+(Milan, Genoa, Turin) or Intel SGX Provisioning Certification Root CA. For
+SEV-SNP, set `attestation.sev_vcek` on the gateway so the VCEK travels with the
+report, or pass `--sev-vcek` (and `--sev-chain` for a VLEK). TDX quotes carry
+their own PCK chain.
+
+Revocation and TCB status need collateral, from files or (opt-in) fetched:
+
+- **Intel TDX.** `--tdx-collateral DIR|FILE` (repeatable) takes the Intel PCS
+  v4 TCB Info for the platform's FMSPC, the TD QE Identity, the TCB signing
+  chain (the `TCB-Info-Issuer-Chain` header), the PCK CRL (`platform` or
+  `processor`) and the Intel SGX Root CA CRL; `--fetch-tdx-collateral` fetches
+  them from `api.trustedservices.intel.com` and
+  `certificates.trustedservices.intel.com` instead. The verifier checks the
+  TCB Info and QE Identity signatures against the TCB signing certificate and
+  the pinned root, the CRL signatures and issuers, and that nothing is past
+  its `nextUpdate`; then it matches the PCK certificate's SGX TCB components
+  and PCESVN, TEE_TCB_SVN and the TDX module identity, and the QE's ISVSVN to
+  Intel's TCB levels, like Intel's QVL. The report shows the TCB status
+  (`UpToDate`, `SWHardeningNeeded`, `ConfigurationNeeded`,
+  `ConfigurationAndSWHardeningNeeded`, `OutOfDate`,
+  `OutOfDateConfigurationNeeded`, `Revoked`), the advisory IDs and the
+  collateral dates. Only `UpToDate` passes by default; widen with
+  `--tdx-accept-tcb UpToDate,SWHardeningNeeded`. `Revoked`, a revoked PCK or
+  PCK CA, and stale collateral always fail (stale: unless
+  `--allow-stale-collateral`). Without collateral the status is reported as
+  `not_evaluated`; `--tdx-require-collateral` makes that a failure.
+- **AMD SEV-SNP.** `--sev-crl FILE` (repeatable) takes the AMD KDS CRL
+  (`https://kdsintf.amd.com/vcek/v1/{Milan|Genoa|Turin}/crl`); its signature by
+  the pinned ARK and its freshness are checked, then the ASK (and VCEK) serial.
+  `--fetch-vcek` fetches the chip's VCEK from AMD KDS when none is supplied
+  (Turin uses the 8-byte hardware ID and adds `fmcSPL`) and the CRL when no
+  `--sev-crl` is given. Without a CRL revocation is reported as not checked;
+  `--sev-require-crl` makes that a failure. The reported TCB (SPLs) is shown
+  but not judged.
+- Fetched documents are cached (`--tee-cache`, default the OS user cache
+  directory) until a day before their `nextUpdate`.
+- On the gateway, `attestation.sev_crl` / `sev_fetch_vcek` and
+  `attestation.tdx_collateral` / `tdx_fetch_collateral` /
+  `tdx_accepted_tcb_statuses` do the same at startup (fetching is ignored when
+  `air_gapped` is set). The gateway verifies its own evidence with them, falls
+  back to software attestation if that fails, ships the CRLs and collateral
+  with every quote (verifiers check them independently), and refreshes fetched
+  documents while it runs.
+
+Every verdict lists what it did not evaluate: SEV-SNP TCB levels (no minimum
+SPLs are enforced), a minimum Intel `tcbEvaluationDataNumber`, `TEE_TCB_SVN2`
+on TD 1.5 quotes, and multi-package platform PCK extensions. None of this has
+run on real TEE hardware yet: the Intel and AMD collateral tests use real
+documents fetched from Intel PCS and AMD KDS (`crates/qw-tee/testdata`), and
+the quote / report paths use generated certificate chains.
 
 ## Maintainer: crates.io and npm publishing
 

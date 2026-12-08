@@ -4,10 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Offline verification (and Linux collection) of AWS Nitro Enclaves attestation documents, AMD SEV-SNP attestation reports and Intel TDX DCAP quotes for QuantaWatch"
+description = "Offline verification (and Linux collection) of AWS Nitro Enclaves attestation documents, AMD SEV-SNP attestation reports and Intel TDX DCAP quotes, with Intel PCS / AMD KDS collateral and CRLs, for QuantaWatch"
 
 [dependencies]
 serde = { workspace = true }
+# Intel PCS TCB Info / QE Identity: the signature covers the exact bytes of
+# the JSON body, which `RawValue` preserves.
+serde_json = { workspace = true, features = ["raw_value"] }
 hex = { workspace = true }
 sha2 = "0.10"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -28,4 +31,3 @@ testing = ["dep:rand_core"]
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
-serde_json = { workspace = true }

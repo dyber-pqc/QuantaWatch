@@ -9,21 +9,26 @@
 //!   Enclaves Root G1.
 //! * [`sev`] — AMD SEV-SNP: the first 32 bytes of `REPORT_DATA` (zero padded
 //!   to 64); ECDSA P-384 report signature by the VCEK/VLEK, chained through the
-//!   ASK/ASVK (RSASSA-PSS) to a pinned AMD ARK (Milan, Genoa).
+//!   ASK/ASVK (RSASSA-PSS) to a pinned AMD ARK (Milan, Genoa, Turin); with an
+//!   AMD KDS CRL, the ASK and VCEK are checked for revocation.
 //! * [`tdx`] — Intel TDX: the first 32 bytes of the TD quote's `REPORT_DATA`
 //!   (zero padded to 64); DCAP quote v4/v5, ECDSA P-256 quote signature by the
 //!   Quoting Enclave's attestation key, which the QE report binds and the PCK
 //!   signs, chained through the PCK Platform/Processor CA to the pinned Intel
-//!   SGX Root CA. Intel PCS collateral (TCB Info, QE Identity TCB levels) and
-//!   CRLs are **not** evaluated: every TDX verdict says so
-//!   ([`tdx::TcbStatus::NotEvaluated`]).
+//!   SGX Root CA. With Intel PCS collateral ([`pcs`]) the platform's TCB
+//!   status, advisories and the PCK / root CA CRLs are evaluated under a
+//!   [`tdx::TcbPolicy`]; without it the verdict says the TCB was not
+//!   evaluated ([`tdx::TcbStatus::NotEvaluated`]).
 //!
 //! The verifiers are pure functions over bytes: no network, no device, no
 //! trust in the machine that produced the evidence. Trust anchors are explicit
 //! parameters ([`nitro::NitroTrust`], [`sev::SevTrust`], [`tdx::TdxTrust`])
 //! whose defaults are the pinned vendor roots; tests inject their own roots
 //! through the same parameters to exercise every code path without vendor
-//! hardware.
+//! hardware. Collateral ([`collateral::Collateral`], CRLs) is
+//! self-authenticating and can come from files, from the evidence itself, or
+//! from an opt-in fetch ([`fetch`], which takes the caller's HTTP client and
+//! does no network I/O of its own).
 //!
 //! [`collect`] gathers evidence on Linux through `/dev/nsm`, `/dev/sev-guest`
 //! and the kernel's configfs-tsm report interface
@@ -33,10 +38,15 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod collateral;
 pub mod collect;
+pub mod crl;
+pub mod fetch;
 pub mod nitro;
+pub mod pcs;
 pub mod sev;
 pub mod tdx;
+pub mod time;
 mod x509;
 
 /// Self-signed stand-ins for the AWS / AMD / Intel PKIs and evidence generators, for
@@ -46,6 +56,8 @@ mod x509;
 pub mod testpki;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_collateral;
 
 /// `TeeEvidence::platform` for AWS Nitro Enclaves.
 pub const PLATFORM_NITRO: &str = "aws-nitro";
@@ -84,6 +96,13 @@ pub struct TeeEvidence {
     /// (the document carries its own chain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub certs: Vec<String>,
+    /// Hex of verification collateral shipped with the evidence, one document
+    /// each ([`collateral::Collateral::to_blobs`]): Intel TCB Info, QE
+    /// Identity, TCB signing certificate and CRLs (TDX), or the AMD KDS CRL
+    /// (SEV-SNP). It is self-authenticating: verifiers check its signatures
+    /// and freshness like any other collateral.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collateral: Vec<String>,
 }
 
 /// The outcome of verifying [`TeeEvidence`].
@@ -123,6 +142,15 @@ impl TeeVerdict {
             TeeVerdict::Tdx(v) => &v.warnings,
         }
     }
+
+    /// What the verification did not evaluate (empty for Nitro).
+    pub fn not_evaluated(&self) -> &[String] {
+        match self {
+            TeeVerdict::Nitro(_) => &[],
+            TeeVerdict::SevSnp(v) => &v.not_evaluated,
+            TeeVerdict::Tdx(v) => &v.not_evaluated,
+        }
+    }
 }
 
 /// Trust anchors and inputs for [`verify_evidence`].
@@ -133,12 +161,23 @@ pub struct VerifyOptions {
     pub tdx: tdx::TdxTrust,
     /// A VCEK/VLEK certificate (DER) to use instead of the one in the evidence.
     pub sev_ek_cert: Option<Vec<u8>>,
+    /// AMD KDS CRLs (DER or PEM) supplied by the verifier, used together with
+    /// any the evidence carries (the newest valid one for the chain's ARK
+    /// wins).
+    pub sev_crls: Vec<Vec<u8>>,
+    pub sev_policy: sev::RevocationPolicy,
+    /// Intel collateral supplied by the verifier (files, a directory, or an
+    /// opt-in fetch). Used together with any the evidence carries; the
+    /// verifier's items are preferred.
+    pub tdx_collateral: Option<collateral::Collateral>,
+    pub tdx_policy: tdx::TcbPolicy,
     /// When Nitro certificate validity is evaluated (UNIX seconds); `None` =
     /// the document's signed timestamp.
     pub nitro_at: Option<i64>,
-    /// When SEV-SNP certificate validity is evaluated; `None` = now.
+    /// When SEV-SNP certificate and CRL validity is evaluated; `None` = now.
     pub sev_at: Option<i64>,
-    /// When TDX (PCK chain) certificate validity is evaluated; `None` = now.
+    /// When TDX (PCK chain) certificate and collateral validity is evaluated;
+    /// `None` = now.
     pub tdx_at: Option<i64>,
 }
 
@@ -147,6 +186,19 @@ fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn decode_hex_list(items: &[String], what: &str) -> Result<Vec<Vec<u8>>, String> {
+    items
+        .iter()
+        .map(|c| hex::decode(c).map_err(|_| format!("TEE {what} is not valid hex")))
+        .collect()
+}
+
+/// The collateral the evidence carries.
+pub fn evidence_collateral(ev: &TeeEvidence) -> Result<collateral::Collateral, String> {
+    collateral::Collateral::from_blobs(decode_hex_list(&ev.collateral, "collateral")?)
+        .map_err(|e| format!("TEE evidence collateral: {e}"))
 }
 
 /// Verify `ev` offline and check it is bound to `expected` (SHA-256 of the
@@ -161,21 +213,22 @@ pub fn verify_evidence(
         PLATFORM_NITRO => nitro::verify_document(&raw, expected, &opts.nitro, opts.nitro_at)
             .map(TeeVerdict::Nitro),
         PLATFORM_SEV_SNP => {
-            let mut certs = ev
-                .certs
-                .iter()
-                .map(|c| hex::decode(c).map_err(|_| "TEE certificate is not valid hex".to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut certs = decode_hex_list(&ev.certs, "certificate")?;
             let ek = match &opts.sev_ek_cert {
                 Some(c) => c.clone(),
                 None if !certs.is_empty() => certs.remove(0),
                 None => {
                     let hint = sev::parse_report(&raw)
-                        .map(|r| {
-                            format!(
-                                "; fetch it from AMD KDS, e.g. {} (or the Genoa equivalent)",
+                        .map(|r| match sev::product_from_report(&r) {
+                            Some(p) => format!(
+                                "; fetch it from AMD KDS ({}) or pass --fetch-vcek",
+                                sev::kds_vcek_url(p.as_str(), &r)
+                            ),
+                            None => format!(
+                                "; fetch it from AMD KDS (e.g. {}, or the Genoa / Turin \
+                                 equivalent) or pass --fetch-vcek",
                                 sev::kds_vcek_url("Milan", &r)
-                            )
+                            ),
                         })
                         .unwrap_or_default();
                     return Err(format!(
@@ -185,19 +238,34 @@ pub fn verify_evidence(
             };
             let mut trust = opts.sev.clone();
             trust.add_certs(certs);
-            sev::verify_report(&raw, &ek, expected, &trust, opts.sev_at.unwrap_or_else(now))
-                .map(|v| TeeVerdict::SevSnp(Box::new(v)))
+            let mut crls = opts.sev_crls.clone();
+            crls.extend(evidence_collateral(ev)?.crls);
+            sev::verify_report_with(
+                &raw,
+                &ek,
+                expected,
+                &trust,
+                &crls,
+                &opts.sev_policy,
+                opts.sev_at.unwrap_or_else(now),
+            )
+            .map(|v| TeeVerdict::SevSnp(Box::new(v)))
         }
         PLATFORM_TDX => {
-            let certs = ev
-                .certs
-                .iter()
-                .map(|c| hex::decode(c).map_err(|_| "TEE certificate is not valid hex".to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
+            let certs = decode_hex_list(&ev.certs, "certificate")?;
             let mut trust = opts.tdx.clone();
             trust.add_certs(certs);
-            tdx::verify_quote(&raw, expected, &trust, opts.tdx_at.unwrap_or_else(now))
-                .map(|v| TeeVerdict::Tdx(Box::new(v)))
+            let mut collateral = opts.tdx_collateral.clone().unwrap_or_default();
+            collateral.merge(evidence_collateral(ev)?);
+            tdx::verify_quote_with(
+                &raw,
+                expected,
+                &trust,
+                Some(&collateral),
+                &opts.tdx_policy,
+                opts.tdx_at.unwrap_or_else(now),
+            )
+            .map(|v| TeeVerdict::Tdx(Box::new(v)))
         }
         other => Err(format!("unknown TEE platform '{other}'")),
     }

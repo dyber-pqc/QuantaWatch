@@ -1,0 +1,3 @@
+# The repository ignores *.pem to keep keys out of git. These are public
+# Intel certificates and CRLs (no keys), needed by the tests.
+!*.pem

@@ -33,20 +33,42 @@ resilience:
 #                   chaining to the pinned AWS Nitro Enclaves Root G1
 #   sev-snp       - AMD SEV-SNP: an attestation report (/dev/sev-guest, or
 #                   configfs-tsm) signed by the chip's VCEK, chaining to a
-#                   pinned AMD ARK; set sev_vcek so verifiers need no network
+#                   pinned AMD ARK; set sev_vcek so verifiers need no network.
+#                   With an AMD KDS CRL (sev_crl, or fetched) the ASK/VCEK
+#                   are checked for revocation; the reported TCB is shown but
+#                   not judged
 #   tdx           - Intel TDX: a DCAP quote (configfs-tsm) whose embedded PCK
-#                   chain ends in the pinned Intel SGX Root CA; Intel's TCB
-#                   collateral (TCB Info, QE Identity levels, CRLs) is not
-#                   evaluated
+#                   chain ends in the pinned Intel SGX Root CA. With Intel PCS
+#                   collateral (tdx_collateral, or fetched) the platform's TCB
+#                   status is evaluated (TCB Info + TD QE Identity signed by
+#                   Intel, PCK and Root CA CRLs); without it the status is
+#                   reported as not evaluated
 #                   nitro / sev-snp / tdx bind the hardware evidence to the
 #                   ML-DSA-65 quote, are verified offline by
 #                   `qw verify-attestation`, run in Linux guests only, are
 #                   untested on real hardware, and fall back to software (with
-#                   a warning) when the device is unavailable.
+#                   a warning) when the device is unavailable, or when the
+#                   gateway's own self-test fails (revoked ASK / PCK, a TCB
+#                   status outside tdx_accepted_tcb_statuses, stale collateral).
+#                   CRLs and Intel collateral are shipped with every piece of
+#                   evidence, so verifiers can check them offline.
 attestation:
   provider: software
   # tpm_device: ""          # tpm2 only: "" / auto, "tbs", "/dev/tpmrm0", "swtpm:HOST:PORT"
   # sev_vcek: ""            # sev-snp only: this chip's VCEK certificate (DER or PEM) from AMD KDS
+  # sev_crl: ""             # sev-snp only: the AMD KDS CRL of this chip's product (DER or PEM)
+  # sev_fetch_vcek: false   # sev-snp only: fetch the VCEK (if sev_vcek is empty) and the KDS CRL
+  #                         #   (if sev_crl is empty) from kdsintf.amd.com at startup; opt-in
+  # sev_require_crl: false  # sev-snp only: no KDS CRL -> do not enable the provider
+  # tdx_collateral: ""      # tdx only: directory or file of Intel PCS collateral (TCB Info,
+  #                         #   TD QE Identity, TCB-Info-Issuer-Chain, PCK CRL, Root CA CRL)
+  # tdx_fetch_collateral: false  # tdx only: fetch it from Intel PCS v4 at startup; opt-in
+  # tdx_accepted_tcb_statuses: [UpToDate]  # tdx only: e.g. add SWHardeningNeeded; Revoked never passes
+  # tdx_require_collateral: false  # tdx only: no collateral -> do not enable the provider
+  # allow_stale_collateral: false  # accept CRLs / collateral past nextUpdate (with a warning)
+  # tee_cache_dir: ./tee-cache     # cache for fetched VCEKs, CRLs and collateral; fetched
+  #                                #   documents are refreshed while running. Fetching is
+  #                                #   disabled when air_gapped is true.
 # Crypto-agility governance: the target state you're migrating TO, and by when.
 # Evaluated at GET /api/governance (verdict PASS / AT-RISK / FAIL + an agility
 # score); GET /api/governance?gate=1 returns HTTP 422 on FAIL so CI blocks a
@@ -247,7 +269,12 @@ scanner:
   # Artifact discovery. These scanners always answer explicit requests
   # (POST /api/scans, `qw scan image|binary|keystore`); `enabled` adds the
   # listed targets to the scheduled full scan (off by default: unpacking
-  # images and walking trees is slow).
+  # images and walking trees is slow). Both image and binary scans read OS
+  # package databases (apk, dpkg, and RPM: rpmdb.sqlite / Berkeley DB
+  # Packages / NDB Packages.db), installed npm packages
+  # (node_modules/**/package.json), executables and archives; see
+  # docs/DISCOVERY.md. Files larger than max_file_bytes (default 256 MiB) are
+  # skipped.
   image:
     enabled: false
     targets:
@@ -258,14 +285,22 @@ scanner:
   binary:
     enabled: false
     paths:
-      - "/opt/app"                       # ELF/PE/Mach-O, jars, wheels, nupkgs
+      - "/opt/app"                       # ELF/PE/Mach-O, jars, wheels, nupkgs, node_modules
+      # - "/mnt/host-root"               # a root filesystem: also its apk/dpkg/rpm database
   keystore:
     enabled: false
     paths:
       - "/etc/ssl/private"
       - "/opt/app/conf"
-    password_env:                        # candidate PKCS#12 passwords (names only)
+    # Candidate keystore passwords, tried on PKCS#12 containers and JKS /
+    # JCEKS private-key entries (decrypted to record the real key algorithm
+    # and size). Only names and paths go here; values are read at scan time
+    # and never logged or stored. Without one, JKS / JCEKS keys are
+    # inventoried from their certificate chain.
+    password_env:                        # env vars holding a password
       - QW_KEYSTORE_PASSWORD
+    # password_files:                    # first line of each file is a password
+    #   - /run/secrets/keystore-password
   # AI inventory (AI-BOM). Model files: headers and metadata only, plus a
   # SHA-256 of files up to hash_max_bytes; weights are never loaded and pickle
   # data is never unpickled.
@@ -557,11 +592,15 @@ connectors:
   #   endpoints: ["https://vault.internal:8200"]
   #   tags: ["token_env:VAULT_TOKEN", "mounts:pki,pki_int", "issued_certs"]
   # Passive TLS: what is actually negotiated on the wire, from sensor logs.
-  # (Or upload logs: POST /api/assets/passive-tls.)
+  # (Or upload logs: POST /api/assets/passive-tls.) Endpoints are files or
+  # directories (ssl*, x509*, eve*, tls* files; TSV or JSON). Prefer Zeek:
+  # ssl.log's `curve` column is the negotiated key-exchange group (incl.
+  # X25519MLKEM768), recorded as measured; Suricata does not log the group,
+  # so its sessions are inferred from version / cipher / JA3 client offer.
   # - name: zeek
   #   connector_type: passive_tls
-  #   endpoints: ["/var/log/zeek/current"]
-  #   tags: ["watch_secs:300"]
+  #   endpoints: ["/var/log/zeek/current", "/var/log/suricata/eve.json"]
+  #   tags: ["watch_secs:300", "max_bytes:268435456", "max_servers:20000"]
   # Redfish: BMC hardware + firmware inventory (make/model, BIOS, BMC, TPM,
   # Secure Boot, firmware versions) for the hardware upgrade engine. Read-only.
   # - name: datacenter-bmcs

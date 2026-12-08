@@ -166,6 +166,88 @@ const CRYPTO_LIBS: &[CryptoLib] = &[
         pqc_status: PqcStatus::ClassicalSecure,
         description: "JavaScript JOSE library",
     },
+    // npm crypto packages (also recognised in node_modules by the binary and
+    // image scanners; see cryptolib::NPM_LIBS for the cited capabilities).
+    CryptoLib {
+        name: "@noble/post-quantum",
+        pqc_status: PqcStatus::PqcReady,
+        description: "ML-KEM / ML-DSA / SLH-DSA (FIPS 203/204/205) in JavaScript",
+    },
+    CryptoLib {
+        name: "@noble/curves",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript elliptic curves (secp256k1, P-256/384/521, Ed25519, X25519)",
+    },
+    CryptoLib {
+        name: "@noble/ed25519",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript Ed25519 signatures",
+    },
+    CryptoLib {
+        name: "@noble/secp256k1",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript secp256k1 ECDSA / Schnorr",
+    },
+    CryptoLib {
+        name: "@noble/hashes",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript hashes, MACs and KDFs (symmetric only)",
+    },
+    CryptoLib {
+        name: "@noble/ciphers",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript AES / ChaCha20-Poly1305 (symmetric only)",
+    },
+    CryptoLib {
+        name: "elliptic",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript ECDSA / EdDSA / ECDH",
+    },
+    CryptoLib {
+        name: "node-rsa",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript RSA encryption and signatures",
+    },
+    CryptoLib {
+        name: "sshpk",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript SSH / PEM key parsing and signatures",
+    },
+    CryptoLib {
+        name: "openpgp",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "OpenPGP.js",
+    },
+    CryptoLib {
+        name: "@peculiar/webcrypto",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "WebCrypto polyfill for Node.js",
+    },
+    CryptoLib {
+        name: "jsrsasign",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript RSA / ECDSA, X.509 and JWS",
+    },
+    CryptoLib {
+        name: "node-jose",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "JavaScript JOSE library",
+    },
+    CryptoLib {
+        name: "bcryptjs",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "Bcrypt password hashing (pure JavaScript)",
+    },
+    CryptoLib {
+        name: "libsodium-wrappers",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "libsodium for JavaScript",
+    },
+    CryptoLib {
+        name: "sodium-native",
+        pqc_status: PqcStatus::ClassicalSecure,
+        description: "libsodium bindings for Node.js",
+    },
     // Hashing / MAC / KDF — quantum-resistant symmetric primitives (secure, but
     // not post-quantum *asymmetric* algorithms, so classified ClassicalSecure).
     CryptoLib {
@@ -1070,6 +1152,32 @@ mod tests {
         let f = &result.findings[0];
         assert!(f.title.contains("ml-dsa"));
         assert_eq!(f.pqc_status, PqcStatus::PqcReady);
+    }
+
+    #[test]
+    fn npm_crypto_packages_in_package_json() {
+        let pj = r#"{"dependencies":{"@noble/post-quantum":"^0.5.0","@noble/curves":"^1.9.0","sshpk":"1.18.0","left-pad":"1"}}"#;
+        let f = DependencyScanner::parse_package_json(pj, "package.json");
+        assert_eq!(f.len(), 3);
+        let pq = f
+            .iter()
+            .find(|x| x.asset.name == "@noble/post-quantum")
+            .unwrap();
+        assert_eq!(pq.pqc_status, PqcStatus::PqcReady);
+        assert!(f.iter().any(|x| x.asset.name == "sshpk"));
+    }
+
+    /// Every npm package the artifact scanners recognise in node_modules is
+    /// also known to the manifest parser.
+    #[test]
+    fn npm_knowledge_is_shared() {
+        for lib in crate::scanners::cryptolib::NPM_LIBS {
+            assert!(
+                DependencyScanner::match_lib(lib.name).is_some(),
+                "{} missing from CRYPTO_LIBS",
+                lib.name
+            );
+        }
     }
 
     #[test]

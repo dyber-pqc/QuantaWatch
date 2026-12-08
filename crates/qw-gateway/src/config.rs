@@ -340,7 +340,9 @@ fn default_circuit_cooldown() -> u64 {
 /// `nitro` binds an AWS Nitro Enclaves attestation document, `sev-snp` an
 /// AMD SEV-SNP report and `tdx` an Intel TDX DCAP quote to it (Linux guests;
 /// software fallback elsewhere). `tdx` needs no extra configuration: the
-/// quote embeds its PCK certificate chain.
+/// quote embeds its PCK certificate chain. Intel PCS collateral (TDX) and the
+/// AMD KDS VCEK / CRL (SEV-SNP) can be supplied as files or, opt-in, fetched
+/// at startup; the gateway checks them and ships them with the evidence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttestationConfig {
     #[serde(default = "default_attestation_provider")]
@@ -354,6 +356,42 @@ pub struct AttestationConfig {
     /// when empty, verifiers must obtain the VCEK themselves.
     #[serde(default)]
     pub sev_vcek: String,
+    /// `provider: sev-snp`: fetch this chip's VCEK from AMD KDS at startup when
+    /// `sev_vcek` is empty, and the product's KDS CRL when `sev_crl` is empty
+    /// (cached in `tee_cache_dir`; the CRL is refreshed while running).
+    /// Ignored when `air_gapped` is set.
+    #[serde(default)]
+    pub sev_fetch_vcek: bool,
+    /// `provider: sev-snp`: path to the AMD KDS CRL of this chip's product
+    /// (DER or PEM). Checked at startup and shipped with each report.
+    #[serde(default)]
+    pub sev_crl: String,
+    /// `provider: sev-snp`: do not enable the provider without a KDS CRL.
+    #[serde(default)]
+    pub sev_require_crl: bool,
+    /// `provider: tdx`: Intel PCS collateral, a directory or file (TCB Info and
+    /// TD QE Identity JSON, TCB signing chain, PCK CRL, Root CA CRL). Evaluated
+    /// at startup and shipped with each quote.
+    #[serde(default)]
+    pub tdx_collateral: String,
+    /// `provider: tdx`: fetch the collateral from Intel PCS v4 at startup
+    /// (cached in `tee_cache_dir`; refreshed while running). Ignored when
+    /// `air_gapped` is set.
+    #[serde(default)]
+    pub tdx_fetch_collateral: bool,
+    /// `provider: tdx`: Intel TCB statuses the gateway accepts for itself
+    /// (`Revoked` never passes). Default: `UpToDate` only.
+    #[serde(default = "default_tdx_accepted_tcb_statuses")]
+    pub tdx_accepted_tcb_statuses: Vec<String>,
+    /// `provider: tdx`: do not enable the provider without collateral.
+    #[serde(default)]
+    pub tdx_require_collateral: bool,
+    /// Accept Intel collateral / AMD CRLs past their nextUpdate, with a warning.
+    #[serde(default)]
+    pub allow_stale_collateral: bool,
+    /// Cache directory for fetched VCEKs, CRLs and Intel collateral.
+    #[serde(default = "default_tee_cache_dir")]
+    pub tee_cache_dir: String,
 }
 
 impl Default for AttestationConfig {
@@ -362,8 +400,25 @@ impl Default for AttestationConfig {
             provider: default_attestation_provider(),
             tpm_device: String::new(),
             sev_vcek: String::new(),
+            sev_fetch_vcek: false,
+            sev_crl: String::new(),
+            sev_require_crl: false,
+            tdx_collateral: String::new(),
+            tdx_fetch_collateral: false,
+            tdx_accepted_tcb_statuses: default_tdx_accepted_tcb_statuses(),
+            tdx_require_collateral: false,
+            allow_stale_collateral: false,
+            tee_cache_dir: default_tee_cache_dir(),
         }
     }
+}
+
+fn default_tdx_accepted_tcb_statuses() -> Vec<String> {
+    vec!["UpToDate".to_string()]
+}
+
+fn default_tee_cache_dir() -> String {
+    "./tee-cache".to_string()
 }
 
 fn default_attestation_provider() -> String {

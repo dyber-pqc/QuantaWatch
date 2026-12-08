@@ -65,8 +65,19 @@ enum Commands {
         /// code / jose, issuer URL for oidc; for image a `docker save` tarball, OCI layout dir, or registry
         /// ref (registry auth from QW_REGISTRY_AUTH="user:pass"); for binary
         /// and keystore a file or directory (keystore passwords are tried from
-        /// QW_KEYSTORE_PASSWORD).
+        /// QW_KEYSTORE_PASSWORD and the --keystore-password-* options).
         target: String,
+        /// Environment variable holding a candidate keystore password, tried on
+        /// PKCS#12 containers and JKS / JCEKS key entries in addition to
+        /// QW_KEYSTORE_PASSWORD; repeatable. The password itself is never
+        /// accepted on the command line (it would show in process listings and
+        /// shell history), and it is never printed or stored.
+        #[arg(long = "keystore-password-env", value_name = "VAR")]
+        keystore_password_env: Vec<String>,
+        /// File whose first line is a candidate keystore password (e.g. a
+        /// mounted secret); repeatable. Never printed or stored.
+        #[arg(long = "keystore-password-file", value_name = "PATH")]
+        keystore_password_file: Vec<PathBuf>,
     },
     /// Compute cryptographic posture score for a directory
     Posture {
@@ -184,6 +195,47 @@ enum Commands {
         /// pinned Intel SGX Root CA.
         #[arg(long)]
         tdx_chain: Option<PathBuf>,
+        /// AMD SEV-SNP: an AMD KDS CRL (`/vcek/v1/{Milan|Genoa|Turin}/crl`,
+        /// DER or PEM) to check the ASK / VCEK against; repeatable. Its
+        /// signature (by the pinned ARK) and freshness are verified
+        #[arg(long)]
+        sev_crl: Vec<PathBuf>,
+        /// AMD SEV-SNP: fail when no KDS CRL is available, instead of
+        /// reporting revocation as not checked
+        #[arg(long)]
+        sev_require_crl: bool,
+        /// AMD SEV-SNP: fetch this chip's VCEK from AMD KDS when the CBOM and
+        /// --sev-vcek do not supply one, and the product's KDS CRL when no
+        /// --sev-crl is given (network access; cached in --tee-cache)
+        #[arg(long)]
+        fetch_vcek: bool,
+        /// Intel TDX: Intel PCS collateral, a directory or file (repeatable):
+        /// TCB Info and TD QE Identity JSON, the TCB signing chain
+        /// (TCB-Info-Issuer-Chain), the PCK CRL and the Intel SGX Root CA
+        /// CRL. Signatures and freshness are verified against the pinned root
+        #[arg(long)]
+        tdx_collateral: Vec<PathBuf>,
+        /// Intel TDX: fetch the quote's collateral from Intel PCS v4 (TCB Info
+        /// for its FMSPC, TD QE Identity, PCK CRL, Root CA CRL; network
+        /// access; cached in --tee-cache)
+        #[arg(long)]
+        fetch_tdx_collateral: bool,
+        /// Intel TDX: TCB statuses to accept, comma-separated (default
+        /// UpToDate). Revoked never passes
+        #[arg(long, value_name = "STATUS,...")]
+        tdx_accept_tcb: Option<String>,
+        /// Intel TDX: fail when no collateral is available, instead of
+        /// reporting the TCB status as not evaluated
+        #[arg(long)]
+        tdx_require_collateral: bool,
+        /// Accept Intel collateral / AMD CRLs past their nextUpdate, with a
+        /// warning (default: stale collateral fails verification)
+        #[arg(long)]
+        allow_stale_collateral: bool,
+        /// Cache directory for fetched VCEKs, CRLs and Intel collateral
+        /// (default: the OS user cache directory)
+        #[arg(long)]
+        tee_cache: Option<PathBuf>,
     },
     /// Certify a gateway's TPM attestation key: verify the TPM's endorsement-key
     /// (EK) certificate against TPM vendor CAs, then prove with credential
@@ -997,8 +1049,17 @@ async fn async_main() -> Result<()> {
             println!("Keys written to: {}", output.display());
             println!("Fingerprint: {}", identity.fingerprint);
         }
-        Commands::Scan { kind, target } => {
-            let results = run_scan(&kind, &target).await?;
+        Commands::Scan {
+            kind,
+            target,
+            keystore_password_env,
+            keystore_password_file,
+        } => {
+            let passwords = KeystorePasswords {
+                env: keystore_password_env,
+                files: keystore_password_file,
+            };
+            let results = run_scan(&kind, &target, &passwords).await?;
             print_findings(&results);
         }
         Commands::Posture { path } => {
@@ -1416,6 +1477,15 @@ async fn async_main() -> Result<()> {
             sev_vcek,
             sev_chain,
             tdx_chain,
+            sev_crl,
+            sev_require_crl,
+            fetch_vcek,
+            tdx_collateral,
+            fetch_tdx_collateral,
+            tdx_accept_tcb,
+            tdx_require_collateral,
+            allow_stale_collateral,
+            tee_cache,
             public_key,
             fingerprint,
         } => {
@@ -1427,11 +1497,21 @@ async fn async_main() -> Result<()> {
                 )),
                 None => None,
             };
-            let tee_opts = tee::options(
-                sev_vcek.as_deref(),
-                sev_chain.as_deref(),
-                tdx_chain.as_deref(),
-            )?;
+            let tee_args = tee::TeeArgs {
+                sev_vcek,
+                sev_chain,
+                sev_crl,
+                sev_require_crl,
+                fetch_vcek,
+                tdx_chain,
+                tdx_collateral,
+                fetch_tdx_collateral,
+                tdx_accept_tcb,
+                tdx_require_collateral,
+                allow_stale_collateral,
+                tee_cache,
+            };
+            let mut tee_opts = tee::options(&tee_args)?;
             let enrollment: Option<qw_tpm::TpmEnrollment> = match &enrollment {
                 Some(p) => {
                     let text = std::fs::read_to_string(p)?;
@@ -1566,6 +1646,7 @@ async fn async_main() -> Result<()> {
             // Confidential-computing evidence (providers nitro, sev-snp, tdx): bound
             // to SHA-256 of the same payload, and declared in the signed
             // measurements so it cannot be stripped or swapped.
+            let tee_fetched = tee::fetch_online(&att, &mut tee_opts, &tee_args).await?;
             let tee_result = tee::verify(&att, quote.as_bytes(), &tee_opts);
             let tee_ok = !matches!(tee_result, Some(Err(_)));
 
@@ -1667,6 +1748,9 @@ async fn async_main() -> Result<()> {
                 Some(Err(e)) => println!("  TPM quote:     INVALID — {e}"),
             }
             tee::print(&tee_result);
+            for n in &tee_fetched {
+                println!("  Fetched:       {n}");
+            }
             match (&enroll_result, &enrollment) {
                 (Some(Ok(())), Some(e)) => {
                     let c = &e.ek_certificate;
@@ -2071,9 +2155,35 @@ fn verify_model_cmd(
     Ok(v.outcome == verify::Outcome::Verified)
 }
 
+/// Extra keystore password sources from the command line (names and paths,
+/// never values).
+#[derive(Debug, Default)]
+struct KeystorePasswords {
+    env: Vec<String>,
+    files: Vec<PathBuf>,
+}
+
+impl KeystorePasswords {
+    /// Add these sources to the scanner configuration; QW_KEYSTORE_PASSWORD
+    /// stays first.
+    fn apply(&self, c: &mut qw_scanner::KeystoreScannerConfig) {
+        for e in &self.env {
+            if !c.password_env.contains(e) {
+                c.password_env.push(e.clone());
+            }
+        }
+        c.password_files
+            .extend(self.files.iter().map(|p| p.to_string_lossy().to_string()));
+    }
+}
+
 /// Run a single scan of the given kind against the target.
-async fn run_scan(kind: &str, target: &str) -> Result<Vec<qw_scanner::ScanResult>> {
-    let registry = all_scanners();
+async fn run_scan(
+    kind: &str,
+    target: &str,
+    passwords: &KeystorePasswords,
+) -> Result<Vec<qw_scanner::ScanResult>> {
+    let registry = scanners_with(|c| passwords.apply(&mut c.keystore));
     let scan_target = match kind {
         "tls" => qw_scanner::ScanTarget::tls(target),
         "deps" | "dependency" => qw_scanner::ScanTarget::dependency_file(target),
@@ -2339,4 +2449,50 @@ fn hardware_assess(
         println!();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_keystore_password_sources() {
+        let cli = Cli::try_parse_from([
+            "qw",
+            "scan",
+            "keystore",
+            "/etc/app",
+            "--keystore-password-env",
+            "APP_KS_PW",
+            "--keystore-password-env",
+            "QW_KEYSTORE_PASSWORD",
+            "--keystore-password-file",
+            "/run/secrets/ks",
+        ])
+        .unwrap();
+        let Commands::Scan {
+            keystore_password_env,
+            keystore_password_file,
+            ..
+        } = cli.command
+        else {
+            panic!("not a scan command");
+        };
+        let p = KeystorePasswords {
+            env: keystore_password_env,
+            files: keystore_password_file,
+        };
+        let mut c = qw_scanner::KeystoreScannerConfig {
+            password_env: vec!["QW_KEYSTORE_PASSWORD".to_string()],
+            ..Default::default()
+        };
+        p.apply(&mut c);
+        assert_eq!(c.password_env, vec!["QW_KEYSTORE_PASSWORD", "APP_KS_PW"]);
+        assert_eq!(c.password_files, vec!["/run/secrets/ks"]);
+        // No flag takes the password value itself.
+        assert!(
+            Cli::try_parse_from(["qw", "scan", "keystore", ".", "--keystore-password", "x"])
+                .is_err()
+        );
+    }
 }

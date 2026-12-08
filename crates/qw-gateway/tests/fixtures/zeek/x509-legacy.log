@@ -1,0 +1,10 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	x509
+#open	2026-11-02-09-00-00
+#fields	ts	id	certificate.version	certificate.serial	certificate.subject	certificate.issuer	certificate.not_valid_before	certificate.not_valid_after	certificate.key_alg	certificate.sig_alg	certificate.key_type	certificate.key_length	certificate.exponent	certificate.curve	san.dns	san.uri	san.email	san.ip	basic_constraints.ca	basic_constraints.path_len
+#types	time	string	count	string	string	string	time	time	string	string	string	count	string	string	vector[string]	vector[string]	vector[string]	vector[addr]	bool	count
+1793583600.020304	FgLeaf0001abcd	3	2B3C4D5E	CN=imap.example.com,O=Example Org,C=US	CN=Example Legacy CA,O=Example Org,C=US	1767225600.000000	1830297600.000000	id-ecPublicKey	ecdsa-with-SHA384	ecdsa	384	-	secp384r1	imap.example.com	-	-	-	F	-
+#close	2026-11-02-10-00-00

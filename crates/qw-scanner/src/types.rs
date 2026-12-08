@@ -695,9 +695,10 @@ impl Default for BinaryScannerConfig {
 }
 
 /// Keys and keystores at rest. Always registered; `enabled` gates the
-/// scheduled walk of `paths`. Passwords are only ever read from the named
-/// environment variables, tried against PKCS#12 / JKS containers, and never
-/// logged, stored, or echoed in findings.
+/// scheduled walk of `paths`. Passwords are only ever read at scan time from
+/// the named environment variables and password files, tried against PKCS#12
+/// containers and JKS / JCEKS private-key entries, and never logged, stored,
+/// or echoed in findings (a finding names only the env var or file).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KeystoreScannerConfig {
     #[serde(default)]
@@ -705,9 +706,14 @@ pub struct KeystoreScannerConfig {
     #[serde(default)]
     pub paths: Vec<String>,
     /// Names of environment variables whose values are candidate keystore
-    /// passwords (the empty password is always tried).
+    /// passwords (PKCS#12 also always tries the empty password).
     #[serde(default)]
     pub password_env: Vec<String>,
+    /// Files whose first line (line ending stripped) is a candidate keystore
+    /// password, e.g. a mounted Kubernetes / Docker secret. Files over 64 KiB
+    /// are ignored.
+    #[serde(default)]
+    pub password_files: Vec<String>,
 }
 
 /// AI/ML model artifacts at rest (the AI-BOM). Always registered; `enabled`
@@ -1264,13 +1270,18 @@ mod tests {
         // ...and the new sections parse.
         let c: ScannerConfig = serde_json::from_str(
             r#"{"image":{"enabled":true,"targets":["a.tar"],"allow_registry_pull":true},
-                "keystore":{"paths":["/etc/ssl"],"password_env":["P"]},
+                "keystore":{"paths":["/etc/ssl"],"password_env":["P"],
+                    "password_files":["/run/secrets/ks"]},
                 "code":{"regex_only":true}}"#,
         )
         .unwrap();
         assert!(c.image.allow_registry_pull);
         assert_eq!(c.image.max_file_bytes, 256 * 1024 * 1024);
         assert_eq!(c.keystore.password_env, vec!["P".to_string()]);
+        assert_eq!(
+            c.keystore.password_files,
+            vec!["/run/secrets/ks".to_string()]
+        );
         assert!(c.code.regex_only);
     }
 

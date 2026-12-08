@@ -1,7 +1,9 @@
 //! OS package databases inside images / root filesystems: Alpine `apk`
 //! (`lib/apk/db/installed`) and Debian/Ubuntu `dpkg` (`var/lib/dpkg/status`
-//! and distroless `var/lib/dpkg/status.d/*`). They give authoritative package
-//! versions for dynamically-linked crypto libraries.
+//! and distroless `var/lib/dpkg/status.d/*`); RPM databases are read by
+//! [`super::rpmdb`]. They give authoritative package versions for
+//! dynamically-linked crypto libraries; [`component_for_package`] maps the
+//! Alpine, Debian, RHEL/Fedora and SUSE package names alike.
 
 use crate::scanners::cryptolib::ids;
 
@@ -82,24 +84,62 @@ pub fn component_for_package(pkg: &str) -> Option<&'static str> {
             || p == "libssl"
             || starts("libcrypto1")
             || starts("libcrypto3")
-            || p == "libcrypto" =>
+            || p == "libcrypto"
+            // RPM spellings: SUSE libopenssl3 / libopenssl1_1 / openssl-3,
+            // Amazon Linux openssl11 / openssl3, RHEL compat-openssl1x.
+            || p == "libopenssl3"
+            || p == "libopenssl1_1"
+            || p == "libopenssl1_0_0"
+            || p == "openssl-3"
+            || p == "openssl-1_1"
+            || p == "openssl11"
+            || p == "openssl11-libs"
+            || p == "openssl3"
+            || p == "openssl3-libs"
+            || p == "compat-openssl10"
+            || p == "compat-openssl11" =>
         {
             ids::OPENSSL
         }
         _ if starts("libressl") => ids::LIBRESSL,
         _ if p == "gnutls" || starts("libgnutls30") || p == "gnutls-libs" => ids::GNUTLS,
-        _ if p == "nss" || p == "libnss3" => ids::NSS,
+        _ if p == "nss" || p == "libnss3" || p == "mozilla-nss" => ids::NSS,
         _ if starts("wolfssl") || starts("libwolfssl") => ids::WOLFSSL,
-        _ if p == "go" || (starts("golang-1.") && p.ends_with("-go")) => ids::GO,
-        _ if starts("openjdk") || starts("temurin-") => ids::JDK,
-        _ if p == "nodejs" => ids::NODE,
-        _ if p == "py3-cryptography" || p == "python3-cryptography" => ids::PY_CRYPTOGRAPHY,
-        _ if p == "py3-pycryptodome" || p == "python3-pycryptodome" => ids::PYCRYPTODOME,
+        _ if p == "go"
+            || p == "golang"
+            || p == "golang-bin"
+            || (starts("golang-1.") && p.ends_with("-go"))
+            || is_versioned(&p, "go1.") =>
+        {
+            ids::GO
+        }
+        _ if starts("openjdk")
+            || starts("temurin-")
+            || (starts("java-") && p.contains("openjdk")) =>
+        {
+            ids::JDK
+        }
+        _ if p == "nodejs" || is_versioned(&p, "nodejs") => ids::NODE,
+        _ if p == "py3-cryptography" || (starts("python") && p.ends_with("-cryptography")) => {
+            ids::PY_CRYPTOGRAPHY
+        }
+        _ if p == "py3-pycryptodome"
+            || (starts("python")
+                && (p.ends_with("-pycryptodome") || p.ends_with("-pycryptodomex"))) =>
+        {
+            ids::PYCRYPTODOME
+        }
         _ if p == "libbcprov-java" || p == "bouncycastle" => ids::BOUNCYCASTLE,
         _ if starts("liboqs") => ids::LIBOQS,
         _ if (starts("dotnet") || starts("aspnetcore")) && p.contains("runtime") => ids::DOTNET,
         _ => return None,
     })
+}
+
+/// `prefix` followed only by a version ("go1.22", "nodejs20").
+fn is_versioned(p: &str, prefix: &str) -> bool {
+    p.strip_prefix(prefix)
+        .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 #[cfg(test)]
@@ -136,5 +176,40 @@ mod tests {
         assert_eq!(component_for_package("libgnutls30t64"), Some(ids::GNUTLS));
         assert_eq!(component_for_package("golang-1.22-go"), Some(ids::GO));
         assert_eq!(component_for_package("busybox"), None);
+    }
+
+    #[test]
+    fn rpm_package_names() {
+        for (p, c) in [
+            ("openssl-libs", ids::OPENSSL),
+            ("libopenssl3", ids::OPENSSL),
+            ("libopenssl1_1", ids::OPENSSL),
+            ("openssl-3", ids::OPENSSL),
+            ("compat-openssl11", ids::OPENSSL),
+            ("gnutls", ids::GNUTLS),
+            ("libgnutls30", ids::GNUTLS),
+            ("mozilla-nss", ids::NSS),
+            ("golang", ids::GO),
+            ("go1.22", ids::GO),
+            ("java-21-openjdk-headless", ids::JDK),
+            ("nodejs20", ids::NODE),
+            ("python3-cryptography", ids::PY_CRYPTOGRAPHY),
+            ("python311-cryptography", ids::PY_CRYPTOGRAPHY),
+            ("python3-pycryptodomex", ids::PYCRYPTODOME),
+            ("dotnet-runtime-8.0", ids::DOTNET),
+        ] {
+            assert_eq!(component_for_package(p), Some(c), "{p}");
+        }
+        // The FIPS provider module is not the OpenSSL library release.
+        for p in [
+            "openssl-fips-provider",
+            "openssl-fips-provider-so",
+            "libopenssl-3-fips-provider",
+            "go-md2man",
+            "nodejs-docs",
+            "javapackages-filesystem",
+        ] {
+            assert_eq!(component_for_package(p), None, "{p}");
+        }
     }
 }

@@ -1,0 +1,11 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	x509
+#open	2026-11-02-08-00-00
+#fields	ts	fingerprint	certificate.version	certificate.serial	certificate.subject	certificate.issuer	certificate.not_valid_before	certificate.not_valid_after	certificate.key_alg	certificate.sig_alg	certificate.key_type	certificate.key_length	certificate.exponent	certificate.curve	san.dns	san.uri	san.email	san.ip	basic_constraints.ca	basic_constraints.path_len	host_cert	client_cert
+#types	time	string	count	string	string	string	time	time	string	string	string	count	string	string	vector[string]	vector[string]	vector[string]	vector[addr]	bool	count	bool	bool
+1793577602.561002	cec1eb53757a0a1d4d4c43d28c819bc9f7a4bd2ffd3b30d1e81460778cdbee8d	3	4F1A2B3C5D6E7F80	CN=legacy.example.com,O=Example Org,C=US	CN=Example Issuing CA R1,O=Example Org,C=US	1767225600.000000	1830297600.000000	rsaEncryption	sha256WithRSAEncryption	rsa	2048	65537	-	legacy.example.com,www.legacy.example.com	-	-	-	F	-	T	F
+1793577602.561002	2afeee4107b85b8b604687cefe639227e5b8fb7a59985fe8b2e78262fa659880	3	0A0B0C0D	CN=Example Issuing CA R1,O=Example Org,C=US	CN=Example Root CA,O=Example Org,C=US	1704067200.000000	2019686400.000000	rsaEncryption	sha384WithRSAEncryption	rsa	4096	65537	-	-	-	-	-	T	0	F	F
+#close	2026-11-02-09-00-00

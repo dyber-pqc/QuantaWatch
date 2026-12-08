@@ -325,7 +325,7 @@ pub fn build_attestor(
         },
         // AWS Nitro Enclaves / AMD SEV-SNP / Intel TDX (Linux; software
         // fallback). `crate::attest_tee::build_attestor_for` also passes the
-        // VCEK path.
+        // VCEK, CRL and Intel collateral settings.
         "nitro" | "sev-snp" | "tdx" => crate::attest_tee::build(provider, identity, ""),
         _ => Arc::new(SoftwareAttestor::new(identity)),
     }

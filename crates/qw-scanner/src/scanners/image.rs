@@ -7,6 +7,9 @@
 //! handed to the shared binary inspector, whiteouts and later-layer overwrites
 //! are applied so only files present in the final filesystem are reported,
 //! and the image config's `*_VERSION` env vars are used as weak hints.
+//! Candidate files include the OS package database (apk, dpkg, or RPM in any
+//! of its SQLite / Berkeley DB / NDB formats) and every installed npm
+//! package's `package.json` under `node_modules`.
 
 use crate::registry::{Scanner, ScannerError};
 use crate::scanners::binary::{self, inspect, inspect::Detection};
@@ -755,6 +758,65 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.metadata["component"] == "golang.org/x/crypto"));
+    }
+
+    /// SUSE-style image: an NDB rpmdb, then a later layer that upgrades
+    /// OpenSSL (rewriting the database) and installs an npm app whose
+    /// node-forge copy is later deleted by a whiteout.
+    #[test]
+    fn rpm_database_and_node_modules_across_layers() {
+        use crate::scanners::binary::rpmdb::testutil::{header, ndb};
+        let db1 = ndb(&[header(
+            "libopenssl1_1",
+            None,
+            "1.1.1w",
+            "150600.1",
+            "x86_64",
+        )]);
+        let db2 = ndb(&[
+            header("libopenssl3", None, "3.5.0", "150700.1.1", "x86_64"),
+            header("mozilla-nss", None, "3.112", "150700.1", "x86_64"),
+        ]);
+        let forge = br#"{"name":"node-forge","version":"1.3.1"}"#;
+        let jose = br#"{"name":"jsonwebtoken","version":"9.0.2"}"#;
+        let l1 = tar_of(&[
+            ("usr/lib/sysimage/rpm/Packages.db", &db1),
+            ("srv/app/node_modules/node-forge/package.json", forge),
+            ("srv/app/node_modules/jsonwebtoken/package.json", jose),
+        ]);
+        let l2 = tar_of(&[
+            ("usr/lib/sysimage/rpm/Packages.db", &db2),
+            ("srv/app/node_modules/.wh.node-forge", b""),
+        ]);
+        let manifest =
+            br#"[{"Config":"c.json","RepoTags":["suse/app:1"],"Layers":["1.tar","2.tar"]}]"#;
+        let outer = tar_of(&[
+            ("manifest.json", manifest),
+            ("c.json", &config()),
+            ("1.tar", &l1),
+            ("2.tar", &gz(&l2)),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("img.tar");
+        std::fs::write(&p, outer).unwrap();
+        let (_, dets) = scan_local(&p, 1 << 20).unwrap();
+        let has = |c: &str, v: &str| {
+            dets.iter()
+                .any(|d| d.component == c && d.version.as_deref() == Some(v))
+        };
+        assert!(has(ids::OPENSSL, "3.5.0"), "{dets:#?}");
+        assert!(has(ids::NSS, "3.112"));
+        assert!(!has(ids::OPENSSL, "1.1.1w"), "overwritten rpmdb");
+        assert!(has("npm:jsonwebtoken", "9.0.2"));
+        assert!(
+            !dets.iter().any(|d| d.component == "npm:node-forge"),
+            "whiteout removes the package"
+        );
+        let o = dets.iter().find(|d| d.component == ids::OPENSSL).unwrap();
+        assert_eq!(o.source, "rpm-db");
+        assert!(o
+            .extra
+            .contains(&("rpmdb_format".to_string(), "ndb".to_string())));
     }
 
     #[tokio::test]

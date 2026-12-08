@@ -10,12 +10,16 @@
 //! * `RSASSA-PSS` with SHA-384, MGF1-SHA-384 by an RSA issuer key of at least
 //!   2048 bits (the AMD ARK / ASK / ASVK and the VCEK / VLEK they issue).
 //!
-//! Anything else is rejected rather than skipped.
+//! Anything else is rejected rather than skipped. The same algorithms verify
+//! CRL signatures ([`verify_signature`] over a TBSCertList): Intel's PCK and
+//! root CA CRLs are ECDSA P-256 / SHA-256, AMD's KDS CRLs RSASSA-PSS /
+//! SHA-384.
 
 use sha2::{Digest, Sha256, Sha384};
 use x509_parser::der_parser::der::parse_der_sequence;
 use x509_parser::prelude::*;
 use x509_parser::signature_algorithm::SignatureAlgorithm;
+use x509_parser::x509::AlgorithmIdentifier;
 
 const OID_ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
 const OID_ECDSA_SHA384: &str = "1.2.840.10045.4.3.3";
@@ -175,16 +179,32 @@ pub(crate) fn verify_issued_by(
             subject_cn(child)
         ));
     }
-    let tbs = child.tbs_certificate.as_ref();
-    let sig = child.signature_value.data.as_ref();
+    verify_signature(
+        child.tbs_certificate.as_ref(),
+        &child.signature_algorithm,
+        child.signature_value.data.as_ref(),
+        issuer,
+        &format!("'{}'", subject_cn(child)),
+    )
+}
+
+/// Verify `sig` over `tbs` (a TBSCertificate or a TBSCertList) with algorithm
+/// `alg` under `issuer`'s public key. `what` names the signed object in
+/// errors.
+pub(crate) fn verify_signature(
+    tbs: &[u8],
+    alg: &AlgorithmIdentifier,
+    sig: &[u8],
+    issuer: &X509Certificate,
+    what: &str,
+) -> Result<(), String> {
     let bad = || {
         format!(
-            "signature on '{}' does not verify under '{}'",
-            subject_cn(child),
+            "signature on {what} does not verify under '{}'",
             subject_cn(issuer)
         )
     };
-    match child.signature_algorithm.algorithm.to_id_string().as_str() {
+    match alg.algorithm.to_id_string().as_str() {
         OID_ECDSA_SHA256 => {
             use p256::ecdsa::signature::Verifier;
             let key = p256_key(issuer)?;
@@ -198,32 +218,23 @@ pub(crate) fn verify_issued_by(
             key.verify(tbs, &sig).map_err(|_| bad())
         }
         OID_RSASSA_PSS => {
-            let params = match SignatureAlgorithm::try_from(&child.signature_algorithm) {
+            let params = match SignatureAlgorithm::try_from(alg) {
                 Ok(SignatureAlgorithm::RSASSA_PSS(p)) => p,
-                _ => {
-                    return Err(format!(
-                        "'{}': bad RSASSA-PSS parameters",
-                        subject_cn(child)
-                    ))
-                }
+                _ => return Err(format!("{what}: bad RSASSA-PSS parameters")),
             };
             if params.hash_algorithm_oid().to_id_string() != OID_SHA384 {
-                return Err(format!(
-                    "'{}': RSASSA-PSS hash is not SHA-384",
-                    subject_cn(child)
-                ));
+                return Err(format!("{what}: RSASSA-PSS hash is not SHA-384"));
             }
             let mgf = params
                 .mask_gen_algorithm()
-                .map_err(|_| format!("'{}': bad PSS mask generation", subject_cn(child)))?;
+                .map_err(|_| format!("{what}: bad PSS mask generation"))?;
             if mgf.mgf.to_id_string() != OID_MGF1 || mgf.hash.to_id_string() != OID_SHA384 {
                 return Err(format!(
-                    "'{}': RSASSA-PSS mask generation is not MGF1-SHA-384",
-                    subject_cn(child)
+                    "{what}: RSASSA-PSS mask generation is not MGF1-SHA-384"
                 ));
             }
             if params.trailer_field() != 1 {
-                return Err(format!("'{}': bad PSS trailer field", subject_cn(child)));
+                return Err(format!("{what}: bad PSS trailer field"));
             }
             let key = rsa_key(issuer)?;
             use rsa::signature::Verifier;
@@ -234,9 +245,16 @@ pub(crate) fn verify_issued_by(
             let sig = rsa::pss::Signature::try_from(sig).map_err(|_| bad())?;
             vk.verify(tbs, &sig).map_err(|_| bad())
         }
-        other => Err(format!(
-            "'{}': unsupported certificate signature algorithm {other}",
-            subject_cn(child)
-        )),
+        other => Err(format!("{what}: unsupported signature algorithm {other}")),
     }
+}
+
+/// A certificate's serial number: big-endian bytes without leading zeros.
+pub(crate) fn serial(c: &X509Certificate) -> Vec<u8> {
+    strip_zeros(c.tbs_certificate.raw_serial())
+}
+
+pub(crate) fn strip_zeros(b: &[u8]) -> Vec<u8> {
+    let s = b.iter().position(|x| *x != 0).unwrap_or(b.len());
+    b[s..].to_vec()
 }

@@ -43,6 +43,13 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 # Keystores at rest (PKCS#12 incl. PBES2 + legacy PBE).
 p12-keystore = "0.2"
+# JKS / JCEKS key-entry decryption (Sun KeyProtector: SHA-1 keystream;
+# JCEKS PBEWithMD5AndTripleDES). Already in the tree via p12-keystore.
+sha1 = "0.10"
+md-5 = "0.10"
+des = "0.8"
+cbc = { version = "0.1", features = ["block-padding"] }
+zeroize.workspace = true
 # Syntax-aware code analysis.
 tree-sitter = "0.27"
 tree-sitter-python = "0.25"

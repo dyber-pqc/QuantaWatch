@@ -2,7 +2,8 @@
 //! PKI:
 //!
 //! * [`passive_tls`] — passive TLS observation from Zeek `ssl.log`/`x509.log`
-//!   (JSON or TSV) and Suricata `eve.json` TLS events, via an admin upload
+//!   (JSON or TSV; the logged `curve` is the measured key-exchange group) and
+//!   Suricata `eve.json` TLS events (group inferred), via an admin upload
 //!   endpoint ([`passive_tls_api`]) or a file/directory-watch connector
 //!   ([`log_watch`], `connector_type: passive_tls`).
 //! * [`vault_pki`] — HashiCorp Vault PKI secrets engines: mounts, issuers (CA

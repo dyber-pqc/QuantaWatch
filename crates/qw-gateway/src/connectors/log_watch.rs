@@ -1,6 +1,12 @@
 //! `passive_tls` file/directory-watch connector: tails Zeek / Suricata logs on
 //! local disk and folds new TLS observations into the inventory.
 //!
+//! Zeek is the preferred source: its `ssl.log` `curve` column records the
+//! negotiated key-exchange group (including X25519MLKEM768 and the other
+//! hybrids), so those sessions are classified as *measured*. Suricata does
+//! not log the group; its sessions are *inferred* from the version, cipher
+//! suite and the client's offered groups (JA3), or left unknown.
+//!
 //! ```yaml
 //! connectors:
 //!   - name: dmz-zeek

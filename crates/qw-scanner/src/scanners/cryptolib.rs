@@ -136,6 +136,9 @@ pub mod ids {
 pub fn assess(component: &str, version: Option<&str>, today: NaiveDate) -> LibAssessment {
     let v = version.unwrap_or("");
     let has_v = !parse_version(v).is_empty();
+    if let Some(lib) = component.strip_prefix(NPM_PREFIX).and_then(npm_lib) {
+        return npm(lib, today);
+    }
     match component {
         ids::OPENSSL => openssl(v, has_v, today),
         ids::LIBRESSL => {
@@ -692,6 +695,227 @@ fn node(v: &str, has_v: bool, today: NaiveDate) -> LibAssessment {
     }
 }
 
+// ---- npm packages (node_modules) -------------------------------------------
+
+/// Component ids of npm packages are `npm:<package name>`.
+pub const NPM_PREFIX: &str = "npm:";
+
+/// The component id for an npm package name.
+pub fn npm_component(name: &str) -> String {
+    format!("{NPM_PREFIX}{name}")
+}
+
+/// What an npm crypto package is, as far as we have verified it.
+#[derive(Debug, Clone, Copy)]
+pub struct NpmLib {
+    pub name: &'static str,
+    pub pqc: PqcCapability,
+    pub detail: &'static str,
+    /// Hashes / MACs / KDFs / symmetric ciphers / password hashing only: no
+    /// public-key algorithm, so nothing for a quantum computer to break.
+    pub symmetric_only: bool,
+    /// Upstream declared the project discontinued, as of this date.
+    pub abandoned: Option<(i32, u32, u32)>,
+    pub citation: &'static str,
+}
+
+const fn npm_entry(
+    name: &'static str,
+    pqc: PqcCapability,
+    detail: &'static str,
+    citation: &'static str,
+) -> NpmLib {
+    NpmLib {
+        name,
+        pqc,
+        detail,
+        symmetric_only: false,
+        abandoned: None,
+        citation,
+    }
+}
+
+const fn npm_symmetric(name: &'static str, detail: &'static str, citation: &'static str) -> NpmLib {
+    NpmLib {
+        name,
+        pqc: PqcCapability::None,
+        detail,
+        symmetric_only: true,
+        abandoned: None,
+        citation,
+    }
+}
+
+/// npm crypto packages recognised in `node_modules`. Capability is only
+/// claimed where the project's own documentation shows it; libraries whose
+/// PQC status we could not verify are `Unknown`, not guessed.
+pub const NPM_LIBS: &[NpmLib] = &[
+    npm_entry(
+        "@noble/post-quantum",
+        PqcCapability::Available,
+        "ML-KEM (FIPS 203), ML-DSA (FIPS 204) and SLH-DSA (FIPS 205) in pure JavaScript",
+        "https://github.com/paulmillr/noble-post-quantum",
+    ),
+    npm_entry(
+        "@noble/curves",
+        PqcCapability::None,
+        "classical elliptic curves only (secp256k1, P-256/384/521, Ed25519/X25519, Ed448/X448, BLS); ML-KEM / ML-DSA live in @noble/post-quantum",
+        "https://github.com/paulmillr/noble-curves",
+    ),
+    npm_entry(
+        "@noble/ed25519",
+        PqcCapability::None,
+        "Ed25519 signatures only",
+        "https://github.com/paulmillr/noble-ed25519",
+    ),
+    npm_entry(
+        "@noble/secp256k1",
+        PqcCapability::None,
+        "secp256k1 ECDSA / Schnorr only",
+        "https://github.com/paulmillr/noble-secp256k1",
+    ),
+    npm_symmetric(
+        "@noble/hashes",
+        "hash functions, MACs and KDFs only (SHA-2, SHA-3, BLAKE, HMAC, HKDF, PBKDF2, scrypt, Argon2)",
+        "https://github.com/paulmillr/noble-hashes",
+    ),
+    npm_symmetric(
+        "@noble/ciphers",
+        "symmetric ciphers only (AES, ChaCha20-Poly1305, Salsa20)",
+        "https://github.com/paulmillr/noble-ciphers",
+    ),
+    npm_entry(
+        "node-forge",
+        PqcCapability::None,
+        "pure-JavaScript RSA, X.509, PKCS#7/#12 and TLS; no ML-KEM / ML-DSA",
+        "https://github.com/digitalbazaar/forge",
+    ),
+    npm_entry(
+        "jsonwebtoken",
+        PqcCapability::None,
+        "JWT with HS*/RS*/PS*/ES* algorithms; no ML-DSA",
+        "https://github.com/auth0/node-jsonwebtoken",
+    ),
+    npm_entry(
+        "jose",
+        PqcCapability::Unknown,
+        "JOSE/JWT library; recent 6.x releases document ML-DSA JWS, but the first supporting version is not verified here",
+        "https://github.com/panva/jose/releases",
+    ),
+    npm_entry(
+        "node-jose",
+        PqcCapability::None,
+        "JOSE with RSA / EC / symmetric keys",
+        "https://github.com/cisco/node-jose",
+    ),
+    npm_entry(
+        "jsrsasign",
+        PqcCapability::None,
+        "RSA / ECDSA / DSA signatures, X.509 and JWS",
+        "https://github.com/kjur/jsrsasign",
+    ),
+    npm_entry(
+        "tweetnacl",
+        PqcCapability::None,
+        "NaCl: Curve25519 box, Ed25519 signatures",
+        "https://github.com/dchest/tweetnacl-js",
+    ),
+    npm_entry(
+        "elliptic",
+        PqcCapability::None,
+        "elliptic-curve ECDSA / EdDSA / ECDH only",
+        "https://github.com/indutny/elliptic",
+    ),
+    npm_entry(
+        "node-rsa",
+        PqcCapability::None,
+        "RSA encryption and signatures only",
+        "https://github.com/rzcoder/node-rsa",
+    ),
+    npm_entry(
+        "sshpk",
+        PqcCapability::None,
+        "SSH / PEM key parsing and signatures (RSA, DSA, ECDSA, Ed25519)",
+        "https://github.com/TritonDataCenter/node-sshpk",
+    ),
+    npm_entry(
+        "openpgp",
+        PqcCapability::Unknown,
+        "OpenPGP.js; post-quantum (draft-ietf-openpgp-pqc) support not verified for this version",
+        "https://github.com/openpgpjs/openpgpjs",
+    ),
+    npm_entry(
+        "@peculiar/webcrypto",
+        PqcCapability::Unknown,
+        "WebCrypto polyfill over node:crypto; PQC algorithms not verified",
+        "https://github.com/PeculiarVentures/webcrypto",
+    ),
+    npm_entry(
+        "libsodium-wrappers",
+        PqcCapability::Unknown,
+        "libsodium (X25519, Ed25519, XChaCha20-Poly1305); PQC KEM support not verified for this version",
+        "https://github.com/jedisct1/libsodium.js",
+    ),
+    npm_entry(
+        "sodium-native",
+        PqcCapability::Unknown,
+        "libsodium bindings (X25519, Ed25519); PQC KEM support not verified for this version",
+        "https://github.com/sodium-friends/sodium-native",
+    ),
+    NpmLib {
+        name: "crypto-js",
+        pqc: PqcCapability::None,
+        detail: "symmetric ciphers, hashes, HMAC and PBKDF2 only; upstream states active development is discontinued",
+        symmetric_only: true,
+        // README: "Active development of CryptoJS has been discontinued";
+        // last release 4.2.0 (the CVE-2023-46233 PBKDF2 fix, 2023-10-25).
+        abandoned: Some((2023, 10, 25)),
+        citation: "https://github.com/brix/crypto-js ; https://github.com/advisories/GHSA-xwcq-pm8m-c4vf",
+    },
+    npm_symmetric(
+        "bcrypt",
+        "bcrypt password hashing",
+        "https://github.com/kelektiv/node.bcrypt.js",
+    ),
+    npm_symmetric(
+        "bcryptjs",
+        "bcrypt password hashing (pure JavaScript)",
+        "https://github.com/dcodeIO/bcrypt.js",
+    ),
+    npm_symmetric(
+        "argon2",
+        "Argon2 password hashing",
+        "https://github.com/ranisalt/node-argon2",
+    ),
+];
+
+/// Knowledge-base entry for an npm package name.
+pub fn npm_lib(name: &str) -> Option<&'static NpmLib> {
+    NPM_LIBS.iter().find(|l| l.name == name)
+}
+
+/// Is `component` an npm package with no public-key algorithms?
+pub fn is_symmetric_only(component: &str) -> bool {
+    component
+        .strip_prefix(NPM_PREFIX)
+        .and_then(npm_lib)
+        .is_some_and(|l| l.symmetric_only)
+}
+
+/// npm packages carry no "upgrade to version X" rule: where PQC is missing it
+/// is a different library, not a later release (see the binary scanner's
+/// remediation text).
+fn npm(lib: &NpmLib, today: NaiveDate) -> LibAssessment {
+    LibAssessment {
+        display: lib.name,
+        pqc: lib.pqc,
+        pqc_detail: lib.detail.into(),
+        upgrade_to: None,
+        eol: eol_if_past(lib.abandoned.map(|(y, m, d)| date(y, m, d)), today),
+        citation: lib.citation,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,6 +1014,26 @@ mod tests {
             assess(ids::CONSCRYPT, Some("2.5.2"), today()).pqc,
             PqcCapability::None
         );
+    }
+
+    #[test]
+    fn npm_packages() {
+        let a = |n: &str| assess(&npm_component(n), Some("1.0.0"), today());
+        assert_eq!(a("@noble/post-quantum").pqc, PqcCapability::Available);
+        assert_eq!(a("node-forge").pqc, PqcCapability::None);
+        assert_eq!(a("jose").pqc, PqcCapability::Unknown);
+        assert_eq!(a("crypto-js").eol, Some(date(2023, 10, 25)));
+        assert!(a("node-forge").eol.is_none());
+        assert!(is_symmetric_only("npm:@noble/hashes"));
+        assert!(!is_symmetric_only("npm:node-forge"));
+        assert!(!is_symmetric_only(ids::OPENSSL));
+        // Not in the table: the generic fallback, not an npm assessment.
+        assert_eq!(a("left-pad").display, "crypto library");
+        // Names are unique.
+        let mut names: Vec<_> = NPM_LIBS.iter().map(|l| l.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), NPM_LIBS.len());
     }
 
     #[test]

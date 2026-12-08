@@ -33,14 +33,20 @@
 //! 7. `REPORT_DATA` equals the expected 32-byte binding value followed by 32
 //!    zero bytes.
 //!
-//! **Not checked** (and reported as [`TcbStatus::NotEvaluated`] in every
-//! verdict): Intel PCS collateral, i.e. the TCB Info for the platform's FMSPC
-//! (whether the TDX module / CPU microcode / SEAM loader TCB is up to date or
-//! revoked), the QE Identity's TCB levels (whether the QE's `ISVSVN` is
-//! current), and the PCK / root CRLs. A quote from an out-of-date or revoked
-//! platform therefore still verifies. Fetch that collateral from Intel PCS
-//! (or a PCCS) with Intel's DCAP Quote Verification Library if TCB recency
-//! matters.
+//! [`verify_quote_with`] additionally evaluates **Intel PCS collateral**
+//! ([`crate::pcs`]): the TCB Info for the PCK certificate's FMSPC and the TD
+//! QE Identity (signatures chained to the pinned root), the PCK and Root CA
+//! CRLs (signatures, freshness, revocation of the PCK, its CA and the TCB
+//! signing certificate), and Intel's TCB-level algorithm over the PCK
+//! certificate's SGX TCB components and PCESVN, the quote's `TEE_TCB_SVN`
+//! and the TDX module identities. The verdict then carries the TCB status,
+//! advisory IDs and collateral dates, and a [`TcbPolicy`] decides which
+//! statuses pass (default: `UpToDate` only; `Revoked` never).
+//!
+//! Without collateral ([`verify_quote`], or no collateral supplied) none of
+//! that is checked and the verdict says so ([`TcbStatus::NotEvaluated`],
+//! [`NOT_EVALUATED`]): a quote from an out-of-date or revoked platform then
+//! still verifies.
 //!
 //! Layouts follow Intel's *Intel TDX DCAP Quoting Library API* (quote v4
 //! `Quote Header`, `TD Quote Body`, `ECDSA Quote Signature Data Structure`,
@@ -54,7 +60,14 @@ use p256::ecdsa::signature::Verifier;
 use x509_parser::der_parser::der::parse_der;
 use x509_parser::prelude::*;
 
+use crate::collateral::Collateral;
+use crate::pcs::{self, PlatformTcb};
+pub use crate::pcs::{TcbEvaluation, TcbPolicy, TcbStatus};
 use crate::x509;
+
+/// Subject CN of the certificate Intel signs TCB Info and QE Identity
+/// documents with (issued by the Intel SGX Root CA).
+pub const INTEL_TCB_SIGNING_CN: &str = "Intel SGX TCB Signing";
 
 /// The Intel SGX Root CA (`CN=Intel SGX Root CA`, ECDSA P-256), as published
 /// by Intel at
@@ -123,13 +136,18 @@ pub const TD_ATTR_PERFMON: u64 = 1 << 63;
 const SGX_ATTR_DEBUG: u8 = 0x02;
 
 const OID_SGX_EXTENSIONS: &str = "1.2.840.113741.1.13.1";
+const OID_SGX_TCB: &str = "1.2.840.113741.1.13.1.2";
 const OID_SGX_PCE_ID: &str = "1.2.840.113741.1.13.1.3";
 const OID_SGX_FMSPC: &str = "1.2.840.113741.1.13.1.4";
+/// Present only in multi-package (platform) PCK certificates.
+const OID_SGX_PLATFORM_INSTANCE_ID: &str = "1.2.840.113741.1.13.1.6";
 
-/// What the verifier does not evaluate; see the module documentation.
-pub const NOT_EVALUATED: &str = "TCB status not evaluated: Intel PCS collateral (TCB Info, QE \
-     Identity TCB levels) and the PCK / root CRLs were not checked, so an out-of-date or revoked \
-     platform still verifies";
+/// What a verdict without collateral does not evaluate; see the module
+/// documentation.
+pub const NOT_EVALUATED: &str = "TCB status not evaluated: no Intel PCS collateral was supplied \
+     (TCB Info, QE Identity, PCK and Root CA CRLs), so the platform's TCB level and the \
+     revocation of its PCK certificate were not checked and an out-of-date or revoked platform \
+     still verifies";
 
 fn decode_pin(h: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -150,6 +168,9 @@ pub struct TdxTrust {
     pub qe_mrsigner: [u8; 32],
     /// Required QE `ISVPRODID`.
     pub qe_isv_prod_id: u16,
+    /// Subject CN the TCB Info / QE Identity signing certificate must have
+    /// (it must also be issued by a pinned root).
+    pub tcb_signer_cn: String,
 }
 
 impl TdxTrust {
@@ -166,6 +187,7 @@ impl TdxTrust {
             certs,
             qe_mrsigner: decode_pin(INTEL_TD_QE_MRSIGNER),
             qe_isv_prod_id: INTEL_TD_QE_ISV_PROD_ID,
+            tcb_signer_cn: INTEL_TCB_SIGNING_CN.into(),
         }
     }
 
@@ -463,22 +485,6 @@ impl TdAttributes {
     }
 }
 
-/// Whether the platform's TCB was judged against Intel collateral.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TcbStatus {
-    /// TCB Info, QE Identity TCB levels and CRLs were not checked; see
-    /// [`NOT_EVALUATED`].
-    NotEvaluated,
-}
-
-impl TcbStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            TcbStatus::NotEvaluated => "not_evaluated",
-        }
-    }
-}
-
 /// What a successful verification established.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TdxVerdict {
@@ -492,6 +498,9 @@ pub struct TdxVerdict {
     /// The PCK certificate's FMSPC (selects the TCB Info to fetch from PCS).
     pub fmspc: Option<String>,
     pub pce_id: Option<String>,
+    /// `platform` or `processor`: which PCK CA (and PCK CRL) the PCK
+    /// certificate belongs to.
+    pub pck_ca: Option<&'static str>,
     pub mr_td: String,
     pub rtmr: [String; 4],
     pub mr_config_id: String,
@@ -513,9 +522,13 @@ pub struct TdxVerdict {
     pub qe_isv_prod_id: u16,
     pub qe_isv_svn: u16,
     pub attestation_key: String,
-    /// Always [`TcbStatus::NotEvaluated`]: this verifier does not use Intel
-    /// PCS collateral.
+    /// The TCB status the policy accepted, or [`TcbStatus::NotEvaluated`]
+    /// when no collateral was supplied.
     pub tcb_status: TcbStatus,
+    /// Details of the collateral evaluation, when there was one.
+    pub tcb: Option<TcbEvaluation>,
+    /// What this verdict did not evaluate.
+    pub not_evaluated: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -546,9 +559,13 @@ pub fn pck_chain_from_pem(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     Ok(out)
 }
 
-/// One value of Intel's SGX extension (`1.2.840.113741.1.13.1`), a SEQUENCE
-/// of (OID, value) pairs, when the value is an OCTET STRING.
-fn sgx_ext_octets(c: &X509Certificate, oid: &str) -> Option<Vec<u8>> {
+/// The (OID, value) entries of Intel's SGX extension
+/// (`1.2.840.113741.1.13.1`, a SEQUENCE of SEQUENCE { OID, value }), passed
+/// to `f` until it returns `Some`.
+fn sgx_ext_find<T>(
+    c: &X509Certificate,
+    f: impl Fn(&str, &x509_parser::der_parser::ber::BerObject) -> Option<T>,
+) -> Option<T> {
     let ext = c
         .iter_extensions()
         .find(|e| e.oid.to_id_string() == OID_SGX_EXTENSIONS)?;
@@ -557,33 +574,133 @@ fn sgx_ext_octets(c: &X509Certificate, oid: &str) -> Option<Vec<u8>> {
         let Ok(pair) = item.as_sequence() else {
             continue;
         };
-        if pair.len() == 2 && pair[0].as_oid().map(|o| o.to_id_string()).ok()? == oid {
-            return pair[1].as_slice().ok().map(<[u8]>::to_vec);
+        if pair.len() != 2 {
+            continue;
+        }
+        let Ok(oid) = pair[0].as_oid() else {
+            continue;
+        };
+        if let Some(v) = f(&oid.to_id_string(), &pair[1]) {
+            return Some(v);
         }
     }
     None
 }
 
+/// One value of Intel's SGX extension when the value is an OCTET STRING.
+fn sgx_ext_octets(c: &X509Certificate, oid: &str) -> Option<Vec<u8>> {
+    sgx_ext_find(c, |o, v| {
+        (o == oid)
+            .then(|| v.as_slice().ok().map(<[u8]>::to_vec))
+            .flatten()
+    })
+}
+
+/// The SGX TCB in a PCK certificate (`1.2.840.113741.1.13.1.2`): the 16
+/// component SVNs (`.2.1` .. `.2.16`) and the PCESVN (`.2.17`).
+pub fn pck_tcb(c: &X509Certificate) -> Option<([u8; 16], u16)> {
+    sgx_ext_find(c, |o, v| {
+        if o != OID_SGX_TCB {
+            return None;
+        }
+        let mut comps = [None; 16];
+        let mut pcesvn = None;
+        for e in v.as_sequence().ok()? {
+            let kv = e.as_sequence().ok()?;
+            if kv.len() != 2 {
+                return None;
+            }
+            let oid = kv[0].as_oid().ok()?.to_id_string();
+            let idx: usize = oid.strip_prefix("1.2.840.113741.1.13.1.2.")?.parse().ok()?;
+            match idx {
+                1..=16 => comps[idx - 1] = Some(u8::try_from(kv[1].as_u64().ok()?).ok()?),
+                17 => pcesvn = Some(u16::try_from(kv[1].as_u64().ok()?).ok()?),
+                _ => {}
+            }
+        }
+        let mut out = [0u8; 16];
+        for (o, c) in out.iter_mut().zip(comps) {
+            *o = c?;
+        }
+        Some((out, pcesvn?))
+    })
+}
+
+/// `platform` or `processor` from the PCK CA's name (Intel issues PCK
+/// certificates from the "Intel SGX PCK Platform CA" or "... Processor CA").
+fn pck_ca_kind(issuer_cn: &str) -> Option<&'static str> {
+    let l = issuer_cn.to_ascii_lowercase();
+    if l.contains("platform") {
+        Some("platform")
+    } else if l.contains("processor") {
+        Some("processor")
+    } else {
+        None
+    }
+}
+
+/// What a collateral fetcher needs from a quote, without verifying it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PckInfo {
+    /// Lower-case hex FMSPC.
+    pub fmspc: String,
+    /// `platform` or `processor`.
+    pub ca: &'static str,
+}
+
+/// The FMSPC and PCK CA kind of a quote's PCK certificate (unverified: only
+/// used to choose which collateral to fetch).
+pub fn pck_info(quote: &[u8]) -> Result<PckInfo, String> {
+    let q = parse_quote(quote)?;
+    if q.pck_cert_data_type != CERT_DATA_PCK_CHAIN {
+        return Err("the quote does not embed its PCK certificate chain".into());
+    }
+    let certs = pck_chain_from_pem(&q.pck_cert_data)?;
+    let pck = x509::parse(&certs[0]).map_err(|e| format!("PCK certificate: {e}"))?;
+    let fmspc = sgx_ext_octets(&pck, OID_SGX_FMSPC)
+        .filter(|f| f.len() == 6)
+        .ok_or("PCK certificate has no FMSPC")?;
+    let issuer_cn = pck
+        .issuer()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let ca = pck_ca_kind(&issuer_cn).ok_or_else(|| {
+        format!("PCK issuer '{issuer_cn}' is neither a Platform nor a Processor CA")
+    })?;
+    Ok(PckInfo {
+        fmspc: hex::encode(fmspc),
+        ca,
+    })
+}
+
+/// A path pinned root -> intermediate -> PCK: indices into the pool, the
+/// root fingerprint and the subject CNs.
+struct ChainPath {
+    root: usize,
+    inter: usize,
+    root_fingerprint: String,
+    names: Vec<String>,
+}
+
 /// Find a path pinned root -> intermediate -> `pck`, all valid at `at`.
 fn chain_to_pinned_root(
     pck: &X509Certificate,
-    pool_der: &[Vec<u8>],
+    pool: &[(&Vec<u8>, X509Certificate)],
     trust: &TdxTrust,
     at: i64,
-) -> Result<(String, Vec<String>), String> {
-    let pool = pool_der
-        .iter()
-        .filter_map(|d| x509::parse(d).ok().map(|c| (d, c)))
-        .collect::<Vec<_>>();
-    let roots: Vec<_> = pool
-        .iter()
-        .filter(|(d, _)| trust.root_sha256.contains(&x509::sha256(d)))
+) -> Result<ChainPath, String> {
+    let roots: Vec<usize> = (0..pool.len())
+        .filter(|i| trust.root_sha256.contains(&x509::sha256(pool[*i].0)))
         .collect();
     if roots.is_empty() {
         return Err("no pinned Intel SGX root CA is available to the verifier".into());
     }
     let mut errors = Vec::new();
-    for (root_der, root) in &roots {
+    for ri in roots {
+        let (root_der, root) = (&pool[ri].0, &pool[ri].1);
         if let Err(e) = x509::verify_issued_by(root, root)
             .and_then(|_| x509::require_ca(root, "Intel root CA"))
             .and_then(|_| x509::check_validity(root, at, "Intel root CA"))
@@ -591,7 +708,7 @@ fn chain_to_pinned_root(
             errors.push(e);
             continue;
         }
-        for (inter_der, inter) in &pool {
+        for (ii, (inter_der, inter)) in pool.iter().enumerate() {
             if inter_der == root_der || inter.issuer().as_raw() != root.subject().as_raw() {
                 continue;
             }
@@ -605,14 +722,16 @@ fn chain_to_pinned_root(
                 .and_then(|_| x509::check_validity(pck, at, "PCK certificate"));
             match r {
                 Ok(()) => {
-                    return Ok((
-                        hex::encode(x509::sha256(root_der)),
-                        vec![
+                    return Ok(ChainPath {
+                        root: ri,
+                        inter: ii,
+                        root_fingerprint: hex::encode(x509::sha256(root_der)),
+                        names: vec![
                             x509::subject_cn(root),
                             x509::subject_cn(inter),
                             x509::subject_cn(pck),
                         ],
-                    ))
+                    })
                 }
                 Err(e) => errors.push(e),
             }
@@ -636,12 +755,33 @@ fn p256_signature(rs: &[u8; 64], what: &str) -> Result<p256::ecdsa::Signature, S
 
 /// Verify a TDX quote offline and check that its `REPORT_DATA` =
 /// `expected_report_data || 0^32`. `at` (UNIX seconds) is when certificate
-/// validity is evaluated. See the module documentation for what is, and is
-/// not, checked.
+/// validity is evaluated. No Intel collateral is used: the verdict's TCB
+/// status is [`TcbStatus::NotEvaluated`]. See [`verify_quote_with`].
 pub fn verify_quote(
     quote: &[u8],
     expected_report_data: &[u8; 32],
     trust: &TdxTrust,
+    at: i64,
+) -> Result<TdxVerdict, String> {
+    verify_quote_with(
+        quote,
+        expected_report_data,
+        trust,
+        None,
+        &TcbPolicy::default(),
+        at,
+    )
+}
+
+/// [`verify_quote`], plus the platform's TCB evaluated against Intel
+/// `collateral` (when given) under `policy`; `at` is also when collateral
+/// freshness is judged. See the module documentation and [`crate::pcs`].
+pub fn verify_quote_with(
+    quote: &[u8],
+    expected_report_data: &[u8; 32],
+    trust: &TdxTrust,
+    collateral: Option<&Collateral>,
+    policy: &TcbPolicy,
     at: i64,
 ) -> Result<TdxVerdict, String> {
     let q = parse_quote(quote)?;
@@ -657,13 +797,17 @@ pub fn verify_quote(
     let mut certs = pck_chain_from_pem(&q.pck_cert_data)?;
     let pck_der = certs.remove(0);
     let pck = x509::parse(&pck_der).map_err(|e| format!("PCK certificate: {e}"))?;
-    let mut pool = trust.certs.clone();
+    let mut pool_der = trust.certs.clone();
     for c in certs {
-        if !pool.contains(&c) {
-            pool.push(c);
+        if !pool_der.contains(&c) {
+            pool_der.push(c);
         }
     }
-    let (root_fingerprint, chain) = chain_to_pinned_root(&pck, &pool, trust, at)?;
+    let pool: Vec<(&Vec<u8>, X509Certificate)> = pool_der
+        .iter()
+        .filter_map(|d| x509::parse(d).ok().map(|c| (d, c)))
+        .collect();
+    let path = chain_to_pinned_root(&pck, &pool, trust, at)?;
 
     // --- QE report, signed by the PCK ---
     let pck_key = x509::p256_key(&pck)?;
@@ -731,13 +875,88 @@ pub fn verify_quote(
     if attributes.migratable {
         warnings.push("TD is migratable".into());
     }
+
+    // --- Intel collateral: TCB level and revocation ---
+    let fmspc = sgx_ext_octets(&pck, OID_SGX_FMSPC);
+    let pce_id = sgx_ext_octets(&pck, OID_SGX_PCE_ID);
+    let pck_ca = pck_ca_kind(&x509::subject_cn(&pool[path.inter].1));
+    let collateral = collateral.filter(|c| !c.is_empty());
+    let (tcb, not_evaluated) = match collateral {
+        None if policy.require_collateral => {
+            return Err(format!(
+                "Intel TCB collateral is required by policy but none was supplied (FMSPC {}, \
+                 PCK {} CA)",
+                fmspc
+                    .as_deref()
+                    .map(hex::encode)
+                    .unwrap_or_else(|| "?".into()),
+                pck_ca.unwrap_or("?")
+            ))
+        }
+        None => (None, vec![NOT_EVALUATED.to_string()]),
+        Some(c) => {
+            let fmspc6: [u8; 6] = fmspc
+                .as_deref()
+                .and_then(|f| f.try_into().ok())
+                .ok_or("PCK certificate has no FMSPC: cannot select a TCB Info")?;
+            let pce2: [u8; 2] = pce_id
+                .as_deref()
+                .and_then(|f| f.try_into().ok())
+                .ok_or("PCK certificate has no PCE ID")?;
+            let (sgx_components, pce_svn) =
+                pck_tcb(&pck).ok_or("PCK certificate has no (well-formed) SGX TCB extension")?;
+            let platform = PlatformTcb {
+                fmspc: fmspc6,
+                pce_id: pce2,
+                sgx_components,
+                pce_svn,
+                tee_tcb_svn: b.tee_tcb_svn,
+                mrsigner_seam: b.mrsigner_seam,
+                seam_attributes: b.seam_attributes,
+            };
+            let chain = pcs::PckChain {
+                root: &pool[path.root].1,
+                pck_ca: &pool[path.inter].1,
+                pck: &pck,
+            };
+            let eval = pcs::evaluate(
+                c,
+                &trust.certs,
+                &trust.tcb_signer_cn,
+                &chain,
+                &platform,
+                &q.qe_report,
+                policy,
+                at,
+            )?;
+            let mut ne = eval.not_evaluated.clone();
+            if q.body_type == 3 {
+                ne.push(
+                    "TEE_TCB_SVN2 (TD 1.5) is reported but not used: TCB levels were matched \
+                     against TEE_TCB_SVN"
+                        .into(),
+                );
+            }
+            if sgx_ext_octets(&pck, OID_SGX_PLATFORM_INSTANCE_ID).is_some() {
+                ne.push(
+                    "multi-package platform PCK extensions (platform instance ID, \
+                     configuration) are not evaluated"
+                        .into(),
+                );
+            }
+            warnings.extend(eval.warnings.iter().cloned());
+            (Some(eval), ne)
+        }
+    };
+
     Ok(TdxVerdict {
         version: q.version,
         body: if q.body_type == 3 { "TD 1.5" } else { "TD 1.0" },
-        root_fingerprint,
-        chain,
-        fmspc: sgx_ext_octets(&pck, OID_SGX_FMSPC).map(hex::encode),
-        pce_id: sgx_ext_octets(&pck, OID_SGX_PCE_ID).map(hex::encode),
+        root_fingerprint: path.root_fingerprint,
+        chain: path.names,
+        fmspc: fmspc.map(hex::encode),
+        pce_id: pce_id.map(hex::encode),
+        pck_ca,
         mr_td: hex::encode(b.mr_td),
         rtmr: [
             hex::encode(b.rtmr[0]),
@@ -764,7 +983,9 @@ pub fn verify_quote(
         qe_isv_prod_id: q.qe_report.isv_prod_id,
         qe_isv_svn: q.qe_report.isv_svn,
         attestation_key: hex::encode(q.attestation_key),
-        tcb_status: TcbStatus::NotEvaluated,
+        tcb_status: tcb.as_ref().map_or(TcbStatus::NotEvaluated, |t| t.status),
+        tcb,
+        not_evaluated,
         warnings,
     })
 }

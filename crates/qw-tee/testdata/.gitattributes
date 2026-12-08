@@ -1,0 +1,5 @@
+# Byte-exact copies of what Intel PCS / AMD KDS served: never normalize.
+*.json -text
+*.pem  -text
+*.der  binary
+*.crl  binary

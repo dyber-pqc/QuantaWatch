@@ -3,6 +3,11 @@
 //! classify on the PQC status scale, and turn the result into inventory rows
 //! and findings — no packets sent.
 //!
+//! Key-exchange evidence is kept per server: a group Zeek logged in `curve`
+//! is *measured*; one derived from the protocol version, cipher suite or a
+//! client offer is *inferred* (`kx_measured` / `kx_inferred`, surfaced as the
+//! `kex_evidence` finding metadata).
+//!
 //! Memory is bounded: input is consumed as a byte stream split into lines
 //! (overlong lines are dropped, never buffered whole), the per-ingest byte
 //! budget, server table, certificate cache, per-server client set and
@@ -148,6 +153,13 @@ pub struct ServerSummary {
     pub groups: BTreeMap<String, u64>,
     /// Sessions whose key-exchange group could not be determined.
     pub kx_unknown: u64,
+    /// Sessions whose group the sensor logged itself (Zeek `ssl.log` `curve`):
+    /// measured on the wire.
+    pub kx_measured: u64,
+    /// Sessions whose key exchange was inferred rather than logged (TLS <= 1.2
+    /// by protocol, RSA/DHE from the cipher suite, or a client offer with no
+    /// PQ group).
+    pub kx_inferred: u64,
     /// Sessions whose client offered a PQ group / sessions with a known offer.
     pub client_pq_offers: u64,
     pub client_offers_seen: u64,
@@ -393,13 +405,14 @@ impl PassiveTlsIngest {
                     Value::String(String::new())
                 }
             } else if is_vec {
+                // Split first: a set separator inside an element is escaped.
                 Value::Array(
                     val.split(self.tsv.set_sep.as_str())
-                        .map(|s| Value::String(s.to_string()))
+                        .map(|s| Value::String(unescape_zeek(s)))
                         .collect(),
                 )
             } else {
-                Value::String(val.to_string())
+                Value::String(unescape_zeek(val))
             };
             m.insert(name.clone(), v);
         }
@@ -627,6 +640,7 @@ impl PassiveTlsIngest {
         let pre13 = o.version.as_deref().is_some_and(|v| {
             tp::classify_version(v) != PqcStatus::Unknown && !tp::version_can_be_pq(v)
         });
+        let measured = o.group.is_some();
         let group = o.group.clone().or_else(|| {
             if pre13 {
                 Some(
@@ -643,7 +657,14 @@ impl PassiveTlsIngest {
             }
         });
         match group {
-            Some(g) => bump(&mut s.groups, &g),
+            Some(g) => {
+                bump(&mut s.groups, &g);
+                if measured {
+                    s.kx_measured += 1;
+                } else {
+                    s.kx_inferred += 1;
+                }
+            }
             None => s.kx_unknown += 1,
         }
         if o.cert_ref.is_some() {
@@ -698,23 +719,30 @@ fn is_tls_port(p: u16) -> bool {
     )
 }
 
+/// Undo Zeek's ASCII-writer escaping (`#separator \x09` -> tab): separators
+/// inside values and non-printable / non-ASCII bytes are written as `\xNN`,
+/// so a UTF-8 subject arrives as `\xc3\xa9`. Decodes bytes, then UTF-8 (and
+/// never slices a `str` mid-character).
 fn unescape_zeek(s: &str) -> String {
-    // "#separator \x09" -> "\t"
-    let mut out = String::new();
+    if !s.contains("\\x") {
+        return s.to_string();
+    }
     let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' && i + 3 < b.len() && b[i + 1] == b'x' {
-            if let Ok(v) = u8::from_str_radix(&s[i + 2..i + 4], 16) {
-                out.push(v as char);
+            let hex = std::str::from_utf8(&b[i + 2..i + 4]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
                 i += 4;
                 continue;
             }
         }
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Look up `a.b.c` flat (Zeek JSON) or nested (`{"a":{"b":…}}`).
@@ -946,6 +974,19 @@ impl ServerSummary {
             .map(|(v, _)| v.clone())
     }
 
+    /// How the key-exchange groups were established: `measured` (every
+    /// session's group was logged by the sensor), `inferred` (derived from
+    /// the protocol version, cipher suite or client offer), `mixed`, or `none`
+    /// (no session's key exchange is known).
+    pub fn kex_evidence(&self) -> &'static str {
+        match (self.kx_measured > 0, self.kx_inferred > 0) {
+            (true, false) => "measured",
+            (false, true) => "inferred",
+            (true, true) => "mixed",
+            (false, false) => "none",
+        }
+    }
+
     /// Encode as asset tags (state that the next poll merges into).
     pub fn to_tags(&self, v: &Verdict) -> Vec<String> {
         let mut t = vec!["passive".to_string()];
@@ -968,6 +1009,9 @@ impl ServerSummary {
         if self.kx_unknown > 0 {
             t.push(format!("kx_unknown:{}", self.kx_unknown));
         }
+        t.push(format!("kx_measured:{}", self.kx_measured));
+        t.push(format!("kx_inferred:{}", self.kx_inferred));
+        t.push(format!("kex_evidence:{}", self.kex_evidence()));
         if self.client_offers_seen > 0 {
             t.push(format!(
                 "client_pq_offers:{}/{}",
@@ -1020,6 +1064,7 @@ impl ServerSummary {
         let mut cert = CertFacts::default();
         let mut have_cert = false;
         let mut have_server = false;
+        let mut have_provenance = false;
         for tag in tags {
             let Some((k, v)) = tag.split_once(':') else {
                 continue;
@@ -1058,6 +1103,14 @@ impl ServerSummary {
                     }
                 }
                 "kx_unknown" => s.kx_unknown = v.parse().unwrap_or(0),
+                "kx_measured" => {
+                    s.kx_measured = v.parse().unwrap_or(0);
+                    have_provenance = true;
+                }
+                "kx_inferred" => {
+                    s.kx_inferred = v.parse().unwrap_or(0);
+                    have_provenance = true;
+                }
                 "client_pq_offers" => {
                     if let Some((a, b)) = v.split_once('/') {
                         s.client_pq_offers = a.parse().unwrap_or(0);
@@ -1087,6 +1140,17 @@ impl ServerSummary {
         if !have_server {
             return None;
         }
+        if !have_provenance {
+            // Stored before measured/inferred was tracked: the inferred
+            // labels are synthetic, so the split follows from the names.
+            for (g, n) in &s.groups {
+                if tp::is_inferred_label(g) {
+                    s.kx_inferred += n;
+                } else {
+                    s.kx_measured += n;
+                }
+            }
+        }
         if have_cert {
             s.cert = Some(cert);
         }
@@ -1110,6 +1174,8 @@ impl ServerSummary {
         add(&mut self.ciphers, &newer.ciphers);
         add(&mut self.groups, &newer.groups);
         self.kx_unknown += newer.kx_unknown;
+        self.kx_measured += newer.kx_measured;
+        self.kx_inferred += newer.kx_inferred;
         self.client_pq_offers += newer.client_pq_offers;
         self.client_offers_seen += newer.client_offers_seen;
         self.connections += newer.connections;
@@ -1194,10 +1260,7 @@ pub fn to_findings(s: &ServerSummary, v: &Verdict, now: DateTime<Utc>) -> Vec<Fi
     };
     let remediation = match v.channel {
         PqcStatus::Hybrid | PqcStatus::PqcReady => None,
-        PqcStatus::Unknown => Some(
-            "Key exchange not observable from these logs (Suricata does not log the negotiated group). Use Zeek ssl.log or an active scan to confirm."
-                .to_string(),
-        ),
+        PqcStatus::Unknown => Some(unknown_kex_remediation(s)),
         _ if v.pq_share.unwrap_or(0) > 0 => Some(
             "The server already negotiates hybrid ML-KEM with some clients; upgrade the remaining clients (TLS 1.3 + X25519MLKEM768) so no session falls back to classical key exchange."
                 .to_string(),
@@ -1217,6 +1280,16 @@ pub fn to_findings(s: &ServerSummary, v: &Verdict, now: DateTime<Utc>) -> Vec<Fi
         ("clients".to_string(), s.clients.to_string()),
         ("key_exchange_groups".to_string(), groups.clone()),
         ("kex_pqc".to_string(), v.kex.to_string()),
+        ("kex_evidence".to_string(), s.kex_evidence().to_string()),
+        (
+            "kx_measured_sessions".to_string(),
+            s.kx_measured.to_string(),
+        ),
+        (
+            "kx_inferred_sessions".to_string(),
+            s.kx_inferred.to_string(),
+        ),
+        ("kx_unknown_sessions".to_string(), s.kx_unknown.to_string()),
     ]);
     if let Some(ver) = s.dominant_version() {
         meta.insert("tls_version".into(), ver);
@@ -1239,6 +1312,15 @@ pub fn to_findings(s: &ServerSummary, v: &Verdict, now: DateTime<Utc>) -> Vec<Fi
         s.clients,
         if groups.is_empty() { "not observed".to_string() } else { groups.clone() },
     );
+    match s.kex_evidence() {
+        "measured" => description.push_str(" Key-exchange groups measured: logged by the sensor for every session with a known group."),
+        "inferred" => description.push_str(" Key exchange inferred, not measured: the sensor did not log the negotiated group, so it was derived from the protocol version, cipher suite or client offer."),
+        "mixed" => description.push_str(&format!(
+            " Key exchange measured for {} session(s) and inferred for {}.",
+            s.kx_measured, s.kx_inferred
+        )),
+        _ => {}
+    }
     for r in &v.reasons {
         description.push(' ');
         description.push_str(r);
@@ -1328,6 +1410,21 @@ pub fn to_findings(s: &ServerSummary, v: &Verdict, now: DateTime<Utc>) -> Vec<Fi
         });
     }
     out
+}
+
+/// Advice when no session's key-exchange group is known, naming why for the
+/// sensors that produced the sessions.
+fn unknown_kex_remediation(s: &ServerSummary) -> String {
+    let zeek = s.sensors.contains("zeek");
+    let suricata = s.sensors.contains("suricata");
+    let why = match (zeek, suricata) {
+        (true, false) => "Zeek logged no `curve` for these sessions (a resumed TLS 1.3 session without a key share, or a group missing from an older Zeek's SSL::ec_curves table)",
+        (false, true) => "Suricata does not log the negotiated group",
+        _ => "the sensors did not log the negotiated group for these sessions",
+    };
+    format!(
+        "Key exchange not observable from these logs ({why}). Use Zeek ssl.log (its `curve` column records the negotiated group) or an active scan to confirm."
+    )
 }
 
 /// Convert summaries into asset rows + one scan result carrying the findings.
@@ -1675,5 +1772,227 @@ mod tests {
         assert!(parse_time("2024-12-02T12:00:00.123456Z").is_some());
         assert!(parse_time("2026-01-01T00:00:00").is_some());
         assert!(parse_time("garbage").is_none());
+    }
+
+    // --- Fixture files (tests/fixtures/zeek, see its README) ----------------
+
+    const FX_SSL: &str = include_str!("../../tests/fixtures/zeek/ssl.log");
+    const FX_X509: &str = include_str!("../../tests/fixtures/zeek/x509.log");
+    const FX_SSL_JSON: &str = include_str!("../../tests/fixtures/zeek/ssl-json.log");
+    const FX_X509_JSON: &str = include_str!("../../tests/fixtures/zeek/x509-json.log");
+    const FX_SSL_LEGACY: &str = include_str!("../../tests/fixtures/zeek/ssl-legacy.log");
+    const FX_X509_LEGACY: &str = include_str!("../../tests/fixtures/zeek/x509-legacy.log");
+
+    /// Ingest files as the watch connector does: one stream per file.
+    fn ingest_files(files: &[&str]) -> (Vec<ServerSummary>, ParseStats) {
+        let mut ing = PassiveTlsIngest::new(Limits::default());
+        for f in files {
+            ing.begin_stream(None);
+            ing.feed_bytes(f.as_bytes());
+            ing.flush();
+        }
+        let (s, _, st) = ing.finish();
+        (s, st)
+    }
+
+    #[test]
+    fn fixture_zeek_tsv_current_layout() {
+        let (s, st) = ingest_files(&[FX_SSL, FX_X509]);
+        assert_eq!(st.zeek_ssl, 5);
+        assert_eq!(st.zeek_x509, 2);
+        assert_eq!(st.skipped, 1, "failed handshake without version/cipher");
+        assert_eq!(s.len(), 4);
+
+        // TLS 1.3 + X25519MLKEM768, plus a resumed session with no curve.
+        let pq = find(&s, "192.0.2.10", 443);
+        assert_eq!(pq.sni.as_deref(), Some("pq.example.com"));
+        assert_eq!(pq.connections, 2);
+        assert_eq!(pq.clients, 1);
+        assert_eq!(pq.versions.get("TLS 1.3"), Some(&2));
+        assert_eq!(pq.ciphers.get("TLS_AES_128_GCM_SHA256"), Some(&2));
+        assert_eq!(pq.groups.get("X25519MLKEM768"), Some(&1));
+        assert_eq!((pq.kx_measured, pq.kx_inferred, pq.kx_unknown), (1, 0, 1));
+        assert_eq!(pq.kex_evidence(), "measured");
+        assert_eq!(pq.sensors.iter().collect::<Vec<_>>(), ["zeek"]);
+        let v = classify(pq);
+        assert_eq!(v.channel, PqcStatus::Hybrid);
+        assert!(v
+            .reasons
+            .iter()
+            .any(|r| r.contains("without an observable")));
+        let f = to_findings(pq, &v, Utc::now());
+        assert_eq!(f[0].metadata["kex_evidence"], "measured");
+        assert_eq!(f[0].metadata["kx_measured_sessions"], "1");
+        assert_eq!(f[0].metadata["kx_unknown_sessions"], "1");
+        assert!(f[0].description.contains("measured"));
+
+        // TLS 1.3 + plain x25519: classical, but measured.
+        let c13 = find(&s, "192.0.2.11", 443);
+        assert_eq!(c13.groups.get("x25519"), Some(&1));
+        assert_eq!(c13.kex_evidence(), "measured");
+        assert_eq!(c13.ciphers.get("TLS_AES_256_GCM_SHA384"), Some(&1));
+        assert_eq!(classify(c13).channel, PqcStatus::ClassicalSecure);
+
+        // TLS 1.2 ECDHE secp256r1 with its chain joined from x509.log.
+        let legacy = find(&s, "192.0.2.12", 443);
+        assert_eq!(legacy.sni.as_deref(), Some("legacy.example.com"));
+        assert_eq!(legacy.versions.get("TLS 1.2"), Some(&1));
+        assert_eq!(
+            legacy.ciphers.get("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+            Some(&1)
+        );
+        assert_eq!(legacy.groups.get("secp256r1"), Some(&1));
+        assert_eq!(legacy.kex_evidence(), "measured");
+        let cert = legacy.cert.as_ref().expect("leaf joined by fingerprint");
+        assert_eq!(cert.subject, "CN=legacy.example.com,O=Example Org,C=US");
+        assert_eq!(cert.issuer, "CN=Example Issuing CA R1,O=Example Org,C=US");
+        assert_eq!(cert.key_alg, "RSA");
+        assert_eq!(cert.key_bits, Some(2048));
+        assert!(!cert.is_ca, "the leaf, not the CA, describes the server");
+        assert_eq!(cert.not_after.unwrap().timestamp(), 1830297600);
+
+        // IPv6 + SecP256r1MLKEM768.
+        let v6 = find(&s, "2001:db8::20", 8443);
+        assert_eq!(v6.groups.get("SecP256r1MLKEM768"), Some(&1));
+        assert_eq!(classify(v6).channel, PqcStatus::Hybrid);
+        assert_eq!(v6.address(), "pq6.example.com@[2001:db8::20]:8443");
+    }
+
+    #[test]
+    fn fixture_zeek_json_older_sensor_and_inferred_kx() {
+        let (s, st) = ingest_files(&[FX_SSL_JSON, FX_X509_JSON]);
+        assert_eq!((st.zeek_ssl, st.zeek_x509, st.skipped), (4, 1, 0));
+
+        // An older Zeek logs the hybrid's codepoint: still measured.
+        let old = find(&s, "192.0.2.30", 443);
+        assert_eq!(old.groups.get("X25519MLKEM768"), Some(&1));
+        assert_eq!(old.kex_evidence(), "measured");
+        assert_eq!(classify(old).channel, PqcStatus::Hybrid);
+
+        let cnsa = find(&s, "192.0.2.31", 443);
+        assert_eq!(cnsa.groups.get("SecP384r1MLKEM1024"), Some(&1));
+        assert_eq!(classify(cnsa).kex, PqcStatus::Hybrid);
+
+        // Resumed TLS 1.2 with no curve: classical by protocol — inferred.
+        let resumed = find(&s, "192.0.2.32", 443);
+        assert_eq!(resumed.groups.get(KX_PRE13), Some(&1));
+        assert_eq!((resumed.kx_measured, resumed.kx_inferred), (0, 1));
+        assert_eq!(resumed.kex_evidence(), "inferred");
+        let v = classify(resumed);
+        assert_eq!(v.channel, PqcStatus::ClassicalSecure);
+        let f = to_findings(resumed, &v, Utc::now());
+        assert_eq!(f[0].metadata["kex_evidence"], "inferred");
+        assert!(f[0].description.contains("inferred, not measured"));
+
+        // RSA key transport (from the cipher suite) + the joined RSA-3072 leaf.
+        let rsa = find(&s, "192.0.2.33", 443);
+        assert_eq!(rsa.groups.get(tp::KX_RSA), Some(&1));
+        assert_eq!(rsa.kex_evidence(), "inferred");
+        let cert = rsa.cert.as_ref().unwrap();
+        assert_eq!(cert.key_bits, Some(3072));
+        assert_eq!(
+            cert.sig_alg,
+            qw_scanner::resolve_algorithm("sha256WithRSAEncryption")
+        );
+
+        // A later session to the same server with a logged curve -> mixed.
+        let extra = r#"{"ts":1793580010.0,"uid":"CJ5","id.orig_h":"198.51.100.35","id.orig_p":53010,"id.resp_h":"192.0.2.32","id.resp_p":443,"version":"TLSv12","cipher":"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256","curve":"x25519","server_name":"resume.example.com","resumed":false,"established":true}"#;
+        let (s, _) = ingest_files(&[FX_SSL_JSON, extra]);
+        let mixed = find(&s, "192.0.2.32", 443);
+        assert_eq!((mixed.kx_measured, mixed.kx_inferred), (1, 1));
+        assert_eq!(mixed.kex_evidence(), "mixed");
+    }
+
+    #[test]
+    fn fixture_zeek_pre_4_2_layout_joins_on_file_ids() {
+        let (s, st) = ingest_files(&[FX_SSL_LEGACY, FX_X509_LEGACY]);
+        assert_eq!((st.zeek_ssl, st.zeek_x509), (1, 1));
+        let imap = find(&s, "192.0.2.40", 993);
+        assert_eq!(imap.groups.get("secp384r1"), Some(&1));
+        assert_eq!(imap.kex_evidence(), "measured");
+        let cert = imap
+            .cert
+            .as_ref()
+            .expect("joined via cert_chain_fuids / x509 id");
+        assert_eq!(cert.key_alg, "ECDSA");
+        assert_eq!(cert.key_bits, Some(384));
+        assert_eq!(cert.curve.as_deref(), Some("secp384r1"));
+        assert!(
+            !cert.sig_alg.is_empty(),
+            "x509 facts replace the subject-only ones"
+        );
+    }
+
+    #[test]
+    fn provenance_tags_round_trip_and_old_rows_derive_it() {
+        let (s, _) = ingest_files(&[FX_SSL_JSON, FX_X509_JSON]);
+        let srv = find(&s, "192.0.2.32", 443).clone();
+        let tags = srv.to_tags(&classify(&srv));
+        assert!(tags.contains(&"kx_measured:0".to_string()));
+        assert!(tags.contains(&"kx_inferred:1".to_string()));
+        assert!(tags.contains(&"kex_evidence:inferred".to_string()));
+        let back = ServerSummary::from_tags(&tags).unwrap();
+        assert_eq!((back.kx_measured, back.kx_inferred), (0, 1));
+
+        // A row stored before provenance was tracked: split by label.
+        let old: Vec<String> = vec![
+            "server:192.0.2.9:443".into(),
+            "seen_group:X25519MLKEM768=3".into(),
+            format!("seen_group:{KX_PRE13}=2"),
+            "kx_unknown:1".into(),
+        ];
+        let mut prev = ServerSummary::from_tags(&old).unwrap();
+        assert_eq!((prev.kx_measured, prev.kx_inferred), (3, 2));
+        assert_eq!(prev.kex_evidence(), "mixed");
+        // Merging adds the newer window's counts.
+        prev.merge(&srv);
+        assert_eq!((prev.kx_measured, prev.kx_inferred), (3, 3));
+    }
+
+    #[test]
+    fn unknown_kex_remediation_names_the_sensor() {
+        // Only a resumed TLS 1.3 session (no curve): nothing known.
+        let line = r#"{"ts":1793577605.0,"uid":"C9","id.orig_h":"198.51.100.21","id.orig_p":1,"id.resp_h":"192.0.2.10","id.resp_p":443,"version":"TLSv13","cipher":"TLS_AES_128_GCM_SHA256","server_name":"pq.example.com","resumed":true,"established":true}"#;
+        let (s, _) = ingest(line);
+        let v = classify(&s[0]);
+        assert_eq!(v.channel, PqcStatus::Unknown);
+        assert_eq!(s[0].kex_evidence(), "none");
+        let f = to_findings(&s[0], &v, Utc::now());
+        let r = f[0].remediation.as_deref().unwrap();
+        assert!(r.contains("Zeek logged no `curve`"), "{r}");
+        assert!(!r.contains("Suricata"), "{r}");
+
+        let (s, _) = ingest(SURICATA_EVE);
+        let mut portal = find(&s, "10.9.1.1", 443).clone();
+        portal.groups.clear();
+        portal.kx_inferred = 0;
+        let v = classify(&portal);
+        let f = to_findings(&portal, &v, Utc::now());
+        assert!(f[0]
+            .remediation
+            .as_deref()
+            .unwrap()
+            .contains("Suricata does not log the negotiated group"));
+    }
+
+    #[test]
+    fn tsv_values_are_unescaped() {
+        let log = "#separator \\x09\n#set_separator\t,\n#empty_field\t(empty)\n#unset_field\t-\n#path\tx509\n\
+#fields\tts\tfingerprint\tcertificate.subject\tcertificate.issuer\tcertificate.key_type\tcertificate.key_length\tsan.dns\n\
+#types\ttime\tstring\tstring\tstring\tstring\tcount\tvector[string]\n\
+1793577600.0\tfpx\tCN=caf\\xc3\\xa9.example,O=A\\x09B\tCN=CA\trsa\t2048\ta\\x2cb.example,c.example\n\
+#path\tssl\n\
+#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tversion\tcipher\tcurve\tserver_name\tcert_chain_fps\n\
+#types\ttime\tstring\taddr\tport\taddr\tport\tstring\tstring\tstring\tstring\tvector[string]\n\
+1793577600.0\tC1\t198.51.100.1\t1\t192.0.2.1\t443\tTLSv12\tTLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256\tsecp256r1\tcaf\\xc3\\xa9.example\tfpx\n";
+        let (s, _) = ingest(log);
+        let srv = find(&s, "192.0.2.1", 443);
+        assert_eq!(srv.sni.as_deref(), Some("café.example"));
+        assert_eq!(srv.cert.as_ref().unwrap().subject, "CN=café.example,O=A\tB");
+        assert_eq!(
+            unescape_zeek("\\xzz\\x2"),
+            "\\xzz\\x2",
+            "malformed escapes pass through"
+        );
     }
 }

@@ -1,12 +1,13 @@
 //! Per-file crypto-library detection shared by the binary and image scanners.
 //!
 //! Input is one file (path inside the artifact + bytes); output is zero or
-//! more [`Detection`]s. Sources, strongest first: OS package databases,
+//! more [`Detection`]s. Sources, strongest first: OS package databases (apk,
+//! dpkg, rpm), installed npm packages (`node_modules/**/package.json`),
 //! embedded version strings, Go build info, .NET metadata, Java
 //! MANIFEST/pom.properties, Python dist-info, then sonames/import names.
 
-use super::{dotnet, goinfo, pkgdb, zipread};
-use crate::scanners::cryptolib::ids;
+use super::{dotnet, goinfo, pkgdb, rpmdb, zipread};
+use crate::scanners::cryptolib::{self, ids};
 use crate::scanners::fips::{self, FipsSignal};
 use regex::bytes::Regex;
 use std::sync::OnceLock;
@@ -18,7 +19,8 @@ pub struct Detection {
     pub version: Option<String>,
     /// Path inside the artifact.
     pub path: String,
-    /// Where the fact came from: "apk-db", "dpkg-db", "version-string",
+    /// Where the fact came from: "apk-db", "dpkg-db", "rpm-db", "package.json"
+    /// (node_modules), "version-string",
     /// "go-buildinfo", "dotnet-metadata", "deps.json", "pom.properties",
     /// "manifest", "dist-info", "soname", "jdk-release", "image-env", ...
     pub source: &'static str,
@@ -119,6 +121,37 @@ fn is_pkg_db(path: &str) -> bool {
     p == "lib/apk/db/installed"
         || p == "var/lib/dpkg/status"
         || (p.starts_with("var/lib/dpkg/status.d/") && !p.ends_with(".md5sums"))
+        || is_rpm_db(p)
+}
+
+/// RPM databases (`/var/lib/rpm`, `/usr/lib/sysimage/rpm`): `rpmdb.sqlite`
+/// (rpm >= 4.16), Berkeley DB `Packages`, NDB `Packages.db`. Lower-cased,
+/// `/`-separated path; a bare file name counts too (a walk rooted at the rpm
+/// directory). The content is sniffed before anything is parsed.
+fn is_rpm_db(lower: &str) -> bool {
+    let name = basename(lower);
+    let dir = &lower[..lower.len() - name.len()];
+    let parent_is_rpm = dir.is_empty() || dir.ends_with("rpm/");
+    name == "rpmdb.sqlite" || ((name == "packages" || name == "packages.db") && parent_is_rpm)
+}
+
+/// `package.json` at the root of an installed npm package:
+/// `node_modules/<name>/package.json` or `node_modules/@scope/<name>/package.json`
+/// at any nesting depth — which covers nested installs, workspaces' own
+/// `node_modules`, and pnpm's `node_modules/.pnpm/<id>/node_modules/<name>`
+/// store. Lower-cased, `/`-separated path.
+pub fn is_npm_package_json(lower: &str) -> bool {
+    let segs: Vec<&str> = lower.split('/').collect();
+    let n = segs.len();
+    if n < 3 || segs[n - 1] != "package.json" {
+        return false;
+    }
+    let pkg = segs[n - 2];
+    if pkg.is_empty() || pkg.starts_with('.') || pkg.starts_with('@') {
+        return false;
+    }
+    segs[n - 3] == "node_modules"
+        || (n >= 4 && segs[n - 3].starts_with('@') && segs[n - 4] == "node_modules")
 }
 
 /// Decide from the name alone whether a file is worth reading. Executables
@@ -128,6 +161,7 @@ pub fn wanted_by_name(path: &str) -> bool {
     let name = basename(&lower);
     is_pkg_db(&lower)
         || fips::is_config_path(&lower)
+        || is_npm_package_json(&lower)
         || [
             ".jar",
             ".war",
@@ -156,6 +190,9 @@ fn inspect_depth(path: &str, data: &[u8], out: &mut Vec<Detection>, depth: u8) {
     if is_pkg_db(&lower) {
         return package_db(path, &lower, data, out);
     }
+    if is_npm_package_json(&lower) {
+        return npm_package(path, data, out);
+    }
     if name == "release" {
         return jdk_release(path, data, out);
     }
@@ -180,6 +217,9 @@ fn inspect_depth(path: &str, data: &[u8], out: &mut Vec<Detection>, depth: u8) {
 }
 
 fn package_db(path: &str, lower: &str, data: &[u8], out: &mut Vec<Detection>) {
+    if is_rpm_db(lower.trim_start_matches(['.', '/'])) {
+        return rpm_db(path, data, out);
+    }
     let text = String::from_utf8_lossy(data);
     let (pkgs, source) = if lower.ends_with("apk/db/installed") {
         (pkgdb::parse_apk(&text), "apk-db")
@@ -212,6 +252,65 @@ fn fips_config(path: &str, data: &[u8], out: &mut Vec<Detection>) {
             .unwrap_or_else(|| fips::OS_POLICY_COMPONENT.to_string());
         out.push(Detection::new(&comp, None, path, "fips-config", "config").with_signal(&s));
     }
+}
+
+fn rpm_db(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    let Some((format, pkgs)) = rpmdb::parse(data) else {
+        return;
+    };
+    for p in pkgs {
+        let Some(c) = pkgdb::component_for_package(&p.name) else {
+            continue;
+        };
+        let mut d = Detection::new(
+            c,
+            Some(p.version.clone()),
+            &format!("{path}#{}", p.name),
+            "rpm-db",
+            "package",
+        )
+        .with("package", p.name.clone())
+        .with("package_evr", p.evr())
+        .with("rpmdb_format", format.as_str());
+        if let Some(a) = &p.arch {
+            d = d.with("package_arch", a.clone());
+        }
+        out.push(d);
+    }
+}
+
+/// Largest `package.json` read from `node_modules` (old npm releases embedded
+/// the README; anything bigger is not a real manifest).
+const MAX_PACKAGE_JSON: usize = 4 * 1024 * 1024;
+
+/// One installed npm package: its own `package.json` name and version. Only
+/// packages in the crypto knowledge base ([`cryptolib::npm_lib`]) become
+/// detections. The name comes from the manifest, not the directory, so an
+/// aliased install (`"x": "npm:node-forge@1"`) is still recognised.
+fn npm_package(path: &str, data: &[u8], out: &mut Vec<Detection>) {
+    if data.len() > MAX_PACKAGE_JSON {
+        return;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(data) else {
+        return;
+    };
+    let (Some(name), Some(version)) = (json["name"].as_str(), json["version"].as_str()) else {
+        return;
+    };
+    if cryptolib::npm_lib(name).is_none() {
+        return;
+    }
+    out.push(
+        Detection::new(
+            &cryptolib::npm_component(name),
+            Some(version.to_string()),
+            path,
+            "package.json",
+            "package",
+        )
+        .with("package", name)
+        .with("ecosystem", "npm"),
+    );
 }
 
 fn jdk_release(path: &str, data: &[u8], out: &mut Vec<Detection>) {

@@ -26,7 +26,8 @@
 //!   `[512..514] = "MLKEM512/768/1024"`, `[25497] = "X25519Kyber768Draft00"`);
 //!   codepoints a given Zeek build doesn't know are logged through the table's
 //!   `&default` as `unknown-<decimal>` (so an older sensor writes
-//!   `unknown-4588`). Both forms are recognised here.
+//!   `unknown-4588`). Both forms are recognised here. A group from this
+//!   column is recorded as *measured*; the labels below are *inferred*.
 //! * **Suricata** (8.0, `output-json-tls.c` + `rust/src/handshake.rs`) does
 //!   *not* log the negotiated group: `tls.server_handshake` carries only
 //!   `version`, the chosen `cipher` (numeric IANA id) and `exts`, and the
@@ -103,6 +104,12 @@ pub const KX_CLASSICAL_INFERRED: &str = "classical (client offered no PQ group)"
 /// TLS <= 1.2 session with no logged curve: the hybrid ML-KEM groups are
 /// TLS 1.3-only, so the key exchange was classical.
 pub const KX_PRE13: &str = "classical (TLS 1.2 or earlier)";
+
+/// Is this one of the synthetic labels above, i.e. a key exchange that was
+/// inferred rather than logged by the sensor?
+pub fn is_inferred_label(name: &str) -> bool {
+    matches!(name, KX_RSA | KX_DHE | KX_CLASSICAL_INFERRED | KX_PRE13)
+}
 
 /// Name for a group codepoint, if known.
 pub fn group_name(cp: u16) -> Option<&'static str> {
@@ -386,6 +393,52 @@ mod tests {
         assert_eq!(normalize_group("x25519_mlkem768"), "X25519MLKEM768");
         assert_eq!(normalize_group("unknown-65000"), "0xfde8");
         assert_eq!(normalize_group("-"), "");
+    }
+
+    #[test]
+    fn zeek_curve_names_map_to_group_vocabulary() {
+        // Names SSL::ec_curves writes for the groups we classify, plus the
+        // `unknown-<decimal>` fallback of a sensor that predates them.
+        for (zeek, ours, status) in [
+            ("x25519", "x25519", PqcStatus::ClassicalSecure),
+            ("x448", "x448", PqcStatus::ClassicalSecure),
+            ("secp256r1", "secp256r1", PqcStatus::ClassicalSecure),
+            ("secp384r1", "secp384r1", PqcStatus::ClassicalSecure),
+            ("secp521r1", "secp521r1", PqcStatus::ClassicalSecure),
+            ("ffdhe2048", "ffdhe2048", PqcStatus::ClassicalSecure),
+            ("X25519MLKEM768", "X25519MLKEM768", PqcStatus::Hybrid),
+            ("SecP256r1MLKEM768", "SecP256r1MLKEM768", PqcStatus::Hybrid),
+            (
+                "SecP384r1MLKEM1024",
+                "SecP384r1MLKEM1024",
+                PqcStatus::Hybrid,
+            ),
+            ("MLKEM512", "MLKEM512", PqcStatus::PqcReady),
+            ("MLKEM768", "MLKEM768", PqcStatus::PqcReady),
+            ("MLKEM1024", "MLKEM1024", PqcStatus::PqcReady),
+            (
+                "X25519Kyber768Draft00",
+                "X25519Kyber768Draft00",
+                PqcStatus::Hybrid,
+            ),
+            (
+                "SecP256r1Kyber768Draft00",
+                "SecP256r1Kyber768Draft00",
+                PqcStatus::Hybrid,
+            ),
+            ("unknown-4587", "SecP256r1MLKEM768", PqcStatus::Hybrid),
+            ("unknown-4588", "X25519MLKEM768", PqcStatus::Hybrid),
+            ("unknown-513", "MLKEM768", PqcStatus::PqcReady),
+            ("unknown-29", "x25519", PqcStatus::ClassicalSecure),
+        ] {
+            let g = normalize_group(zeek);
+            assert_eq!(g, ours, "{zeek}");
+            assert_eq!(classify_group(&g), status, "{zeek}");
+            assert!(!is_inferred_label(&g), "{zeek} is a measured group");
+        }
+        for l in [KX_RSA, KX_DHE, KX_PRE13, KX_CLASSICAL_INFERRED] {
+            assert!(is_inferred_label(l));
+        }
     }
 
     #[test]

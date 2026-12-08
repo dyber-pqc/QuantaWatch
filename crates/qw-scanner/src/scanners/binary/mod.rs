@@ -1,5 +1,6 @@
 //! Binary / archive scanner: walks a file or directory, inspects executables,
-//! shared objects, jars, wheels, nupkgs, package databases and runtime
+//! shared objects, jars, wheels, nupkgs, package databases (apk, dpkg, RPM),
+//! installed npm packages (`node_modules`) and runtime
 //! markers for crypto libraries, and classifies each (library, version) for
 //! PQC capability and end-of-life status (see [`super::cryptolib`]).
 //!
@@ -10,6 +11,7 @@ pub mod dotnet;
 pub mod goinfo;
 pub mod inspect;
 pub mod pkgdb;
+pub mod rpmdb;
 pub mod zipread;
 
 use crate::registry::{Scanner, ScannerError};
@@ -343,12 +345,23 @@ pub(crate) fn build_findings(
         } else {
             format!("{display_name} {ver}")
         };
+        let npm = g.component.starts_with(cryptolib::NPM_PREFIX);
+        let symmetric_only = cryptolib::is_symmetric_only(&g.component);
         let (category, severity, status, headline) = if let Some(eol) = a.eol {
             (
                 FindingCategory::VulnerableLibrary,
                 FindingSeverity::High,
                 PqcStatus::ClassicalWeak,
                 format!("End-of-life crypto library: {name} (support ended {eol})"),
+            )
+        } else if symmetric_only {
+            (
+                FindingCategory::ClassicalCrypto,
+                FindingSeverity::Info,
+                PqcStatus::ClassicalSecure,
+                format!(
+                    "Symmetric-only crypto library (no public-key algorithms to migrate): {name}"
+                ),
             )
         } else {
             match a.pqc {
@@ -384,7 +397,11 @@ pub(crate) fn build_findings(
                     FindingCategory::ClassicalCrypto,
                     FindingSeverity::Low,
                     PqcStatus::Unknown,
-                    format!("Crypto library (version unknown): {name}"),
+                    if ver.is_empty() {
+                        format!("Crypto library (version unknown): {name}")
+                    } else {
+                        format!("Crypto library (PQC support not verified): {name}")
+                    },
                 ),
             }
         };
@@ -431,6 +448,12 @@ pub(crate) fn build_findings(
             ));
         }
         let remediation = match (a.eol, a.upgrade_to) {
+            (Some(_), None) if npm => Some(format!(
+                "{display_name} is discontinued upstream and receives no fixes; replace it (node:crypto / WebCrypto, or a maintained library such as @noble/ciphers and @noble/hashes)."
+            )),
+            (None, None) if npm && a.pqc == PqcCapability::None && !symmetric_only => Some(format!(
+                "{display_name} has no post-quantum algorithms. Inventory what it signs or encrypts and plan migration of that public-key use to ML-KEM / ML-DSA (node:crypto on Node.js 24.7+, or @noble/post-quantum)."
+            )),
             (Some(_), Some(up)) => Some(format!(
                 "{display_name} {ver} is past end-of-life and receives no security fixes. Upgrade to a supported release; {up} or later also adds post-quantum (ML-KEM / ML-DSA) support."
             )),
@@ -558,6 +581,8 @@ fn is_known_component(c: &str) -> bool {
         ids::AWS_LC,
     ]
     .contains(&c)
+        || c.strip_prefix(cryptolib::NPM_PREFIX)
+            .is_some_and(|n| cryptolib::npm_lib(n).is_some())
 }
 
 fn go_module_assessment(g: &Group) -> cryptolib::LibAssessment {
@@ -882,5 +907,175 @@ mod tests {
 
         let missing = ScanTarget::binary("/definitely/not/here");
         assert!(s.scan(&missing).await.is_err());
+    }
+
+    fn write(root: &Path, rel: &str, data: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    fn pj(name: &str, version: &str) -> Vec<u8> {
+        format!(r#"{{"name":"{name}","version":"{version}","main":"index.js"}}"#).into_bytes()
+    }
+
+    /// node_modules layouts: flat, scoped, nested, a workspace package's own
+    /// node_modules, pnpm's .pnpm store, and an aliased install.
+    #[tokio::test]
+    async fn node_modules_layouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        write(
+            r,
+            "app/node_modules/node-forge/package.json",
+            &pj("node-forge", "1.3.1"),
+        );
+        // A package-internal manifest is not a package root.
+        write(
+            r,
+            "app/node_modules/node-forge/lib/package.json",
+            &pj("node-forge", "0.0.1"),
+        );
+        write(
+            r,
+            "app/node_modules/left-pad/package.json",
+            &pj("left-pad", "1.3.0"),
+        );
+        write(
+            r,
+            "app/node_modules/@noble/post-quantum/package.json",
+            &pj("@noble/post-quantum", "0.5.2"),
+        );
+        write(
+            r,
+            "app/node_modules/jsonwebtoken/node_modules/jws/package.json",
+            &pj("jws", "3.2.2"),
+        );
+        write(
+            r,
+            "app/node_modules/sshpk/node_modules/tweetnacl/package.json",
+            &pj("tweetnacl", "0.14.5"),
+        );
+        write(
+            r,
+            "app/packages/web/node_modules/crypto-js/package.json",
+            &pj("crypto-js", "4.2.0"),
+        );
+        write(
+            r,
+            "pn/node_modules/.pnpm/@noble+hashes@1.8.0/node_modules/@noble/hashes/package.json",
+            &pj("@noble/hashes", "1.8.0"),
+        );
+        // `"forge": "npm:node-forge@1.3.1"` installs under the alias.
+        write(
+            r,
+            "app/node_modules/forge/package.json",
+            &pj("node-forge", "1.3.1"),
+        );
+        write(r, "app/node_modules/broken/package.json", b"{not json");
+
+        let dets = scan_path(r, 1 << 20);
+        let npm: BTreeSet<(String, String)> = dets
+            .iter()
+            .filter(|d| d.source == "package.json")
+            .map(|d| (d.component.clone(), d.version.clone().unwrap()))
+            .collect();
+        let want: BTreeSet<(String, String)> = [
+            ("npm:node-forge", "1.3.1"),
+            ("npm:@noble/post-quantum", "0.5.2"),
+            ("npm:tweetnacl", "0.14.5"),
+            ("npm:crypto-js", "4.2.0"),
+            ("npm:@noble/hashes", "1.8.0"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(npm, want);
+        assert_eq!(
+            dets.iter()
+                .filter(|d| d.component == "npm:node-forge")
+                .count(),
+            2,
+            "real install and alias"
+        );
+
+        let f = build_findings(&dets, "app", "binary", "binary", &[], today());
+        let by = |c: &str| {
+            f.iter()
+                .find(|x| x.metadata["component"] == c)
+                .unwrap_or_else(|| panic!("{c}: {f:#?}"))
+        };
+        let forge = by("npm:node-forge");
+        assert!(matches!(forge.category, FindingCategory::MissingPqc));
+        assert_eq!(forge.metadata["path_count"], "2");
+        assert!(forge.remediation.as_deref().unwrap().contains("ML-KEM"));
+        let pq = by("npm:@noble/post-quantum");
+        assert_eq!(pq.metadata["pqc_capability"], "available");
+        let cj = by("npm:crypto-js");
+        assert!(matches!(cj.category, FindingCategory::VulnerableLibrary));
+        assert!(cj.remediation.as_deref().unwrap().contains("discontinued"));
+        let h = by("npm:@noble/hashes");
+        assert!(h.title.starts_with("Symmetric-only"));
+        assert_eq!(h.severity, FindingSeverity::Info);
+        assert_eq!(h.metadata["ecosystem"], "npm");
+    }
+
+    #[test]
+    fn npm_package_root_paths() {
+        use inspect::is_npm_package_json as is;
+        assert!(is("node_modules/jose/package.json"));
+        assert!(is("a/node_modules/@peculiar/webcrypto/package.json"));
+        assert!(is(
+            "node_modules/.pnpm/jose@6.0.0/node_modules/jose/package.json"
+        ));
+        assert!(!is("node_modules/jose/dist/package.json"));
+        assert!(!is("node_modules/@scope/package.json"));
+        assert!(!is("node_modules/.pnpm/package.json"));
+        assert!(!is("package.json"));
+        assert!(!is("src/package.json"));
+    }
+
+    /// A real RHEL/UBI 9 rpmdb.sqlite (tests/fixtures/rpmdb) in a root
+    /// filesystem walk: OpenSSL and GnuTLS come from the RPM records; the
+    /// FIPS provider package (3.0.7) is not mistaken for the library.
+    #[tokio::test]
+    async fn rpm_database_in_a_root_filesystem() {
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rpmdb/ubi9-minimal.rpmdb.sqlite.zst");
+        let raw = std::fs::read(fx).unwrap();
+        let mut db = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(raw.as_slice())
+            .unwrap()
+            .read_to_end(&mut db)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "var/lib/rpm/rpmdb.sqlite", &db);
+        // A same-named file outside an rpm directory is not read as one.
+        write(dir.path(), "srv/repo/Packages", b"Package: x\n");
+
+        let s = BinaryScanner::new(BinaryScannerConfig::default());
+        let r = s
+            .scan(&ScanTarget::binary(&dir.path().to_string_lossy()))
+            .await
+            .unwrap();
+        let o = r
+            .findings
+            .iter()
+            .find(|f| f.metadata["component"] == ids::OPENSSL)
+            .unwrap_or_else(|| panic!("{:#?}", r.findings));
+        assert_eq!(o.metadata["version"], "3.5.9");
+        assert_eq!(o.metadata["source"], "rpm-db");
+        assert_eq!(o.metadata["package"], "openssl-libs");
+        assert_eq!(o.metadata["package_evr"], "1:3.5.9-1.el9_9");
+        assert_eq!(o.metadata["rpmdb_format"], "sqlite");
+        assert_eq!(o.pqc_status, PqcStatus::Hybrid);
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.metadata["component"] == ids::GNUTLS && f.metadata["version"] == "3.8.10"));
+        assert!(!r
+            .findings
+            .iter()
+            .any(|f| f.metadata["component"] == ids::OPENSSL && f.metadata["version"] == "3.0.7"));
     }
 }

@@ -441,21 +441,19 @@ pub fn vcek_extensions(chip_id: &[u8; 64], tcb: u64) -> Vec<(&'static str, Vec<u
 /// A test ARK -> ASK -> VCEK hierarchy with the same shape (RSA-PSS/SHA-384
 /// CAs, P-384 VCEK with hwID and TCB extensions) as AMD's.
 pub fn amd_pki_with(vcek_ext: Vec<(&'static str, Vec<u8>)>) -> AmdPki {
+    amd_pki_named("ARK-Test", "SEV-Test", vcek_ext)
+}
+
+/// [`amd_pki_with`] with chosen ARK / ASK names (e.g. `ARK-Turin` to make the
+/// verifier treat the chain as Turin's).
+pub fn amd_pki_named(ark_cn: &str, ask_cn: &str, vcek_ext: Vec<(&'static str, Vec<u8>)>) -> AmdPki {
     let (ark_k, ask_k) = rsa_keys();
     let ark_k = TestKey::Rsa(Box::new(ark_k.clone()));
     let ask_k = TestKey::Rsa(Box::new(ask_k.clone()));
     let vcek_k = TestKey::ec();
-    let ark = issue(
-        &Spec::new("ARK-Test", "ARK-Test", true),
-        &ark_k.spki(),
-        &ark_k,
-    );
-    let ask = issue(
-        &Spec::new("SEV-Test", "ARK-Test", true),
-        &ask_k.spki(),
-        &ark_k,
-    );
-    let mut vs = Spec::new("SEV-VCEK", "SEV-Test", false);
+    let ark = issue(&Spec::new(ark_cn, ark_cn, true), &ark_k.spki(), &ark_k);
+    let ask = issue(&Spec::new(ask_cn, ark_cn, true), &ask_k.spki(), &ark_k);
+    let mut vs = Spec::new("SEV-VCEK", ask_cn, false);
     vs.extensions = vcek_ext;
     let vcek = issue(&vs, &vcek_k.spki(), &ask_k);
     AmdPki {
@@ -539,17 +537,47 @@ pub struct IntelPki {
     pub root: Vec<u8>,
     pub inter: Vec<u8>,
     pub pck: Vec<u8>,
+    /// The stand-in for the Intel SGX TCB Signing certificate.
+    pub tcb_signer: Vec<u8>,
     pub root_key: TestKey,
     pub inter_key: TestKey,
     pub pck_key: TestKey,
+    pub tcb_signer_key: TestKey,
 }
 
-/// Intel's SGX extension (`1.2.840.113741.1.13.1`) with PPID, PCE-ID, FMSPC
-/// and SGX-type entries, in the shape Intel's PCK certificates use.
+/// SGX TCB component SVNs in the test PCK certificate.
+pub const PCK_SGX_TCB: [u8; 16] = [4; 16];
+/// PCESVN in the test PCK certificate.
+pub const PCK_PCESVN: u16 = 11;
+/// `TEE_TCB_SVN` of test quotes: TDX module SVN 3, major version 3, then 3s.
+pub const TDX_TEE_TCB_SVN: [u8; 16] = [3; 16];
+/// Subject CN of the test TCB signing certificate.
+pub const TEST_TCB_SIGNER_CN: &str = "Test SGX TCB Signing";
+
+/// Intel's SGX extension (`1.2.840.113741.1.13.1`) with PPID, TCB, PCE-ID,
+/// FMSPC and SGX-type entries, in the shape Intel's PCK certificates use.
 pub fn sgx_extension(fmspc: &[u8; 6]) -> Vec<u8> {
+    sgx_extension_tcb(fmspc, &PCK_SGX_TCB, PCK_PCESVN)
+}
+
+/// [`sgx_extension`] with a chosen SGX TCB.
+pub fn sgx_extension_tcb(fmspc: &[u8; 6], comps: &[u8; 16], pcesvn: u16) -> Vec<u8> {
     let entry = |oid: &str, v: Vec<u8>| der::seq(&[der::oid(oid), v]);
+    let mut tcb: Vec<Vec<u8>> = comps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            entry(
+                &format!("1.2.840.113741.1.13.1.2.{}", i + 1),
+                der::int(*s as u64),
+            )
+        })
+        .collect();
+    tcb.push(entry("1.2.840.113741.1.13.1.2.17", der::int(pcesvn as u64)));
+    tcb.push(entry("1.2.840.113741.1.13.1.2.18", der::octets(comps)));
     der::seq(&[
         entry("1.2.840.113741.1.13.1.1", der::octets(&[0x99; 16])),
+        entry("1.2.840.113741.1.13.1.2", der::seq(&tcb)),
         entry("1.2.840.113741.1.13.1.3", der::octets(&[0x00, 0x00])),
         entry("1.2.840.113741.1.13.1.4", der::octets(fmspc)),
         entry("1.2.840.113741.1.13.1.5", der::tlv(0x0a, &[0])),
@@ -557,21 +585,31 @@ pub fn sgx_extension(fmspc: &[u8; 6]) -> Vec<u8> {
 }
 
 pub fn pck_spec() -> Spec<'static> {
+    pck_spec_tcb(&PCK_SGX_TCB, PCK_PCESVN)
+}
+
+/// A PCK certificate spec with a chosen SGX TCB.
+pub fn pck_spec_tcb(comps: &[u8; 16], pcesvn: u16) -> Spec<'static> {
     let mut s = Spec::new(
         "Test SGX PCK Certificate",
         "Test SGX PCK Platform CA",
         false,
     );
-    s.extensions = vec![("1.2.840.113741.1.13.1", sgx_extension(&TDX_FMSPC))];
+    s.extensions = vec![(
+        "1.2.840.113741.1.13.1",
+        sgx_extension_tcb(&TDX_FMSPC, comps, pcesvn),
+    )];
     s
 }
 
 /// A test root -> PCK Platform CA -> PCK hierarchy with the shape of Intel's
-/// (ECDSA P-256 / SHA-256 throughout, SGX extension on the PCK).
+/// (ECDSA P-256 / SHA-256 throughout, SGX extension on the PCK), plus a TCB
+/// signing certificate issued by the root.
 pub fn intel_pki() -> IntelPki {
     let root_k = TestKey::p256();
     let inter_k = TestKey::p256();
     let pck_k = TestKey::p256();
+    let signer_k = TestKey::p256();
     let root = issue(
         &Spec::new("Test SGX Root CA", "Test SGX Root CA", true),
         &root_k.spki(),
@@ -583,16 +621,189 @@ pub fn intel_pki() -> IntelPki {
         &root_k,
     );
     let pck = issue(&pck_spec(), &pck_k.spki(), &inter_k);
+    let tcb_signer = issue(
+        &Spec::new(TEST_TCB_SIGNER_CN, "Test SGX Root CA", false),
+        &signer_k.spki(),
+        &root_k,
+    );
     IntelPki {
         root,
         inter,
         pck,
+        tcb_signer,
         root_key: root_k,
         inter_key: inter_k,
         pck_key: pck_k,
+        tcb_signer_key: signer_k,
     }
 }
 
+/// The serial number of a DER certificate (big-endian, no leading zeros).
+pub fn cert_serial(der: &[u8]) -> Vec<u8> {
+    crate::x509::serial(&crate::x509::parse(der).expect("certificate"))
+}
+
+/// A v2 CRL issued by `issuer_cn`, signed by `key`, revoking `revoked`
+/// (certificate DERs), with a CRL number extension.
+pub fn crl(
+    issuer_cn: &str,
+    key: &TestKey,
+    this_update: i64,
+    next_update: i64,
+    revoked: &[&[u8]],
+) -> Vec<u8> {
+    let mut items = vec![
+        der::int(1),
+        key.sig_alg(),
+        name(issuer_cn),
+        der::time(this_update),
+        der::time(next_update),
+    ];
+    if !revoked.is_empty() {
+        items.push(der::seq(
+            &revoked
+                .iter()
+                .map(|c| der::seq(&[der::uint(&cert_serial(c)), der::time(this_update)]))
+                .collect::<Vec<_>>(),
+        ));
+    }
+    items.push(der::explicit(
+        0,
+        &der::seq(&[der::seq(&[
+            der::oid("2.5.29.20"),
+            der::octets(&der::int(7)),
+        ])]),
+    ));
+    let tbs = der::seq(&items);
+    let sig = key.sign_tbs(&tbs);
+    der::seq(&[tbs, key.sig_alg(), der::bits(&sig)])
+}
+
+/// A KDS-style CRL from the cached test ARK key (issuer `ark_cn`).
+pub fn amd_crl(ark_cn: &str, this_update: i64, next_update: i64, revoked: &[&[u8]]) -> Vec<u8> {
+    let ark = TestKey::Rsa(Box::new(rsa_keys().0.clone()));
+    crl(ark_cn, &ark, this_update, next_update, revoked)
+}
+
+fn ts(t: i64) -> String {
+    crate::time::format_rfc3339(t)
+}
+
+/// A TDX TCB Info v3 body for [`TDX_FMSPC`] with a `TDX_03` module identity
+/// and three platform levels: UpToDate (the test PCK's TCB),
+/// SWHardeningNeeded and OutOfDate.
+pub fn tdx_tcb_info_body(issue: i64, next_update: i64) -> serde_json::Value {
+    let comps = |s: [u16; 16]| {
+        s.iter()
+            .map(|v| serde_json::json!({"svn": v, "category": "BIOS", "type": "test"}))
+            .collect::<Vec<_>>()
+    };
+    let level = |sgx: u16, pce: u16, tdx: u16, status: &str, adv: &[&str]| {
+        let mut t = [tdx; 16];
+        t[0] = 0;
+        t[1] = 0;
+        serde_json::json!({
+            "tcb": {
+                "sgxtcbcomponents": comps([sgx; 16]),
+                "pcesvn": pce,
+                "tdxtcbcomponents": comps(t),
+            },
+            "tcbDate": "2026-01-01T00:00:00Z",
+            "tcbStatus": status,
+            "advisoryIDs": adv,
+        })
+    };
+    let zeros48 = "00".repeat(48);
+    serde_json::json!({
+        "id": "TDX",
+        "version": 3,
+        "issueDate": ts(issue),
+        "nextUpdate": ts(next_update),
+        "fmspc": hex::encode_upper(TDX_FMSPC),
+        "pceId": "0000",
+        "tcbType": 0,
+        "tcbEvaluationDataNumber": 20,
+        "tdxModule": {
+            "mrsigner": zeros48,
+            "attributes": "0000000000000000",
+            "attributesMask": "FFFFFFFFFFFFFFFF",
+        },
+        "tdxModuleIdentities": [{
+            "id": "TDX_03",
+            "mrsigner": zeros48,
+            "attributes": "0000000000000000",
+            "attributesMask": "FFFFFFFFFFFFFFFF",
+            "tcbLevels": [
+                {"tcb": {"isvsvn": 3}, "tcbDate": "2026-01-01T00:00:00Z", "tcbStatus": "UpToDate"},
+                {"tcb": {"isvsvn": 1}, "tcbDate": "2025-01-01T00:00:00Z", "tcbStatus": "OutOfDate",
+                 "advisoryIDs": ["INTEL-SA-TEST-MODULE"]},
+            ],
+        }],
+        "tcbLevels": [
+            level(4, 11, 3, "UpToDate", &[]),
+            level(3, 11, 3, "SWHardeningNeeded", &["INTEL-SA-TEST-1"]),
+            level(2, 10, 2, "OutOfDate", &["INTEL-SA-TEST-1", "INTEL-SA-TEST-2"]),
+        ],
+    })
+}
+
+/// A TD QE Identity v2 body for the stand-in QE (ISVSVN 4 is UpToDate, 2 is
+/// OutOfDate).
+pub fn tdx_qe_identity_body(issue: i64, next_update: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": "TD_QE",
+        "version": 2,
+        "issueDate": ts(issue),
+        "nextUpdate": ts(next_update),
+        "tcbEvaluationDataNumber": 20,
+        "miscselect": "00000000",
+        "miscselectMask": "FFFFFFFF",
+        "attributes": "11000000000000000000000000000000",
+        "attributesMask": "FBFFFFFFFFFFFFFF0000000000000000",
+        "mrsigner": hex::encode_upper(TEST_QE_MRSIGNER),
+        "isvprodid": 2,
+        "tcbLevels": [
+            {"tcb": {"isvsvn": 4}, "tcbDate": "2026-01-01T00:00:00Z", "tcbStatus": "UpToDate"},
+            {"tcb": {"isvsvn": 2}, "tcbDate": "2025-01-01T00:00:00Z", "tcbStatus": "OutOfDate",
+             "advisoryIDs": ["INTEL-SA-TEST-QE"]},
+        ],
+    })
+}
+
+/// `{"<member>":<body>,"signature":"<r||s hex>"}`, signed the way Intel PCS
+/// signs TCB Info / QE Identity documents (ECDSA P-256 over the body bytes).
+pub fn signed_doc(member: &str, body: &serde_json::Value, key: &TestKey) -> Vec<u8> {
+    let b = serde_json::to_string(body).unwrap();
+    let sig: p256::ecdsa::Signature = key.p256_key().sign(b.as_bytes());
+    format!(
+        "{{\"{member}\":{b},\"signature\":\"{}\"}}",
+        hex::encode(sig.to_bytes())
+    )
+    .into_bytes()
+}
+
+/// Complete, fresh Intel collateral for `pki` around `at`: TCB Info, QE
+/// Identity, TCB signing certificate, PCK CRL and Root CA CRL.
+pub fn intel_collateral(pki: &IntelPki, at: i64) -> crate::collateral::Collateral {
+    let (issue, next) = (at - 86_400, at + 29 * 86_400);
+    crate::collateral::Collateral {
+        tcb_infos: vec![signed_doc(
+            "tcbInfo",
+            &tdx_tcb_info_body(issue, next),
+            &pki.tcb_signer_key,
+        )],
+        qe_identities: vec![signed_doc(
+            "enclaveIdentity",
+            &tdx_qe_identity_body(issue, next),
+            &pki.tcb_signer_key,
+        )],
+        certs: vec![pki.tcb_signer.clone(), pki.root.clone()],
+        crls: vec![
+            crl("Test SGX PCK Platform CA", &pki.inter_key, issue, next, &[]),
+            crl("Test SGX Root CA", &pki.root_key, issue, next, &[]),
+        ],
+    }
+}
 fn pem(der: &[u8]) -> String {
     const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut b64 = String::new();
@@ -647,6 +858,10 @@ pub struct QuoteSpec {
     pub chain_pem: Option<Vec<u8>>,
     /// Type of the certification data nested in the QE report data.
     pub cert_data_type: u16,
+    /// `TEE_TCB_SVN` in the TD report body.
+    pub tee_tcb_svn: [u8; 16],
+    /// The QE report's `ISVSVN`.
+    pub qe_isv_svn: u16,
 }
 
 impl QuoteSpec {
@@ -665,6 +880,8 @@ impl QuoteSpec {
             qe_report_data: None,
             chain_pem: None,
             cert_data_type: crate::tdx::CERT_DATA_PCK_CHAIN,
+            tee_tcb_svn: TDX_TEE_TCB_SVN,
+            qe_isv_svn: 4,
         }
     }
 }
@@ -672,7 +889,7 @@ impl QuoteSpec {
 /// TD report body: TD 1.0, or TD 1.5 when `td15`.
 pub fn td_body(spec: &QuoteSpec, td15: bool) -> Vec<u8> {
     let mut b = Vec::new();
-    b.extend([0x03; 16]); // TEE_TCB_SVN
+    b.extend(spec.tee_tcb_svn); // TEE_TCB_SVN
     b.extend([0x5C; 48]); // MRSEAM
     b.extend([0x00; 48]); // MRSIGNERSEAM (Intel's SEAM module: zero)
     b.extend(0u64.to_le_bytes()); // SEAMATTRIBUTES
@@ -698,7 +915,7 @@ fn qe_report(spec: &QuoteSpec, report_data: &[u8; 64]) -> Vec<u8> {
     r[64..96].copy_from_slice(&[0xE1; 32]); // MRENCLAVE
     r[128..160].copy_from_slice(&spec.qe_mrsigner);
     r[256..258].copy_from_slice(&spec.qe_isv_prod_id.to_le_bytes());
-    r[258..260].copy_from_slice(&4u16.to_le_bytes()); // ISVSVN
+    r[258..260].copy_from_slice(&spec.qe_isv_svn.to_le_bytes()); // ISVSVN
     r[320..384].copy_from_slice(report_data);
     r
 }

@@ -22,19 +22,28 @@
 //! 4. the report signature over bytes `0x000..0x2A0` verifies under the
 //!    endorsement key;
 //! 5. `REPORT_DATA` equals the expected 32-byte binding value followed by 32
-//!    zero bytes.
+//!    zero bytes;
+//! 6. with a KDS CRL ([`verify_report_with`]): the CRL is issued and signed
+//!    (RSASSA-PSS / SHA-384) by the ARK the chain ended in, is fresh, and
+//!    lists neither the ASK/ASVK nor the VCEK/VLEK. A revoked certificate
+//!    always fails. Without a CRL the verdict says revocation was not
+//!    checked.
 //!
 //! Layouts follow AMD's *SEV Secure Nested Paging Firmware ABI Specification*
 //! (pub. 56860: `ATTESTATION_REPORT` structure, `TCB_VERSION`, guest policy, and
 //! the "ECDSA P-384 with SHA-384" signature format: R and S as 72-byte
 //! little-endian fields) and the *VCEK Certificate and KDS Interface
-//! Specification* (pub. 57230: certificate extensions, KDS URLs). Milan/Genoa
-//! `TCB_VERSION` layout only; Turin's differs and is not decoded.
+//! Specification* (pub. 57230: certificate extensions, KDS URLs, CRLs).
+//! `TCB_VERSION` is decoded per product: Milan and Genoa put the boot loader,
+//! TEE, SNP and microcode SPLs in bytes 0, 1, 6 and 7; Turin puts the FMC,
+//! boot loader, TEE and SNP SPLs in bytes 0..=3 and microcode in byte 7, and
+//! its VCEK `hwID` is the first 8 bytes of `CHIP_ID`.
 
 use p384::ecdsa::signature::Verifier;
 use x509_parser::der_parser::der::parse_der;
 use x509_parser::prelude::*;
 
+pub use crate::crl::CrlInfo;
 use crate::x509;
 
 pub const REPORT_LEN: usize = 0x4A0;
@@ -47,17 +56,20 @@ pub const SIGNED_LEN: usize = 0x2A0;
 pub const AMD_MILAN_CERT_CHAIN_PEM: &str = include_str!("../certs/amd_milan_cert_chain.crt");
 /// The same for Genoa: <https://kdsintf.amd.com/vcek/v1/Genoa/cert_chain>.
 pub const AMD_GENOA_CERT_CHAIN_PEM: &str = include_str!("../certs/amd_genoa_cert_chain.crt");
+/// The same for Turin: <https://kdsintf.amd.com/vcek/v1/Turin/cert_chain>.
+pub const AMD_TURIN_CERT_CHAIN_PEM: &str = include_str!("../certs/amd_turin_cert_chain.crt");
 
 /// SHA-256 fingerprints of the AMD Root Keys QuantaWatch trusts.
 ///
 /// AMD does not print ARK fingerprints in its documentation; these are the
 /// SHA-256 digests of the DER ARK certificates served by AMD's KDS over HTTPS
 /// at the `cert_chain` URLs above (KDS interface per AMD pub. 57230), retrieved
-/// 2026-12-02. Each ARK is self-signed (RSASSA-PSS/SHA-384, 4096-bit) and
-/// re-checked by the unit tests.
+/// 2026-12-02 (Milan, Genoa) and 2026-12-08 (Turin). Each ARK is self-signed
+/// (RSASSA-PSS/SHA-384, 4096-bit) and re-checked by the unit tests.
 /// * `ARK-Milan`: valid 2020-10-22 to 2045-10-22
 /// * `ARK-Genoa`: valid 2022-01-26 to 2047-01-26
-pub const AMD_ARK_SHA256: [(&str, &str); 2] = [
+/// * `ARK-Turin`: valid 2023-05-15 to 2048-05-15
+pub const AMD_ARK_SHA256: [(&str, &str); 3] = [
     (
         "ARK-Milan",
         "69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd",
@@ -66,12 +78,80 @@ pub const AMD_ARK_SHA256: [(&str, &str); 2] = [
         "ARK-Genoa",
         "4c6598d19c18719c5dfd4a7d335f674e5bfe1d8f800cea2cf270c10d103db2f1",
     ),
+    (
+        "ARK-Turin",
+        "1f084161a44bb6d93778a904877d4819cafa5d05ef4193b2ded9dd9c73dd3f6a",
+    ),
 ];
+
+/// The AMD EPYC product lines AMD KDS serves VCEKs for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Product {
+    Milan,
+    Genoa,
+    Turin,
+}
+
+impl Product {
+    pub const ALL: [Product; 3] = [Product::Milan, Product::Genoa, Product::Turin];
+
+    /// The KDS path component (`Milan`, `Genoa`, `Turin`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Product::Milan => "Milan",
+            Product::Genoa => "Genoa",
+            Product::Turin => "Turin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.as_str().eq_ignore_ascii_case(s.trim()))
+    }
+
+    /// The product of an ARK, from its CN (`ARK-Milan`, ...).
+    pub fn from_ark_cn(cn: &str) -> Option<Self> {
+        Self::parse(cn.strip_prefix("ARK-")?)
+    }
+}
+
+impl std::fmt::Display for Product {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The product a report comes from, from its CPUID family / model (report
+/// version 3 and later; `None` for older reports or unknown CPUs).
+pub fn product_from_report(r: &SnpReport) -> Option<Product> {
+    let (fam, model) = (r.cpuid_fam?, r.cpuid_mod?);
+    match (fam, model) {
+        (0x19, 0x00..=0x0F) => Some(Product::Milan),
+        (0x19, 0x10..=0x1F) | (0x19, 0xA0..=0xAF) => Some(Product::Genoa),
+        (0x1A, 0x00..=0x1F) | (0x1A, 0x90..=0xAF) => Some(Product::Turin),
+        _ => None,
+    }
+}
+
+/// The product of a VCEK/VLEK (DER), from its issuer's CN (`SEV-Milan`,
+/// `SEV-VLEK-Genoa`, ...). Unverified: only used to choose what to fetch.
+pub fn product_from_ek_cert(der: &[u8]) -> Option<Product> {
+    let c = x509::parse(der).ok()?;
+    let cn = c
+        .issuer()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())?
+        .to_string();
+    Product::parse(cn.rsplit('-').next()?)
+}
 
 const OID_BL_SPL: &str = "1.3.6.1.4.1.3704.1.3.1";
 const OID_TEE_SPL: &str = "1.3.6.1.4.1.3704.1.3.2";
 const OID_SNP_SPL: &str = "1.3.6.1.4.1.3704.1.3.3";
 const OID_UCODE_SPL: &str = "1.3.6.1.4.1.3704.1.3.8";
+const OID_FMC_SPL: &str = "1.3.6.1.4.1.3704.1.3.9";
 const OID_HW_ID: &str = "1.3.6.1.4.1.3704.1.4";
 
 /// Decode every certificate in a PEM (or concatenated PEM) buffer, or accept a
@@ -104,7 +184,7 @@ pub struct SevTrust {
 }
 
 impl SevTrust {
-    /// The pinned Milan and Genoa ARKs, with their ASKs.
+    /// The pinned Milan, Genoa and Turin ARKs, with their ASKs.
     pub fn amd() -> Self {
         let ark_sha256 = AMD_ARK_SHA256
             .iter()
@@ -115,7 +195,11 @@ impl SevTrust {
             })
             .collect();
         let mut certs = Vec::new();
-        for pem in [AMD_MILAN_CERT_CHAIN_PEM, AMD_GENOA_CERT_CHAIN_PEM] {
+        for pem in [
+            AMD_MILAN_CERT_CHAIN_PEM,
+            AMD_GENOA_CERT_CHAIN_PEM,
+            AMD_TURIN_CERT_CHAIN_PEM,
+        ] {
             certs.extend(certs_from_pem_or_der(pem.as_bytes()).expect("embedded AMD chain"));
         }
         Self { ark_sha256, certs }
@@ -138,9 +222,12 @@ impl Default for SevTrust {
     }
 }
 
-/// `TCB_VERSION` (Milan / Genoa layout).
+/// `TCB_VERSION`: the security patch levels (SPLs) of the firmware
+/// components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TcbVersion {
+    /// Turin only.
+    pub fmc: Option<u8>,
     pub boot_loader: u8,
     pub tee: u8,
     pub snp: u8,
@@ -149,9 +236,11 @@ pub struct TcbVersion {
 }
 
 impl TcbVersion {
+    /// Milan / Genoa layout.
     pub fn from_raw(raw: u64) -> Self {
         let b = raw.to_le_bytes();
         Self {
+            fmc: None,
             boot_loader: b[0],
             tee: b[1],
             snp: b[6],
@@ -159,10 +248,35 @@ impl TcbVersion {
             raw,
         }
     }
+
+    /// Turin layout: FMC, boot loader, TEE, SNP in bytes 0..=3, microcode in
+    /// byte 7.
+    pub fn from_raw_turin(raw: u64) -> Self {
+        let b = raw.to_le_bytes();
+        Self {
+            fmc: Some(b[0]),
+            boot_loader: b[1],
+            tee: b[2],
+            snp: b[3],
+            microcode: b[7],
+            raw,
+        }
+    }
+
+    /// The layout of `product`.
+    pub fn for_product(raw: u64, product: Product) -> Self {
+        match product {
+            Product::Turin => Self::from_raw_turin(raw),
+            Product::Milan | Product::Genoa => Self::from_raw(raw),
+        }
+    }
 }
 
 impl std::fmt::Display for TcbVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(fmc) = self.fmc {
+            write!(f, "fmc {fmc} ")?;
+        }
         write!(
             f,
             "bootloader {} tee {} snp {} microcode {}",
@@ -195,6 +309,10 @@ pub struct SnpReport {
     pub report_id: [u8; 32],
     pub report_id_ma: [u8; 32],
     pub reported_tcb: TcbVersion,
+    /// CPUID family / model / stepping, report version >= 3 only.
+    pub cpuid_fam: Option<u8>,
+    pub cpuid_mod: Option<u8>,
+    pub cpuid_step: Option<u8>,
     pub chip_id: [u8; 64],
     pub committed_tcb: TcbVersion,
     /// Firmware (major, minor, build), report version >= 3 only.
@@ -262,6 +380,9 @@ pub fn parse_report(b: &[u8]) -> Result<SnpReport, String> {
         report_id: arr(b, 0x140),
         report_id_ma: arr(b, 0x160),
         reported_tcb: TcbVersion::from_raw(u64_at(b, 0x180)),
+        cpuid_fam: ver3.then(|| b[0x188]),
+        cpuid_mod: ver3.then(|| b[0x189]),
+        cpuid_step: ver3.then(|| b[0x18A]),
         chip_id: arr(b, 0x1A0),
         committed_tcb: TcbVersion::from_raw(u64_at(b, 0x1E0)),
         current_version: if ver3 {
@@ -312,6 +433,8 @@ pub struct SevVerdict {
     pub signing_key: &'static str,
     /// Root the chain ended in, e.g. "ARK-Milan".
     pub product_root: String,
+    /// The product of that root, when it is one AMD KDS serves.
+    pub product: Option<Product>,
     pub ark_fingerprint: String,
     /// Subject CNs from the ARK down to the endorsement key.
     pub chain: Vec<String>,
@@ -333,20 +456,65 @@ pub struct SevVerdict {
     pub launch_tcb: TcbVersion,
     pub platform_info: u64,
     pub firmware_version: (u8, u8, u8),
+    /// The AMD KDS CRL the ASK/ASVK and VCEK/VLEK were checked against, or
+    /// `None` when revocation was not checked.
+    pub revocation: Option<CrlInfo>,
+    /// What this verdict did not evaluate.
+    pub not_evaluated: Vec<String>,
     pub warnings: Vec<String>,
 }
 
-/// The KDS URL a VCEK for this report can be fetched from (Milan / Genoa),
-/// per AMD pub. 57230.
+/// How SEV-SNP revocation is checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RevocationPolicy {
+    /// Fail when no CRL for the chain's ARK is available.
+    pub require_crl: bool,
+    /// Treat a CRL past its `nextUpdate` as a warning instead of a failure.
+    pub allow_stale_crl: bool,
+}
+
+/// What a verdict without a KDS CRL does not evaluate.
+pub const REVOCATION_NOT_CHECKED: &str = "revocation not checked: no AMD KDS CRL was supplied, \
+     so a revoked ASK/ASVK or VCEK/VLEK still verifies";
+
+/// AMD publishes no TCB status service for SEV-SNP: the verdict reports the
+/// TCB but nothing judges whether it is current.
+pub const TCB_NOT_JUDGED: &str = "the reported TCB (SPLs) is shown but not judged: no minimum \
+     TCB policy is applied";
+
+/// The KDS hardware id of a chip: the whole 64-byte `CHIP_ID` (Milan,
+/// Genoa) or its first 8 bytes (Turin), hex.
+pub fn kds_hwid(product: Product, r: &SnpReport) -> String {
+    match product {
+        Product::Turin => hex::encode(&r.chip_id[..8]),
+        Product::Milan | Product::Genoa => hex::encode(r.chip_id),
+    }
+}
+
+/// The KDS URL a VCEK for this report can be fetched from, per AMD pub.
+/// 57230. `product` is `Milan`, `Genoa` or `Turin`; Turin takes the 8-byte
+/// hardware id and an additional `fmcSPL`.
 pub fn kds_vcek_url(product: &str, r: &SnpReport) -> String {
+    let p = Product::parse(product).unwrap_or(Product::Milan);
+    let t = TcbVersion::for_product(r.reported_tcb.raw, p);
+    let fmc = match t.fmc {
+        Some(f) => format!("fmcSPL={f}&"),
+        None => String::new(),
+    };
     format!(
-        "https://kdsintf.amd.com/vcek/v1/{product}/{}?blSPL={}&teeSPL={}&snpSPL={}&ucodeSPL={}",
-        hex::encode(r.chip_id),
-        r.reported_tcb.boot_loader,
-        r.reported_tcb.tee,
-        r.reported_tcb.snp,
-        r.reported_tcb.microcode
+        "https://kdsintf.amd.com/vcek/v1/{}/{}?{fmc}blSPL={}&teeSPL={}&snpSPL={}&ucodeSPL={}",
+        p.as_str(),
+        kds_hwid(p, r),
+        t.boot_loader,
+        t.tee,
+        t.snp,
+        t.microcode
     )
+}
+
+/// The KDS URL of a product's CRL (issued by its ARK).
+pub fn kds_crl_url(product: Product) -> String {
+    format!("https://kdsintf.amd.com/vcek/v1/{}/crl", product.as_str())
 }
 
 /// An AMD extension's value: a DER INTEGER (SPLs) per pub. 57230, tolerating a
@@ -361,12 +529,13 @@ fn ext_int(c: &X509Certificate, oid: &str) -> Option<u64> {
     (ext.value.len() == 1).then(|| ext.value[0] as u64)
 }
 
-/// The VCEK `hwID` extension: 64 raw bytes, or a DER OCTET STRING of them.
+/// The VCEK `hwID` extension: raw bytes (64, or 8 on Turin), or a DER OCTET
+/// STRING of them.
 fn ext_hwid(c: &X509Certificate) -> Option<Vec<u8>> {
     let ext = c
         .iter_extensions()
         .find(|e| e.oid.to_id_string() == OID_HW_ID)?;
-    if ext.value.len() == 64 {
+    if ext.value.len() == 64 || ext.value.len() == 8 {
         return Some(ext.value.to_vec());
     }
     parse_der(ext.value)
@@ -374,26 +543,30 @@ fn ext_hwid(c: &X509Certificate) -> Option<Vec<u8>> {
         .and_then(|(_, o)| o.as_slice().ok().map(<[u8]>::to_vec))
 }
 
+/// A path pinned ARK -> intermediate -> endorsement key: indices into the
+/// pool, and the subject CNs.
+struct ArkPath {
+    ark: usize,
+    ask: usize,
+    names: Vec<String>,
+}
+
 /// Find a path pinned ARK -> intermediate -> `ek`, all valid at `at`.
 fn chain_to_pinned_ark(
     ek: &X509Certificate,
+    pool: &[(&Vec<u8>, X509Certificate)],
     trust: &SevTrust,
     at: i64,
-) -> Result<(String, String, Vec<String>), String> {
-    let pool = trust
-        .certs
-        .iter()
-        .filter_map(|d| x509::parse(d).ok().map(|c| (d, c)))
-        .collect::<Vec<_>>();
-    let arks: Vec<_> = pool
-        .iter()
-        .filter(|(d, _)| trust.ark_sha256.contains(&x509::sha256(d)))
+) -> Result<ArkPath, String> {
+    let arks: Vec<usize> = (0..pool.len())
+        .filter(|i| trust.ark_sha256.contains(&x509::sha256(pool[*i].0)))
         .collect();
     if arks.is_empty() {
         return Err("no pinned AMD root key (ARK) is available to the verifier".into());
     }
     let mut errors = Vec::new();
-    for (ark_der, ark) in &arks {
+    for ai in arks {
+        let (ark_der, ark) = (&pool[ai].0, &pool[ai].1);
         if let Err(e) = x509::verify_issued_by(ark, ark)
             .and_then(|_| x509::require_ca(ark, "ARK"))
             .and_then(|_| x509::check_validity(ark, at, "ARK"))
@@ -401,7 +574,7 @@ fn chain_to_pinned_ark(
             errors.push(e);
             continue;
         }
-        for (inter_der, inter) in &pool {
+        for (ii, (inter_der, inter)) in pool.iter().enumerate() {
             if inter_der == ark_der || inter.issuer().as_raw() != ark.subject().as_raw() {
                 continue;
             }
@@ -415,15 +588,15 @@ fn chain_to_pinned_ark(
                 .and_then(|_| x509::check_validity(ek, at, "endorsement key certificate"));
             match r {
                 Ok(()) => {
-                    return Ok((
-                        x509::subject_cn(ark),
-                        hex::encode(x509::sha256(ark_der)),
-                        vec![
+                    return Ok(ArkPath {
+                        ark: ai,
+                        ask: ii,
+                        names: vec![
                             x509::subject_cn(ark),
                             x509::subject_cn(inter),
                             x509::subject_cn(ek),
                         ],
-                    ))
+                    })
                 }
                 Err(e) => errors.push(e),
             }
@@ -443,7 +616,8 @@ fn chain_to_pinned_ark(
 
 /// Verify an SEV-SNP report offline against its VCEK/VLEK certificate (DER),
 /// and check that `REPORT_DATA` = `expected_report_data || 0^32`. `at` (UNIX
-/// seconds) is when certificate validity is evaluated.
+/// seconds) is when certificate validity is evaluated. Revocation is not
+/// checked; see [`verify_report_with`].
 pub fn verify_report(
     report: &[u8],
     ek_cert_der: &[u8],
@@ -451,7 +625,31 @@ pub fn verify_report(
     trust: &SevTrust,
     at: i64,
 ) -> Result<SevVerdict, String> {
-    let r = parse_report(report)?;
+    verify_report_with(
+        report,
+        ek_cert_der,
+        expected_report_data,
+        trust,
+        &[],
+        &RevocationPolicy::default(),
+        at,
+    )
+}
+
+/// [`verify_report`], plus revocation: `crls` (DER or PEM; any number, e.g.
+/// the KDS CRLs of several products) are searched for the one issued by the
+/// chain's ARK, which must verify, be fresh at `at`, and list neither the
+/// ASK/ASVK nor the VCEK/VLEK.
+pub fn verify_report_with(
+    report: &[u8],
+    ek_cert_der: &[u8],
+    expected_report_data: &[u8; 32],
+    trust: &SevTrust,
+    crls: &[Vec<u8>],
+    policy: &RevocationPolicy,
+    at: i64,
+) -> Result<SevVerdict, String> {
+    let mut r = parse_report(report)?;
     if r.signature_algo != 1 {
         return Err(format!(
             "report signature algorithm {} is not ECDSA P-384 with SHA-384",
@@ -470,22 +668,51 @@ pub fn verify_report(
 
     // --- certificate chain ---
     let ek = x509::parse(ek_cert_der).map_err(|e| format!("{signing_key}: {e}"))?;
-    let (product_root, ark_fingerprint, chain) = chain_to_pinned_ark(&ek, trust, at)?;
+    let pool: Vec<(&Vec<u8>, X509Certificate)> = trust
+        .certs
+        .iter()
+        .filter_map(|d| x509::parse(d).ok().map(|c| (d, c)))
+        .collect();
+    let path = chain_to_pinned_ark(&ek, &pool, trust, at)?;
+    let (ark_der, ark) = (&pool[path.ark].0, &pool[path.ark].1);
+    let ask = &pool[path.ask].1;
+    let product_root = x509::subject_cn(ark);
+    let product = Product::from_ark_cn(&product_root);
+    // Decode the TCBs in the layout of the product the chain belongs to.
+    if let Some(p) = product {
+        for t in [
+            &mut r.current_tcb,
+            &mut r.reported_tcb,
+            &mut r.committed_tcb,
+            &mut r.launch_tcb,
+        ] {
+            *t = TcbVersion::for_product(t.raw, p);
+        }
+    }
 
     // --- the certified key is the one this chip derives at this TCB ---
     if signing_key == "VCEK" {
         let hwid = ext_hwid(&ek).ok_or("VCEK certificate has no hwID extension")?;
-        if !r.mask_chip_key && r.chip_id.iter().any(|b| *b != 0) && hwid != r.chip_id {
+        let want: &[u8] = if hwid.len() == 8 {
+            &r.chip_id[..8]
+        } else {
+            &r.chip_id
+        };
+        if !r.mask_chip_key && r.chip_id.iter().any(|b| *b != 0) && hwid != want {
             return Err("VCEK hwID does not match the report's CHIP_ID".into());
         }
     }
     let tcb = r.reported_tcb;
-    for (oid, name, want) in [
+    let mut spls = vec![
         (OID_BL_SPL, "blSPL", tcb.boot_loader),
         (OID_TEE_SPL, "teeSPL", tcb.tee),
         (OID_SNP_SPL, "snpSPL", tcb.snp),
         (OID_UCODE_SPL, "ucodeSPL", tcb.microcode),
-    ] {
+    ];
+    if let Some(fmc) = tcb.fmc {
+        spls.push((OID_FMC_SPL, "fmcSPL", fmc));
+    }
+    for (oid, name, want) in spls {
         match ext_int(&ek, oid) {
             Some(v) if v == want as u64 => {}
             Some(v) => {
@@ -532,12 +759,82 @@ pub fn verify_report(
     if r.vmpl != 0 {
         warnings.push(format!("report requested at VMPL{}", r.vmpl));
     }
+
+    // --- revocation (AMD KDS CRL, issued by the ARK) ---
+    let mut not_evaluated = vec![TCB_NOT_JUDGED.to_string()];
+    let mut best: Option<crate::crl::VerifiedCrl> = None;
+    let mut crl_errors = Vec::new();
+    for c in crls {
+        let der = crate::crl::crl_der(c)?;
+        if crate::crl::issuer_raw(&der).as_deref() != Some(ark.subject().as_raw()) {
+            continue;
+        }
+        match crate::crl::verify_crl(&der, ark) {
+            Ok(v) => {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| v.info.this_update > b.info.this_update)
+                {
+                    best = Some(v);
+                }
+            }
+            Err(e) => crl_errors.push(e),
+        }
+    }
+    let revocation = match best {
+        Some(crl) => {
+            if let Err(e) = crate::crl::check_fresh(
+                &format!("the AMD KDS CRL of {product_root}"),
+                crl.info.this_update,
+                crl.info.next_update,
+                at,
+            ) {
+                if policy.allow_stale_crl {
+                    warnings.push(format!("{e} (allowed by policy)"));
+                } else {
+                    return Err(e);
+                }
+            }
+            if crl.revokes(ask) {
+                return Err(format!(
+                    "Revoked: '{}' (serial {}) is revoked by the AMD KDS CRL of {product_root}",
+                    x509::subject_cn(ask),
+                    hex::encode(x509::serial(ask))
+                ));
+            }
+            // The KDS CRL is issued by the ARK, so by X.509 rules it covers the
+            // certificates the ARK issues (ASK/ASVK). It is also searched for
+            // the endorsement key's serial in case AMD lists one there.
+            if crl.revokes(&ek) {
+                return Err(format!(
+                    "Revoked: the {signing_key} (serial {}) is listed in the AMD KDS CRL of \
+                     {product_root}",
+                    hex::encode(x509::serial(&ek))
+                ));
+            }
+            Some(crl.info)
+        }
+        None if !crl_errors.is_empty() => return Err(crl_errors.join("; ")),
+        None if policy.require_crl => {
+            return Err(format!(
+                "an AMD KDS CRL for {product_root} is required by policy but none was supplied \
+                 (fetch it from {})",
+                product.map(kds_crl_url).unwrap_or_else(|| "AMD KDS".into())
+            ))
+        }
+        None => {
+            not_evaluated.insert(0, REVOCATION_NOT_CHECKED.to_string());
+            None
+        }
+    };
+
     Ok(SevVerdict {
         version: r.version,
         signing_key,
         product_root,
-        ark_fingerprint,
-        chain,
+        product,
+        ark_fingerprint: hex::encode(x509::sha256(ark_der)),
+        chain: path.names,
         measurement: hex::encode(r.measurement),
         host_data: hex::encode(r.host_data),
         report_data: hex::encode(r.report_data),
@@ -556,6 +853,8 @@ pub fn verify_report(
         launch_tcb: r.launch_tcb,
         platform_info: r.platform_info,
         firmware_version: r.current_version,
+        revocation,
+        not_evaluated,
         warnings,
     })
 }
