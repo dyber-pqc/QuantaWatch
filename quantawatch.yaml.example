@@ -275,6 +275,23 @@ scanner:
       - "/srv/models"
       - "/home/ml/.cache/huggingface/hub"
     hash_max_bytes: 4294967296            # 4 GiB; 0 disables hashing
+    # Model-signature verification (OpenSSF model-signing / Sigstore bundles).
+    # Sigstore keyless signatures verify against the bundled public-good
+    # trusted root: Fulcio chain at a verified signing time (RFC 3161
+    # timestamp or Rekor signed entry timestamp), Rekor v1/v2 inclusion, CT SCT.
+    verify:
+      enabled: true
+      public_keys: []                     # PEM keys for `model_signing sign key`
+      ca_roots: []                        # PEM CA roots for `sign certificate`
+      crls: []                            # PEM/DER CRLs for those CAs; when set, a
+                                          # current CRL from the signer's issuer is
+                                          # required (Fulcio has no CRL)
+      # sigstore_trusted_root: "/etc/quantawatch/trusted_root.json"
+      sigstore_public_good: true
+      require_sct: true                   # false: an unverifiable SCT is only noted
+      identities: []                      # accepted signer SAN email / URI
+      issuers: []                         # accepted OIDC issuers
+      max_bytes: 68719476736              # 64 GiB of signed files; 0 = no limit
   # AI service endpoints: inference servers, vector DBs, MCP servers. Read-only
   # probes (version / model-list endpoints, an MCP initialize). host:port tries
   # HTTPS then HTTP; HTTPS endpoints get a hybrid-TLS canary handshake.

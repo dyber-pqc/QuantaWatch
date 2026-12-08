@@ -1940,6 +1940,15 @@ struct ModelTrustArgs {
     /// Hash at most this many bytes of the model's signed files (0 = no limit)
     #[arg(long = "model-max-bytes", value_name = "BYTES", default_value_t = 64 * 1024 * 1024 * 1024)]
     max_bytes: u64,
+    /// X.509 CRL (PEM or DER) for certificate-signed models; repeatable. A
+    /// current CRL from the signer's issuer is then required. Not used for
+    /// Sigstore: Fulcio certificates are short-lived and have no CRL
+    #[arg(long = "model-crl", value_name = "CRL")]
+    crls: Vec<PathBuf>,
+    /// Do not require a verified Certificate Transparency SCT in Sigstore
+    /// certificates (an unverifiable SCT is then only noted)
+    #[arg(long = "no-require-sct")]
+    no_require_sct: bool,
 }
 
 impl ModelTrustArgs {
@@ -1954,6 +1963,8 @@ impl ModelTrustArgs {
             identities: self.identities.clone(),
             issuers: self.issuers.clone(),
             max_bytes: self.max_bytes,
+            crls: self.crls.iter().map(s).collect(),
+            require_sct: !self.no_require_sct,
         }
     }
 }
@@ -1995,6 +2006,9 @@ fn verify_model_cmd(
             "issuer": v.issuer,
             "rekorLogIndex": v.log_index,
             "integratedTime": v.integrated_time,
+            "signingTime": v.signing_time,
+            "timeSources": v.time_sources,
+            "sctLog": v.sct_log,
             "filesChecked": v.files_checked,
             "modified": v.mismatched,
             "missing": v.missing,
@@ -2018,6 +2032,12 @@ fn verify_model_cmd(
         }
         if let Some(i) = v.log_index {
             println!("  Rekor:     log index {i}");
+        }
+        for t in &v.time_sources {
+            println!("  Time:      {t}");
+        }
+        if let Some(l) = &v.sct_log {
+            println!("  CT log:    {l} (SCT verified)");
         }
         println!("  Files:     {} checked", v.files_checked);
         for (label, list) in [

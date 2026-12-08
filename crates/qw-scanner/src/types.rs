@@ -734,6 +734,18 @@ pub struct ModelVerifyConfig {
     /// limit). Larger models are reported as unverifiable.
     #[serde(default = "default_model_verify_bytes")]
     pub max_bytes: u64,
+    /// X.509 CRL files (PEM or DER) for certificate-signed models (your own
+    /// CA). When set, a current CRL from the signing certificate's issuer is
+    /// required and a revoked certificate fails verification. Sigstore
+    /// (Fulcio) certificates have no CRL: they are short-lived and checked at
+    /// the verified signing time.
+    #[serde(default)]
+    pub crls: Vec<String>,
+    /// Require a verified Certificate Transparency SCT in Sigstore
+    /// certificates (default true). When false, an SCT that cannot be
+    /// verified is only noted in the verdict.
+    #[serde(default = "default_true")]
+    pub require_sct: bool,
 }
 
 impl Default for ModelVerifyConfig {
@@ -747,6 +759,8 @@ impl Default for ModelVerifyConfig {
             identities: vec![],
             issuers: vec![],
             max_bytes: default_model_verify_bytes(),
+            crls: vec![],
+            require_sct: true,
         }
     }
 }

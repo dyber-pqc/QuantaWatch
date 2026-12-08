@@ -45,8 +45,11 @@
 //!   walker only reads opcodes.
 //! * A key- or certificate-signed model is not reported as verified unless
 //!   its public key or CA root is configured; it is `unverifiable`, with the
-//!   reason. The Fulcio certificate's SCT, RFC 3161 timestamps, Rekor v2
-//!   entries and revocation are not checked (see [`verify`]).
+//!   reason. Sigstore bundles need a verified signing time (RFC 3161
+//!   timestamp or Rekor v1 signed entry timestamp) and a verified CT SCT;
+//!   Rekor v1 and v2 entries are checked. Fulcio certificates have no CRL;
+//!   certificates from your own CA are checked against the CRLs you supply
+//!   (`ai_model.verify.crls`). See [`verify`].
 //!
 //! # Findings contract
 //!
