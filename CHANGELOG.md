@@ -63,6 +63,35 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.17] - 2026-12-09
+
+### Verified on real hardware and accounts
+
+- **AWS Nitro Enclaves:** an attestation document from a production
+  (non-debug) enclave on EC2 verified against the pinned AWS Nitro root with
+  no warnings; its PCR0 equals the image's build measurement. TPM, Nitro,
+  SEV-SNP and TDX have now all run on real hardware.
+- **Cloud load balancers:** AWS ALB listeners and CloudFront, an Azure
+  Application Gateway (uploaded and Key Vault listener certificates, a backend
+  trusted root) and GCP SSL policies with HTTPS and SSL proxies were
+  discovered and classified in real accounts (post-quantum and legacy TLS
+  policies told apart).
+
+### Added
+
+- `QW_LIVE_<AWS|AZURE|GCP>_EXPECT`: the live cloud check fails unless each
+  listed asset kind is found and classified.
+- Native-language evaluation of the prompt-injection classifier (Mosscap,
+  Japanese injection probes, Aya, ArsGuard, CheezOne, Hinglish; pinned by
+  revision and SHA-256) and `--evaluate` in the training script.
+
+### Changed
+
+- The classifier's model card, the README and the trust page report its much
+  lower recall on natively written Russian, Chinese and Japanese attacks. A
+  retrain on natively written training data was rejected (more false
+  positives); the shipped weights are unchanged.
+
 ## [0.1.16] - 2026-12-09
 
 ### Changed — packages

@@ -21,6 +21,31 @@ EC keys and a certificate) and GCP (a Cloud KMS key ring with a signing and
 an encryption key). The check fails if a provider returns no assets, or
 returns assets but classifies none of them.
 
+Load balancers and gateways were run against real resources on 2026-12-09
+(the `Live integrations` run of that day, all three providers passing):
+
+* **AWS:** an Application Load Balancer with two HTTPS listeners, one on
+  `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09` (classified `hybrid`) and one
+  on `ELBSecurityPolicy-2016-08` (`classical_weak`, TLS 1.0), and a
+  CloudFront distribution on the default certificate (`TLSv1`,
+  `classical_weak`).
+* **GCP:** three SSL policies (MODERN and RESTRICTED, `hybrid` through
+  `X25519MLKEM768`; a CUSTOM TLS 1.0 policy, `classical_weak`), two target
+  HTTPS proxies and a target SSL proxy, each classified through the policy it
+  references.
+* **Azure:** a Standard_v2 Application Gateway with a listener on an uploaded
+  certificate, a listener on a Key Vault certificate (read through a managed
+  identity), an ECDSA P-384 backend trusted root and the
+  `AppGwSslPolicy20220101S` policy: both listeners and all three
+  certificates were found and classified.
+
+The ALB and the Application Gateway were deleted after the run (they cost
+money while idle); the GCP policies and proxies (no forwarding rule) and the
+CloudFront distribution stay and are part of the weekly run. Set
+`QW_LIVE_<AWS|AZURE|GCP>_EXPECT` (repository variables) to a comma-separated
+list of asset kinds, such as `load_balancer_listener,cdn_distribution`, and
+the check fails unless each kind is found and classified.
+
 Use a dedicated account or project, and read-only roles. Every provider is
 optional: the job runs whichever ones are configured and warns if none are.
 If an account is empty, set the repository variable `QW_LIVE_ALLOW_EMPTY` to
@@ -130,8 +155,14 @@ then deleted.
   collateral for FMSPC `00806F050000` fetched and verified, TCB status
   `UpToDate` (TCB evaluation data number 20).
 
-SEV-SNP on Azure or AWS (VLEK) and Nitro Enclaves have not been run on real
-hardware.
+* **Nitro Enclaves** (`m5.2xlarge`, us-east-1, Amazon Linux 2023): an
+  attestation document requested from the NSM inside a production
+  (non-debug) enclave verified against the pinned AWS Nitro root with no
+  warnings, and its PCR0 (`2b39e017…3d970c63`) equals the PCR0 `nitro-cli
+  build-enclave` computed for the image. A debug-mode run also verified, with
+  the expected warning that its PCRs are all zeros.
+
+SEV-SNP on Azure or AWS (VLEK) has not been run on real hardware.
 
 ### AWS Nitro Enclaves
 
@@ -140,12 +171,14 @@ A GitHub runner cannot run inside an enclave. Instead:
 1. Build the check with `cargo test -p qw-gateway --test live --no-run`.
 2. Package the test binary into an enclave image (EIF) whose entrypoint is
    `live-<hash> --ignored --nocapture live_tee_evidence`, with
-   `QW_LIVE_TEE=nitro`.
-3. Run it with `nitro-cli run-enclave --debug-mode`, and read the result from
-   `nitro-cli console`.
+   `QW_LIVE_TEE=nitro`, and pipe its output to the parent over vsock
+   (`socat -u STDIN VSOCK-CONNECT:3:<port>`; the parent listens with
+   `socat -u VSOCK-LISTEN:<port> STDOUT`).
+3. Run it with `nitro-cli run-enclave`, and compare the PCR0 it reports with
+   the one `nitro-cli build-enclave` printed.
 
-Debug-mode enclaves report all-zero PCRs. The check accepts this, but prints
-a warning.
+`--debug-mode` with `nitro-cli console` also works, but debug-mode enclaves
+report all-zero PCRs; the check accepts this and prints a warning.
 
 ## Running locally
 

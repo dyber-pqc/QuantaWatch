@@ -541,8 +541,8 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Hardware roots of trust: TPM, AMD SEV-SNP and Intel TDX have run on real
-  hardware; AWS Nitro Enclaves haven't.**
+- **Hardware roots of trust: TPM, AWS Nitro Enclaves, AMD SEV-SNP and Intel
+  TDX have all run on real hardware.**
   - *TPM 2.0:* EK certification and credential activation cover the TCG
     low-range templates and the high-range RSA 2048/3072/4096, ECC
     P-256/P-384/P-521 and SM2 P-256 (H-5) templates. CI runs it end to end
@@ -565,11 +565,12 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   - *AWS Nitro, AMD SEV-SNP and Intel TDX:* collection and offline
     verification against the pinned AWS, AMD and Intel roots are tested with
     generated quotes and real Intel and AMD collateral. On real hardware,
-    fresh evidence has been collected and verified in a Google Cloud SEV-SNP
-    guest (AMD Milan: VCEK fetched from AMD KDS, ASK checked against AMD's
-    CRL) and a Google Cloud TDX guest (Intel PCS collateral fetched, TCB status
-    UpToDate). SEV-SNP on Azure or on AWS (which uses a VLEK) and AWS Nitro
-    Enclaves haven't run on real hardware yet
+    fresh evidence has been collected and verified in a production AWS Nitro
+    Enclave (PCR0 matching the image's build measurement), a Google Cloud
+    SEV-SNP guest (AMD Milan: VCEK fetched from AMD KDS, ASK checked against
+    AMD's CRL) and a Google Cloud TDX guest (Intel PCS collateral fetched, TCB
+    status UpToDate). SEV-SNP on Azure or on AWS (which uses a VLEK) hasn't
+    run on real hardware yet
     ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)). For TDX, Intel's TCB Info
     and QE Identity are signature-checked, the PCK chain is checked against
     Intel's CRLs, and the TCB level is evaluated (only UpToDate passes by
@@ -591,8 +592,14 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   machine-translated test data, not native-written attacks, and the Japanese
   translation model is weak; it is weaker on the deepset test split (47%
   recall), flags 13-16% of attack-like but benign translated texts, and
-  other languages are not covered. It is off until `monitor.ml.enabled`; see
-  the [model card](models/prompt-injection/MODEL_CARD.md).
+  other languages are not covered. **On attacks people wrote natively it does
+  much worse:** it flags 18% of Russian, 52% of Chinese and 37% of Japanese
+  prompts typed by players of Lakera's Mosscap game (32% of the Latin-script
+  ones under the same rule), and 4.3% (Russian), 7.4% (Arabic) and 10.9%
+  (Hindi) of ordinary native-written prompts. A retrain on natively written
+  training data was tried and rejected because it raised false positives. It
+  is off until `monitor.ml.enabled`; see the
+  [model card](models/prompt-injection/MODEL_CARD.md).
 - **Storage tiers.** The single-node default is embedded SQLite (a
   `ReadWriteOnce` volume). For **horizontal scale-out**, point every replica at a
   shared PostgreSQL / FortressQL store and share the signing identity
@@ -607,11 +614,15 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   OIDC for AWS and GCP Workload Identity; an Azure service principal):
   AWS KMS keys and ACM certificates, Azure Key Vault keys (type, size, curve)
   and certificates, and GCP Cloud KMS keys are discovered and classified, and
-  the check fails if a provider returns assets it can't classify. Those test
-  accounts hold a few keys and certificates only, so AWS load balancers and
-  CloudFront, Azure Application Gateways and GCP load-balancer SSL policies
-  are still tested only against recorded API responses, as are cert-manager
-  and Redfish ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)).
+  the check fails if a provider returns assets it can't classify. AWS
+  Application Load Balancer listeners and CloudFront, an Azure Application
+  Gateway (uploaded and Key Vault listener certificates, a backend trusted
+  root) and GCP SSL policies with HTTPS and SSL proxies have also been run
+  against real resources, with post-quantum and legacy TLS policies classified
+  correctly. The ALB and the Application Gateway were deleted after that run,
+  so the weekly run covers CloudFront and the GCP load-balancer policies but
+  not those two. cert-manager and Redfish are still tested only against
+  recorded API responses ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)).
 - **Discovery depth has edges.** The image and binary scanners read apk, dpkg
   and RPM databases (SQLite, Berkeley DB and NDB, without librpm) and
   `node_modules`, but not Yarn Plug'n'Play caches or an un-checkpointed rpm
