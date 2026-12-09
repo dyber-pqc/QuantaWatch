@@ -1,11 +1,11 @@
 /**
- * @quantawatch/sdk -- public API surface.
+ * @dyber/quantawatch-sdk -- public API surface.
  *
  * Everything consumers need is re-exported from this barrel module so that a
  * single import path suffices:
  *
  * ```ts
- * import { QuantaWatchClient, protect, protectMcpServer } from '@quantawatch/sdk';
+ * import { QuantaWatchClient, protect, protectMcpServer } from '@dyber/quantawatch-sdk';
  * ```
  */
 

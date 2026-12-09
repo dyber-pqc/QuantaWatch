@@ -330,7 +330,7 @@ that are already published are skipped, so re-running a tag is safe.
 | Secret | How to get it |
 |--------|---------------|
 | `CARGO_REGISTRY_TOKEN` | crates.io → Account Settings → API Tokens, scopes `publish-new` + `publish-update`. After the first release you can switch to crates.io Trusted Publishing for this workflow and delete the token. |
-| `NPM_TOKEN` | npmjs.com: create the `quantawatch` organization (the SDK is `@quantawatch/sdk`), then an automation / granular token with publish rights to it. Releases publish with npm provenance. |
+| `NPM_TOKEN` | npmjs.com: the SDK is `@dyber/quantawatch-sdk` (the `dyber` npm account); create an automation / granular token with publish rights to it. Releases publish with npm provenance. |
 
 `qw-gateway` and `qw-desktop` are `publish = false`: they ship as signed
 binaries, installers and container images, not as libraries. Check that every

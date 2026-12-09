@@ -1,4 +1,4 @@
-# @quantawatch/sdk
+# @dyber/quantawatch-sdk
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../../LICENSE)
 
@@ -24,7 +24,7 @@ cd QuantaWatch/sdk/typescript && npm install && npm run build
 The `protect()` wrapper intercepts fetch calls and routes them through the gateway:
 
 ```typescript
-import { protect } from '@quantawatch/sdk';
+import { protect } from '@dyber/quantawatch-sdk';
 
 const safeFetch = protect(fetch, { gatewayUrl: 'http://localhost:9090' });
 
@@ -50,7 +50,7 @@ Rewrite a client config's `baseURL` to point at the gateway:
 
 ```typescript
 import Anthropic from '@anthropic-ai/sdk';
-import { protect } from '@quantawatch/sdk';
+import { protect } from '@dyber/quantawatch-sdk';
 
 const config = protect(
   { apiKey: process.env.ANTHROPIC_API_KEY },
@@ -72,7 +72,7 @@ const response = await client.messages.create({
 The `QuantaWatchClient` provides direct access to the gateway proxy and admin API:
 
 ```typescript
-import { QuantaWatchClient } from '@quantawatch/sdk';
+import { QuantaWatchClient } from '@dyber/quantawatch-sdk';
 
 const qw = new QuantaWatchClient({
   gatewayUrl: 'http://localhost:9090',
@@ -141,7 +141,7 @@ import type {
   ThreatAssessment,
   DetectedThreat,
   ProtectOptions,
-} from '@quantawatch/sdk';
+} from '@dyber/quantawatch-sdk';
 ```
 
 | Type | Description |

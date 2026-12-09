@@ -5,7 +5,7 @@
  * routed through the QuantaWatch gateway for threat inspection and audit
  * logging.
  */
-import { protect } from "@quantawatch/sdk";
+import { protect } from "@dyber/quantawatch-sdk";
 
 const safeFetch = protect(fetch, {
   gatewayUrl: "http://localhost:9090",

@@ -2,7 +2,7 @@
  * QuantaWatch SDK type definitions.
  *
  * All interfaces used across the SDK are defined here so consumers can
- * import them directly from `@quantawatch/sdk`.
+ * import them directly from `@dyber/quantawatch-sdk`.
  */
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
  * Admin client example: query sessions, audit log, stats, and verify the
  * cryptographic audit chain using the QuantaWatch TypeScript SDK.
  */
-import { QuantaWatchClient } from "@quantawatch/sdk";
+import { QuantaWatchClient } from "@dyber/quantawatch-sdk";
 
 async function main(): Promise<void> {
   const qw = new QuantaWatchClient({
