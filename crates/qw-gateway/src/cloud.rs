@@ -1156,7 +1156,7 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
             if id.is_empty() {
                 continue;
             }
-            let (spec, usage) = match aws_post(
+            let (spec, usage, arn) = match aws_post(
                 client,
                 &creds,
                 &region,
@@ -1175,14 +1175,19 @@ async fn discover_aws(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<Asse
                             .unwrap_or("UNKNOWN")
                             .to_string(),
                         m["KeyUsage"].as_str().unwrap_or("").to_string(),
+                        m["Arn"].as_str().map(str::to_string),
                     )
                 }
-                None => ("UNKNOWN".to_string(), String::new()),
+                None => ("UNKNOWN".to_string(), String::new(), None),
             };
             out.push(AssetRow {
                 id: format!("aws-kms-{id}"),
                 kind: "kms_key".into(),
-                address: format!("arn:aws:kms:{region}::key/{id}"),
+                // DescribeKey's ARN carries the account; ListKeys' KeyArn
+                // is the fallback when DescribeKey is denied.
+                address: arn
+                    .or_else(|| k["KeyArn"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| format!("arn:aws:kms:{region}::key/{id}")),
                 environment: c.environment.clone(),
                 tags: {
                     let mut t = c.tags.clone();
@@ -1930,8 +1935,18 @@ async fn discover_azure(client: &reqwest::Client, c: &ConnectorConfig) -> Vec<As
     out
 }
 
-/// Key Vault keys. RBAC: `Microsoft.KeyVault/vaults/keys/read` data action
-/// (e.g. "Key Vault Reader") or a `list` key access policy.
+/// Key Vault keys and certificates.
+///
+/// Each key is read individually for its type, RSA modulus size or curve
+/// (the list call returns only identifiers); keys that back a certificate are
+/// tagged `managed:certificate`. Each certificate's public part (`cer`) is
+/// classified like an Application Gateway certificate. Paging (`nextLink`) is
+/// followed within the vault.
+///
+/// RBAC: `Microsoft.KeyVault/vaults/keys/read` and
+/// `Microsoft.KeyVault/vaults/certificates/read` data actions ("Key Vault
+/// Reader" plus "Key Vault Certificate User"), or `list` / `get` access
+/// policies on keys and certificates. Key material and secrets are never read.
 async fn discover_azure_key_vault(
     client: &reqwest::Client,
     tenant: &str,
@@ -1952,36 +1967,246 @@ async fn discover_azure_key_vault(
         tracing::warn!(connector = %c.name, "Azure Key Vault token acquisition failed");
         return Vec::new();
     };
-
+    let vault = vault.trim_end_matches('/');
     let mut out = Vec::new();
-    if let Ok(r) = client
-        .get(format!(
-            "{}/keys?api-version=7.4",
-            vault.trim_end_matches('/')
-        ))
+
+    for item in keyvault_list(client, &token, vault, "keys").await {
+        let Some(kid) = item["kid"].as_str() else {
+            continue;
+        };
+        let detail = keyvault_get(client, &token, vault, kid).await;
+        out.push(azure_key_row(kid, &item, detail.as_ref(), c));
+    }
+    for item in keyvault_list(client, &token, vault, "certificates").await {
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
+        let detail = keyvault_get(client, &token, vault, id).await;
+        out.extend(azure_certificate_rows(id, detail.as_ref(), c));
+    }
+    out
+}
+
+/// Every item of a Key Vault collection (`keys`, `certificates`), following
+/// `nextLink` only within the same vault (at most 50 pages).
+async fn keyvault_list(
+    client: &reqwest::Client,
+    token: &str,
+    vault: &str,
+    collection: &str,
+) -> Vec<serde_json::Value> {
+    let mut items = Vec::new();
+    let mut url = Some(format!("{vault}/{collection}?api-version=7.4"));
+    for _ in 0..50 {
+        let Some(u) = url.take() else { break };
+        let Ok(r) = client
+            .get(&u)
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+        else {
+            break;
+        };
+        if !r.status().is_success() {
+            tracing::warn!(
+                vault,
+                collection,
+                status = r.status().as_u16(),
+                "Key Vault list failed"
+            );
+            break;
+        }
+        let Ok(json) = r.json::<serde_json::Value>().await else {
+            break;
+        };
+        items.extend(json["value"].as_array().cloned().unwrap_or_default());
+        url = json["nextLink"]
+            .as_str()
+            .filter(|n| keyvault_same_vault(vault, n))
+            .map(str::to_string);
+    }
+    items
+}
+
+/// Whether `url` points into `vault` (scheme and host), so a page link
+/// cannot send the bearer token elsewhere.
+pub(crate) fn keyvault_same_vault(vault: &str, url: &str) -> bool {
+    let v = vault.trim_end_matches('/').to_ascii_lowercase();
+    let u = url.to_ascii_lowercase();
+    u.strip_prefix(&v).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// One Key Vault object (a key or certificate), or `None` if it cannot be read.
+async fn keyvault_get(
+    client: &reqwest::Client,
+    token: &str,
+    vault: &str,
+    id: &str,
+) -> Option<serde_json::Value> {
+    if !keyvault_same_vault(vault, id) {
+        return None;
+    }
+    let r = client
+        .get(format!("{id}?api-version=7.4"))
         .header("Authorization", format!("Bearer {token}"))
         .send()
         .await
-    {
-        if let Ok(json) = r.json::<serde_json::Value>().await {
-            for k in json["value"].as_array().cloned().unwrap_or_default() {
-                let kid = k["kid"].as_str().unwrap_or_default().to_string();
-                let name = kid.rsplit('/').next().unwrap_or("key").to_string();
-                out.push(AssetRow {
-                    id: format!("azure-kv-{name}"),
-                    kind: "kms_key".into(),
-                    address: kid,
-                    environment: c.environment.clone(),
-                    tags: c.tags.clone(),
-                    pqc_status: PqcStatus::Unknown.to_string(),
-                    tls_version: None,
-                    last_scanned: Some(chrono::Utc::now()),
-                    source: "azure".into(),
-                });
-            }
-        }
+        .ok()?;
+    if !r.status().is_success() {
+        return None;
     }
-    out
+    r.json().await.ok()
+}
+
+/// Bits in a big-endian unsigned integer given as unpadded base64url (a JWK
+/// `n`).
+fn b64url_uint_bits(s: &str) -> Option<u32> {
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s.trim_end_matches('=').as_bytes())
+        .ok()?;
+    let first = bytes.iter().position(|b| *b != 0)?;
+    let len = u32::try_from(bytes.len() - first).ok()?;
+    Some(len * 8 - bytes[first].leading_zeros())
+}
+
+/// A Key Vault key row from its list item and, when readable, its JWK.
+pub(crate) fn azure_key_row(
+    kid: &str,
+    item: &serde_json::Value,
+    detail: Option<&serde_json::Value>,
+    c: &ConnectorConfig,
+) -> AssetRow {
+    let name = kid
+        .trim_end_matches('/')
+        .split("/keys/")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("key")
+        .to_string();
+    let mut tags = c.tags.clone();
+    let managed = detail
+        .and_then(|d| d["managed"].as_bool())
+        .or_else(|| item["managed"].as_bool())
+        .unwrap_or(false);
+    if managed {
+        tags.push("managed:certificate".into());
+    }
+    let pqc = match detail.map(|d| &d["key"]) {
+        Some(k) if k["kty"].is_string() => {
+            let kty = k["kty"].as_str().unwrap_or_default();
+            let family = kty.trim_end_matches("-HSM").to_ascii_uppercase();
+            tags.push(format!("kty:{kty}"));
+            if kty.ends_with("-HSM") {
+                tags.push("protection:hsm".into());
+            }
+            let spec = match family.as_str() {
+                "RSA" => {
+                    let bits = k["n"].as_str().and_then(b64url_uint_bits);
+                    if let Some(b) = bits {
+                        tags.push(format!("key_bits:{b}"));
+                    }
+                    format!("RSA_{}", bits.map_or("?".into(), |b| b.to_string()))
+                }
+                "EC" => {
+                    let crv = k["crv"].as_str().unwrap_or("?");
+                    tags.push(format!("curve:{crv}"));
+                    if let Some(b) = curve_bits(&format!("ECDSA {crv}")) {
+                        tags.push(format!("key_bits:{b}"));
+                    }
+                    format!("EC_{crv}")
+                }
+                "OCT" => "OCT".to_string(),
+                other => other.to_string(),
+            };
+            tags.push(format!("spec:{spec}"));
+            key_spec_to_pqc(&spec)
+        }
+        _ => {
+            tags.push("key-read:unavailable".into());
+            PqcStatus::Unknown
+        }
+    };
+    AssetRow {
+        id: format!("azure-kv-{name}"),
+        kind: "kms_key".into(),
+        address: kid.to_string(),
+        environment: c.environment.clone(),
+        tags,
+        pqc_status: pqc.to_string(),
+        tls_version: None,
+        last_scanned: Some(chrono::Utc::now()),
+        source: "azure".into(),
+    }
+}
+
+/// `certificate` rows for a Key Vault certificate: its public part (`cer`),
+/// classified; one row saying why when it cannot be read.
+pub(crate) fn azure_certificate_rows(
+    id: &str,
+    detail: Option<&serde_json::Value>,
+    c: &ConnectorConfig,
+) -> Vec<AssetRow> {
+    let name = id
+        .trim_end_matches('/')
+        .split("/certificates/")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .unwrap_or("certificate")
+        .to_string();
+    let mut base = c.tags.clone();
+    base.push("cert-source:keyvault".into());
+    let certs = detail
+        .and_then(|d| d["cer"].as_str())
+        .map(appgw_certs_from_b64)
+        .unwrap_or_default();
+    let row = |suffix: String, address: String, tags: Vec<String>, pqc: PqcStatus| AssetRow {
+        id: format!("azure-kv-cert-{name}{suffix}"),
+        kind: "certificate".into(),
+        address,
+        environment: c.environment.clone(),
+        tags,
+        pqc_status: pqc.to_string(),
+        tls_version: None,
+        last_scanned: Some(chrono::Utc::now()),
+        source: "azure".into(),
+    };
+    if certs.is_empty() {
+        let mut tags = base;
+        tags.push("key-algorithm:unavailable".into());
+        tags.push(format!(
+            "cert-read:{}",
+            if detail.is_none() {
+                "Key Vault denied or failed the read (needs Microsoft.KeyVault/vaults/certificates/read)"
+            } else {
+                "no parsable public part (cer)"
+            }
+        ));
+        return vec![row(String::new(), id.to_string(), tags, PqcStatus::Unknown)];
+    }
+    certs
+        .iter()
+        .enumerate()
+        .map(|(i, cert)| {
+            let mut tags = base.clone();
+            tags.push(format!("chain:{}", if cert.ca { "ca" } else { "leaf" }));
+            tags.push(format!("subject:{}", cert.subject));
+            tags.push(format!("algo:{}", cert.signature));
+            tags.push(format!("key:{}", cert.key));
+            if let Some(b) = cert.key_bits {
+                tags.push(format!("key_bits:{b}"));
+            }
+            if let Some(n) = &cert.not_after {
+                tags.push(format!("not_after:{n}"));
+            }
+            tags.extend(cert.ids.iter().cloned());
+            let (suffix, address) = if i == 0 {
+                (String::new(), id.to_string())
+            } else {
+                (format!("-{i}"), format!("{id}#{i}"))
+            };
+            row(suffix, address, tags, cert.pqc)
+        })
+        .collect()
 }
 
 /// Application Gateways in a subscription, via ARM, with the key algorithm,
@@ -3664,5 +3889,118 @@ mod tests {
             ],
         );
         assert_eq!(gcp_projects(&c), vec!["alpha", "beta", "gamma"]);
+    }
+
+    fn azure_conn() -> ConnectorConfig {
+        ConnectorConfig {
+            name: "az".into(),
+            connector_type: "azure".into(),
+            environment: "prod".into(),
+            endpoints: vec!["https://kv-test.vault.azure.net".into()],
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn keyvault_keys_report_type_size_and_curve() {
+        use base64::Engine as _;
+        // A 2048-bit modulus (top bit set) and a 2047-bit one.
+        let mut n = vec![0x80u8];
+        n.extend([0x11u8; 255]);
+        let n2048 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&n);
+        n[0] = 0x40;
+        let n2047 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&n);
+        let kid = "https://kv-test.vault.azure.net/keys/app-rsa";
+        let rsa = serde_json::json!({"key": {"kid": format!("{kid}/0011"), "kty": "RSA-HSM", "n": n2048, "e": "AQAB"}});
+        let row = azure_key_row(
+            kid,
+            &serde_json::json!({"kid": kid}),
+            Some(&rsa),
+            &azure_conn(),
+        );
+        assert_eq!(row.id, "azure-kv-app-rsa");
+        assert_eq!(row.pqc_status, PqcStatus::ClassicalSecure.to_string());
+        for t in [
+            "kty:RSA-HSM",
+            "protection:hsm",
+            "key_bits:2048",
+            "spec:RSA_2048",
+        ] {
+            assert!(row.tags.iter().any(|x| x == t), "{t}: {:?}", row.tags);
+        }
+        let rsa = serde_json::json!({"key": {"kty": "RSA", "n": n2047}});
+        let row = azure_key_row(kid, &serde_json::json!({}), Some(&rsa), &azure_conn());
+        assert!(row.tags.iter().any(|x| x == "key_bits:2047"));
+
+        let ec = serde_json::json!({"key": {"kty": "EC", "crv": "P-384"}, "managed": true});
+        let row = azure_key_row(
+            "https://kv-test.vault.azure.net/keys/tls-cert",
+            &serde_json::json!({}),
+            Some(&ec),
+            &azure_conn(),
+        );
+        for t in [
+            "curve:P-384",
+            "key_bits:384",
+            "managed:certificate",
+            "spec:EC_P-384",
+        ] {
+            assert!(row.tags.iter().any(|x| x == t), "{t}: {:?}", row.tags);
+        }
+        let oct = serde_json::json!({"key": {"kty": "oct-HSM"}});
+        let row = azure_key_row(kid, &serde_json::json!({}), Some(&oct), &azure_conn());
+        assert_eq!(row.pqc_status, PqcStatus::PqcReady.to_string());
+
+        // Unreadable key: said so, never guessed.
+        let row = azure_key_row(kid, &serde_json::json!({}), None, &azure_conn());
+        assert_eq!(row.pqc_status, PqcStatus::Unknown.to_string());
+        assert!(row.tags.iter().any(|x| x == "key-read:unavailable"));
+    }
+
+    #[test]
+    fn keyvault_certificates_are_classified_from_cer() {
+        let body: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/azure/keyvault-certificate.json"))
+                .unwrap();
+        let id = "https://kv-test.vault.azure.net/certificates/api-cert";
+        let rows = azure_certificate_rows(id, Some(&body), &azure_conn());
+        assert!(!rows.is_empty());
+        assert_eq!(rows[0].kind, "certificate");
+        assert_eq!(rows[0].address, id);
+        assert!(rows[0].tags.iter().any(|t| t.starts_with("key:")));
+        assert!(rows[0].tags.iter().any(|t| t.starts_with("algo:")));
+        assert_ne!(rows[0].pqc_status, PqcStatus::Unknown.to_string());
+
+        let rows = azure_certificate_rows(id, None, &azure_conn());
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0]
+            .tags
+            .iter()
+            .any(|t| t == "key-algorithm:unavailable"));
+    }
+
+    #[test]
+    fn keyvault_paging_stays_in_the_vault() {
+        let v = "https://kv-test.vault.azure.net";
+        assert!(keyvault_same_vault(
+            v,
+            "https://kv-test.vault.azure.net/keys?$skiptoken=x"
+        ));
+        assert!(keyvault_same_vault(
+            v,
+            "https://KV-TEST.vault.azure.net/keys/a"
+        ));
+        assert!(!keyvault_same_vault(
+            v,
+            "https://kv-test.vault.azure.net.evil.example/keys"
+        ));
+        assert!(!keyvault_same_vault(
+            v,
+            "https://other.vault.azure.net/keys"
+        ));
+        assert!(!keyvault_same_vault(
+            v,
+            "http://kv-test.vault.azure.net/keys"
+        ));
     }
 }

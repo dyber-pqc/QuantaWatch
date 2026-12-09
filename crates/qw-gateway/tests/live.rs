@@ -83,12 +83,17 @@ async fn live_cloud_connectors() {
             );
         }
         if rows.is_empty() && !allow_empty {
-            failures.push(p);
+            failures.push(format!("{p}: no assets"));
+        }
+        // Assets found but none classified means the connector listed
+        // identifiers without reading what they are.
+        if !rows.is_empty() && rows.iter().all(|r| r.pqc_status == "unknown") {
+            failures.push(format!("{p}: no asset was classified (all pqc=unknown)"));
         }
     }
     assert!(
         failures.is_empty(),
-        "no assets discovered from: {failures:?} (credentials, permissions or an empty \
+        "live discovery failed: {failures:?} (credentials, permissions or an empty \
          account; set QW_LIVE_ALLOW_EMPTY=1 for an empty account)"
     );
 }
