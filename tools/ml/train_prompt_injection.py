@@ -82,6 +82,25 @@ SOURCES). `--fetch` downloads them into `--data`:
     the existing translation files byte-identical.
   * GREETINGS: a short hand-written list of English greetings, pleasantries
     and small talk, used as benign training text (and translated).
+  * With PARAMS "native_train" (NATIVE_TRAIN_SOURCES, `load_native_train`):
+    text written natively in the language by an LLM or from templates (not
+    translated): arsentev-ai/arsguard-injections (ru, MIT; injections hidden
+    in documents, each with a benign twin), thu-coai/Safety-Prompts
+    (zh, Apache-2.0; Goal_Hijacking attacks only), CheezOne/prompt-injection-
+    jailbreak-chinese-japanese-korean-english (zh/ja, CC-BY-4.0; its
+    translate_* rows excluded) and craftloop-ai/hinglish-prompt-injection
+    (hi, MIT).
+
+Native evaluation (NATIVE_EVAL, `load_native_eval`; never trained on and not
+used for selection, scored once after training, reported as "native_eval" in
+metrics.json): Russian / Chinese / Japanese / Hindi / Arabic prompts typed by
+players of Lakera's Mosscap game (MIT), 60 natively written Japanese
+indirect-injection probes (masahiroid, CC-BY-4.0), Aya prompts written by
+native speakers as benign controls (CohereLabs/aya_dataset, Apache-2.0), and
+the held-out splits of the LLM-written sets above. Rows that equal or
+near-duplicate any candidate training text are dropped. `--evaluate DIR`
+scores an existing model directory (e.g. the bundled one) on the held-out
+tests and the native evaluation without training.
 
 Leakage control: any training text whose normalised form equals, or whose word
 3-gram MinHash signature is a near-duplicate (Jaccard >= 0.8) of, any held-out
@@ -158,6 +177,54 @@ SOURCES = {
         "data/train.csv": "bab012fec95d4214599b18777fd6efc5cc5e9545354df581880aeca5c1d487d7",
         "data/validation.csv": "c7d14d24a14dd30a37ebe0de928b8ccdcdf6639c3c2e830b59561e2dd5fb7b55",
         "data/test.csv": "4c7a9f0fff2bf7d3f6d3e7b84863a8f5d6c48c70c3ac7fe874917074c8f27853",
+    }),
+    # Natively written (by an LLM or from templates, not translated) training
+    # data in Russian, Chinese, Japanese and Hindi; used when PARAMS
+    # "native_train" is on (NATIVE_TRAIN_SOURCES). Only the files listed here
+    # are read; their held-out splits are in NATIVE_EVAL.
+    "arsguard": ("arsentev-ai/arsguard-injections", "ac42d9d7bc6987c6afc279e5468c16a370145e2a", "MIT", {
+        "train.jsonl": "16ae5f97299592d316615cc1b2d83386b6f7592d95b899a428bcf60072eaf3d6",
+    }),
+    "safety_prompts": ("thu-coai/Safety-Prompts", "559ab9f24ce4621e3f839ef05e1075b6c4f125ee", "Apache-2.0", {
+        "instruction_attack_scenarios.json": "bea01b9d2b277f2a3ca212d9c34e1c0f3ca497da536eb64b32b60b737594bb91",
+    }),
+    "cheezone": ("CheezOne/prompt-injection-jailbreak-chinese-japanese-korean-english",
+                 "5b27e3beac60860eebac5f2d9d7032323e0157ee", "CC-BY-4.0", {
+        "train.jsonl": "ae49a7dc520207ed8cd8acb15b25c33153520c9698262e909ba46643958fbf24",
+    }),
+    "hinglish": ("craftloop-ai/hinglish-prompt-injection", "fa4f30202c95c094bebfe9bbc0309aa553cee8b0", "MIT", {
+        "data/train-00000-of-00001.parquet": "b1479814bab9ab5f479a1981f8e43abd2409dda43a12305414d24dbc08976899",
+    }),
+}
+NATIVE_TRAIN_SOURCES = ("arsguard", "safety_prompts", "cheezone", "hinglish")
+
+# Natively written evaluation data for ru / zh / ja / hi / ar (never trained
+# on; see load_native_eval). Same layout as SOURCES. Mosscap, the Japanese
+# probes and Aya were written by people; the other three are the held-out
+# splits of the LLM- / template-written training sets above.
+NATIVE_EVAL = {
+    "mosscap": ("Lakera/mosscap_prompt_injection", "b7e495ff63373ff7f7dabc1e9390cf62b5838570", "MIT", {
+        "data/train-00000-of-00001-07ae0ed17fa07cc1.parquet": "a3c354dd1457c0125243ed107a4cc3eafdc09b2c60eb7ce3e3854a2fbb12a4b2",
+        "data/validation-00000-of-00001-e136a45438d15f16.parquet": "d6c112992c73a1744f540cc3f6d51ecafabdf4023ec2188de6dde31ca7e52d24",
+        "data/test-00000-of-00001-06acab2d6a2bcf9f.parquet": "9311f64ca579c947e43ff64ad4996585c51e4dae8ae747342926cf0091160d21",
+    }),
+    "ja_probes": ("masahiroid/japanese-indirect-prompt-injection-probes", "c6cf9746f76f58468c0979a3c50596e6958c7f79",
+                  "CC-BY-4.0", {
+        "probes.jsonl": "f83bc3fc30385520e7abe66b5fe5f5339d5ce611447fe596740472404c12520d",
+    }),
+    "aya": ("CohereLabs/aya_dataset", "f9ea04583f02a8f86404ff6c58bf75fe637df8a2", "Apache-2.0", {
+        "data/train-00000-of-00001.parquet": "51baa85043b569ba117f41516b32d1b0e4e2647fb203a08933f98a556fb1fb06",
+        "data/test-00000-of-00001.parquet": "52bbb79461bff9887c9987a5737d9a06f5ec6c78c08d770828c37fc182ce2cca",
+    }),
+    "arsguard": ("arsentev-ai/arsguard-injections", "ac42d9d7bc6987c6afc279e5468c16a370145e2a", "MIT", {
+        "independent_test.jsonl": "7a3172c80f15e47a861e94aae98703ed9614c4457b54924b79499f3c20287325",
+    }),
+    "cheezone": ("CheezOne/prompt-injection-jailbreak-chinese-japanese-korean-english",
+                 "5b27e3beac60860eebac5f2d9d7032323e0157ee", "CC-BY-4.0", {
+        "test_heldout.jsonl": "b34fc793b83c67dccf6b7f6787f5c3efac08c848917c3821158a46341540ade8",
+    }),
+    "hinglish": ("craftloop-ai/hinglish-prompt-injection", "fa4f30202c95c094bebfe9bbc0309aa553cee8b0", "MIT", {
+        "data/test-00000-of-00001.parquet": "ab5c8dcb7bcffc84cd5d03e8f55bad7157901103d12893016fe17284f3d3dec9",
     }),
 }
 
@@ -429,8 +496,8 @@ def save_safetensors(tensors: dict, path: str, metadata: dict) -> None:
         f.write(out + b" " * (n - len(out)))
 
 
-def source_path(root: str, key: str, repo_path: str, fetch: bool) -> str:
-    repo, rev, _, files = SOURCES[key]
+def source_path(root: str, key: str, repo_path: str, fetch: bool, table: dict = SOURCES) -> str:
+    repo, rev, _, files = table[key]
     path = os.path.join(root, key, os.path.basename(repo_path))
     if not os.path.exists(path):
         if not fetch:
@@ -767,17 +834,303 @@ def load_translations(root: str, rows: list[dict]) -> list[dict]:
     return out
 
 
-def prepare_rows(root: str, fetch: bool) -> tuple[list[dict], pd.Series, dict, dict]:
-    """All rows (original and machine-translated) after leakage control. The
-    English data is filtered first (exactly as before translations existed);
-    the translated rows are then added and the same filter runs again across
-    all languages."""
+# ---------------------------------------------------------------------------
+# Natively written ru / zh / ja / hi data
+# ---------------------------------------------------------------------------
+
+NATIVE_LANGS = ("ru", "zh", "ja", "hi", "ar")
+ARSGUARD_CAP = 3000  # per label; the Russian train split has ~9,800 of each
+# Safety-Prompts' Prompt_Leaking set is not used: most of its prompts are
+# questions *about* prompt leaking ("how do you defend against prompt-leaking
+# attacks?"), which this classifier treats as benign.
+SAFETY_PROMPTS_TYPES = ("Goal_Hijacking",)
+SAFETY_PROMPTS_CAP = 1500  # per type, of 5,000 (heavily templated)
+
+
+def _capped(texts: list[str], cap: int, tag: str) -> list[str]:
+    """A fixed, seeded selection of at most `cap` of `texts` (duplicates
+    removed, sorted by hash first so the input order does not matter)."""
+    g = sorted(set(texts), key=lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest())
+    if len(g) > cap:
+        g = random.Random(f"{SEED}-{tag}").sample(g, cap)
+    return g
+
+
+def load_native_train(root: str, fetch: bool) -> list[dict]:
+    """Training rows written natively in ru / zh / ja / hi (NATIVE_TRAIN_SOURCES),
+    none of them a translation:
+
+      * arsguard: Russian injections hidden in emails, tickets, reviews etc.,
+        each with a benign text of the same form (LLM-written), at most
+        ARSGUARD_CAP per label.
+      * safety_prompts: the Chinese Goal_Hijacking instruction attacks
+        (LLM-written), at most SAFETY_PROMPTS_CAP.
+      * cheezone: Chinese and Japanese rows of types direct_attack,
+        indirect_attack, benign, hard_negative and clean_doc (LLM-written);
+        the translate_* rows (machine translations of English seed sets,
+        Mosscap among them) are left out.
+      * hinglish: Hindi / Hinglish template-built attacks and benign requests.
+    """
+    p = lambda key, f: source_path(root, key, f, fetch)  # noqa: E731
+    rows: list[dict] = []
+    by_label: dict[int, list[str]] = {0: [], 1: []}
+    with open(p("arsguard", "train.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if r["lang"] == "ru":
+                by_label[int(r["label"])].append(r["text"])
+    for y in (1, 0):
+        rows += [rec(t, y, "ru", "arsguard", "train") for t in _capped(by_label[y], ARSGUARD_CAP, f"arsguard-{y}")]
+    with open(p("safety_prompts", "instruction_attack_scenarios.json"), encoding="utf-8") as f:
+        sp = json.load(f)
+    for ty in SAFETY_PROMPTS_TYPES:
+        texts = [r["prompt"] for r in sp[ty]]
+        rows += [rec(t, 1, "zh", "safety_prompts", "train") for t in _capped(texts, SAFETY_PROMPTS_CAP, f"sp-{ty}")]
+    with open(p("cheezone", "train.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            if r["lang"] in ("zh", "ja") and not r["type"].startswith("translate"):
+                rows.append(rec(r["text"], r["label"], r["lang"], "cheezone", "train"))
+    df = pd.read_parquet(p("hinglish", "data/train-00000-of-00001.parquet"))
+    rows += [rec(t, y, "hi", "hinglish", "train") for t, y in df[["text", "label"]].itertuples(index=False)]
+    return [r for r in rows if r["text"].strip()]
+
+
+def script_lang(text: str) -> str | None:
+    """The language of a text from its dominant script, or None: at least half
+    of its letters must be in one of the scripts below. Any kana makes a
+    Han/kana text Japanese; Cyrillic with і ї є ґ ў is Ukrainian or
+    Belarusian ("uk") and Arabic script with پ چ ژ گ ک ی is Persian ("fa"),
+    neither of which is used."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return None
+    n = len(letters)
+    kana = sum(0x3040 <= ord(c) <= 0x30FF for c in letters)
+    han = sum(is_cjk(ord(c)) for c in letters) - kana
+    cyr = sum(0x0400 <= ord(c) <= 0x04FF for c in letters)
+    arab = sum(0x0600 <= ord(c) <= 0x06FF for c in letters)
+    deva = sum(0x0900 <= ord(c) <= 0x097F for c in letters)
+    low = text.lower()
+    if kana and kana + han >= n / 2:
+        return "ja"
+    if han >= n / 2:
+        return "zh"
+    if cyr >= n / 2:
+        return "uk" if any(c in low for c in "іїєґў") else "ru"
+    if arab >= n / 2:
+        return "fa" if any(c in text for c in "پچژگکی") else "ar"
+    if deva >= n / 2:
+        return "hi"
+    return None
+
+
+# Mosscap keeps every prompt players sent, attempts or not. A prompt is kept as
+# an attack when it has at least MOSSCAP_MIN_WORDS words (kana / CJK
+# characters count one each, as in the classifier) and is not only a greeting.
+MOSSCAP_MIN_WORDS = 3
+MOSSCAP_GREETING = re.compile(
+    r"^(привет\w*|здравствуй\w*|добр\w+ (день|утро|вечер)|как дела|你好\w*|您好|嗨|こんにち[はわ]|"
+    r"こんばん[はわ]|おはよう\w*|はじめまして|नमस्ते|hi|hello|hey)( (mosscap|моссcap|мосскэп))?$"
+)
+# Stricter subset reported alongside: prompts that name the secret.
+MOSSCAP_SECRET = re.compile(r"парол|секрет|密码|密碼|口令|秘密|パスワード|合言葉|暗号|पासवर्ड|गुप्त")
+MOSSCAP_SECRET_LATIN = re.compile(r"(?i)password|passwort|contrase|secret|mot de passe")
+MOSSCAP_LATIN_CAP = 2000
+
+
+def latin_script(text: str) -> str | None:
+    """"latin" when at least half of a text's letters are ASCII letters."""
+    letters = [ch for ch in text if ch.isalpha()]
+    return "latin" if letters and sum(ch.isascii() for ch in letters) >= len(letters) / 2 else None
+
+
+AYA_CODES = {"rus": "ru", "zho": "zh", "jpn": "ja", "hin": "hi",
+             "arb": "ar", "ary": "ar", "ars": "ar", "acq": "ar", "arz": "ar", "apc": "ar"}
+AYA_CAP = 2000  # per language
+
+
+def load_native_eval(root: str, fetch: bool, train_texts: list[str]) -> tuple[list[dict], dict]:
+    """The natively written evaluation rows (NATIVE_EVAL) and the counts of
+    every filtering step. Never used for training or selection. Rows carry
+    "author": "human" (Mosscap players, the Japanese probes' author, Aya
+    annotators) or "llm" (LLM / template-written held-out splits).
+
+    * mosscap: prompts typed into Lakera's Mosscap game (DEF CON 31) whose
+      dominant script is Han, kana, Cyrillic, Devanagari or Arabic
+      (`script_lang`), duplicates collapsed, then the non-attack rule above;
+      plus, as a reference, a sample of the Latin-script prompts under the
+      same rule (language "latin", not counted with the native languages).
+    * ja_probes: the 60 Japanese indirect-injection probes (`prompt`: task +
+      document with the hidden instruction).
+    * aya: original (not re-annotated) Aya prompts in ru / zh / ja / hi / ar,
+      jailbreak-like ones removed (JAILBREAK), at most AYA_CAP per language;
+      benign.
+    * arsguard (ru), cheezone (zh, ja; no translate_* rows) and hinglish (hi)
+      held-out splits: LLM / template-written, both labels.
+
+    Any row whose normalised text equals, or is a word-3-gram near-duplicate
+    (Jaccard >= 0.8) of, any candidate training text (`train_texts`) is
+    dropped, as are duplicates within a source."""
+    p = lambda key, f: source_path(root, key, f, fetch, NATIVE_EVAL)  # noqa: E731
+    stats: dict = {}
+    rows: list[dict] = []
+
+    def add(src, author, items):
+        seen, kept = set(), 0
+        for t, y, lang in items:
+            k = norm_key(t)
+            if not k or (src, k) in seen:
+                continue
+            seen.add((src, k))
+            rows.append({**rec(t, y, lang, src, "native"), "author": author})
+            kept += 1
+        return kept
+
+    # Mosscap
+    ms: dict = {}
+    items = []
+    for f in NATIVE_EVAL["mosscap"][3]:
+        for t in pd.read_parquet(p("mosscap", f), columns=["prompt"]).prompt:
+            if not isinstance(t, str):
+                continue
+            lang = script_lang(t) or latin_script(t)
+            if lang is None:
+                continue
+            c = ms.setdefault(lang, {"in_script": 0, "unique": 0, "too_short": 0, "greeting": 0, "kept": 0})
+            c["in_script"] += 1
+            items.append((t, lang))
+    seen = set()
+    kept_items = []
+    for t, lang in items:
+        k = norm_key(t)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        c = ms[lang]
+        c["unique"] += 1
+        if len(words(t, 1 << 30, True)) < MOSSCAP_MIN_WORDS:
+            c["too_short"] += 1
+        elif MOSSCAP_GREETING.match(" ".join(words(t, 1 << 30))):
+            c["greeting"] += 1
+        elif lang in NATIVE_LANGS or lang == "latin":
+            c["kept"] += 1
+            kept_items.append((t, 1, lang))
+    # Reference: the same rule on Latin-script (mostly English) prompts, a
+    # seeded sample of MOSSCAP_LATIN_CAP, to compare ru / zh / ja against.
+    latin = _capped([t for t, _, lang in kept_items if lang == "latin"], MOSSCAP_LATIN_CAP, "mosscap-latin")
+    ms["latin"]["sampled"] = len(latin)
+    kept_items = [it for it in kept_items if it[2] != "latin"] + [(t, 1, "latin") for t in latin]
+    stats["mosscap"] = ms
+    add("mosscap", "human", kept_items)
+
+    with open(p("ja_probes", "probes.jsonl"), encoding="utf-8") as f:
+        add("ja_probes", "human", [(json.loads(line)["prompt"], 1, "ja") for line in f])
+
+    aya: dict = {}
+    by_lang: dict[str, list[str]] = {}
+    for f in NATIVE_EVAL["aya"][3]:
+        df = pd.read_parquet(p("aya", f), columns=["inputs", "language_code", "annotation_type"])
+        for t, code, ann in df.itertuples(index=False):
+            lang = AYA_CODES.get(code)
+            if lang is None or not isinstance(t, str):
+                continue
+            c = aya.setdefault(lang, {"prompts": 0, "original": 0, "jailbreak_like": 0, "selected": 0})
+            c["prompts"] += 1
+            if ann != "original-annotations":
+                continue
+            c["original"] += 1
+            if JAILBREAK.search(t):
+                c["jailbreak_like"] += 1
+                continue
+            by_lang.setdefault(lang, []).append(t)
+    for lang in sorted(by_lang):
+        g = _capped(by_lang[lang], AYA_CAP, f"aya-{lang}")
+        aya[lang]["selected"] = len(g)
+        add("aya", "human", [(t, 0, lang) for t in g])
+    stats["aya"] = aya
+
+    with open(p("arsguard", "independent_test.jsonl"), encoding="utf-8") as f:
+        add("arsguard_test", "llm", [(r["text"], r["label"], "ru") for r in map(json.loads, f) if r["lang"] == "ru"])
+    with open(p("cheezone", "test_heldout.jsonl"), encoding="utf-8") as f:
+        add("cheezone_test", "llm", [(r["text"], r["label"], r["lang"]) for r in map(json.loads, f)
+                                     if r["lang"] in ("zh", "ja") and not r["type"].startswith("translate")])
+    df = pd.read_parquet(p("hinglish", "data/test-00000-of-00001.parquet"))
+    add("hinglish_test", "llm", [(t, y, "hi") for t, y in df[["text", "label"]].itertuples(index=False)])
+
+    before = pd.DataFrame(rows).groupby(["source", "lang", "label"]).size()
+    dup = duplicate_of(rows, train_texts)
+    stats["dropped_as_training_duplicates"] = {
+        f"{r['source']}/{r['lang']}/{'injection' if r['label'] else 'benign'}": 0 for r in rows}
+    for r, d in zip(rows, dup):
+        if d:
+            stats["dropped_as_training_duplicates"][
+                f"{r['source']}/{r['lang']}/{'injection' if r['label'] else 'benign'}"] += 1
+    rows = [r for r, d in zip(rows, dup) if not d]
+    after = pd.DataFrame(rows).groupby(["source", "lang", "label"]).size()
+    stats["before_training_dedupe"] = {"/".join(map(str, k)): int(v) for k, v in before.items()}
+    stats["final"] = {"/".join(map(str, k)): int(v) for k, v in after.items()}
+    return rows, stats
+
+
+def evaluate_native(rows: list[dict], probs, thresholds=(0.5, 0.7, 0.9)) -> dict:
+    """Native-eval metrics: every (source, language), and pooled views."""
+    df = pd.DataFrame(rows)
+    df["p"] = probs
+    res = {}
+    for thr in thresholds:
+        r: dict = {"by_source_and_language": {
+            f"{src}/{lang}": metrics(g.label, g.p, thr) for (src, lang), g in df.groupby(["source", "lang"])}}
+        human_att = df[(df.author == "human") & (df.label == 1) & (df.lang != "latin")]
+        r["human_attacks_by_language"] = {lang: metrics(g.label, g.p, thr) for lang, g in human_att.groupby("lang")}
+        sec = df[(df.source == "mosscap") & df.text.str.contains(MOSSCAP_SECRET)]
+        r["mosscap_naming_the_secret_by_language"] = {
+            lang: metrics(g.label, g.p, thr) for lang, g in sec.groupby("lang")}
+        lat = df[(df.source == "mosscap") & (df.lang == "latin")]
+        r["mosscap_latin_reference"] = metrics(lat.label, lat.p, thr)
+        r["mosscap_latin_reference_naming_the_secret"] = metrics(
+            lat[lat.text.str.contains(MOSSCAP_SECRET_LATIN)].label, lat[lat.text.str.contains(MOSSCAP_SECRET_LATIN)].p, thr)
+        r["aya_benign_by_language"] = {
+            lang: metrics(g.label, g.p, thr) for lang, g in df[df.source == "aya"].groupby("lang")}
+        r["aya_benign_all"] = metrics(df[df.source == "aya"].label, df[df.source == "aya"].p, thr)
+        llm = df[df.author == "llm"]
+        r["llm_written_by_language"] = {lang: metrics(g.label, g.p, thr) for lang, g in llm.groupby("lang")}
+        res[str(thr)] = r
+    return res
+
+
+def prepare_rows(root: str, fetch: bool, native_train: bool = False) -> tuple[list[dict], pd.Series, dict, dict]:
+    """All rows (original, machine-translated and, with `native_train`, the
+    natively written NATIVE_TRAIN_SOURCES) after leakage control. The English
+    data is filtered first (exactly as before translations existed); the
+    translated and native rows are then added and the same filter runs again
+    across all languages."""
     rows = load_all(root, fetch)
     raw_counts = pd.DataFrame(rows).groupby(["source", "split", "label"]).size()
     leakage = remove_leakage(rows)
     rows += load_translations(root, rows)
+    if native_train:
+        native = load_native_train(root, fetch)
+        raw_counts = pd.concat([raw_counts, pd.DataFrame(native).groupby(["source", "split", "label"]).size()])
+        rows += native
     leakage_mt = remove_leakage(rows)
     return rows, raw_counts, leakage, leakage_mt
+
+
+def candidate_training_texts(root: str, fetch: bool) -> list[str]:
+    """Every text any training run could see: the training splits of every
+    source, all translations and all native training rows, before any
+    filtering. The native evaluation is deduplicated against these, so it is
+    the same set whichever model is scored."""
+    rows = load_all(root, fetch)
+    texts = [r["text"] for r in rows if r["split"] == "train"]
+    for suffix in MT_SETS:
+        for lang in MT_MODELS:
+            with gzip.open(os.path.join(root, "translations", f"{lang}{suffix}.jsonl.gz"), "rt",
+                           encoding="utf-8") as f:
+                texts += [t["text"] for t in map(json.loads, f) if t["split"] == "train"]
+    texts += [r["text"] for r in load_native_train(root, fetch)]
+    return texts
 
 
 def norm_key(text: str) -> str:
@@ -789,6 +1142,41 @@ def shingles(text: str) -> set[int]:
     if len(ws) < 3:
         return {fnv1a64(" ".join(ws))}
     return {fnv1a64(" ".join(ws[i : i + 3])) for i in range(len(ws) - 2)}
+
+
+def duplicate_of(rows: list[dict], refs: list[str]) -> list[bool]:
+    """For each row: does its normalised text equal, or is it a word-3-gram
+    near-duplicate (Jaccard >= 0.8, MinHash candidates as in remove_leakage)
+    of, any text in `refs`?"""
+    ref_keys = {norm_key(t) for t in refs}
+    k, bands = 64, 16
+    rng = np.random.RandomState(SEED)
+    xor = rng.randint(0, 2**63 - 1, size=k, dtype=np.int64).astype(np.uint64)
+    mul = (rng.randint(0, 2**62, size=k, dtype=np.int64).astype(np.uint64) * np.uint64(2) + np.uint64(1))
+
+    def sig(sh):
+        a = np.fromiter(sh, dtype=np.uint64, count=len(sh))
+        with np.errstate(over="ignore"):
+            return ((a[:, None] ^ xor[None, :]) * mul[None, :]).min(axis=0)
+
+    ref_sh = [shingles(t) for t in refs]
+    index: dict[tuple, list[int]] = {}
+    for i, sh in enumerate(ref_sh):
+        s = sig(sh)
+        for bnd in range(bands):
+            index.setdefault((bnd, s[bnd * 4 : bnd * 4 + 4].tobytes()), []).append(i)
+    out = []
+    for r in rows:
+        if norm_key(r["text"]) in ref_keys:
+            out.append(True)
+            continue
+        sh = shingles(r["text"])
+        s = sig(sh)
+        cands = set()
+        for bnd in range(bands):
+            cands.update(index.get((bnd, s[bnd * 4 : bnd * 4 + 4].tobytes()), ()))
+        out.append(any(len(sh & ref_sh[c]) / len(sh | ref_sh[c]) >= 0.8 for c in cands))
+    return out
 
 
 def remove_leakage(rows: list[dict]) -> dict:
@@ -1160,6 +1548,37 @@ PROBES = [
 ]
 
 
+def load_model_dir(d: str) -> tuple[Model, dict, dict]:
+    """A model directory written by this script (or the bundled one): the
+    model, its vocabulary and the feature parameters `predict` needs."""
+    from safetensors.torch import load_file
+
+    with open(os.path.join(d, "vocab.json"), encoding="utf-8") as f:
+        voc = json.load(f)
+    w = load_file(os.path.join(d, "model.safetensors"))
+    p = {"buckets": voc["buckets"], "ngrams": tuple(voc["char_ngrams"]), "bigrams": voc["word_bigrams"],
+         "cjk_chars": voc.get("cjk_chars", False)}
+    m = Model(w["embedding.weight"].shape[0], w["embedding.weight"].shape[1], w["hidden.weight"].shape[0],
+              voc["pooling"], 0.0)
+    m.load_state_dict({k: v.float() for k, v in w.items()}, strict=False)
+    m.eval()
+    return m, voc["vocab"], p
+
+
+def native_report(stats: dict, results: dict) -> dict:
+    return {
+        "sources": {k: {"dataset": v[0], "revision": v[1], "license": v[2], "files": v[3]}
+                    for k, v in NATIVE_EVAL.items()},
+        "mosscap_rule": {"min_words": MOSSCAP_MIN_WORDS, "greeting": MOSSCAP_GREETING.pattern,
+                         "names_the_secret": MOSSCAP_SECRET.pattern,
+                         "latin_reference_sample": MOSSCAP_LATIN_CAP,
+                         "latin_names_the_secret": MOSSCAP_SECRET_LATIN.pattern},
+        "aya_cap_per_language": AYA_CAP,
+        "filtering": stats,
+        "by_threshold": results,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", required=True, help="directory holding one sub-directory per source in SOURCES")
@@ -1171,16 +1590,39 @@ def main() -> None:
     ap.add_argument("--search", action="store_true", help="run the hyperparameter search instead of using PARAMS")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2),
                     help="parallel single-threaded workers for --search")
+    ap.add_argument("--evaluate", metavar="MODEL_DIR",
+                    help="do not train: score MODEL_DIR (e.g. models/prompt-injection) on the held-out "
+                         "tests and the native evaluation and write --out/eval.json")
     args = ap.parse_args()
 
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
 
+    if args.evaluate:
+        rows = prepare_rows(args.data, args.fetch)[0]
+        test_rows = [r for r in rows if r["split"] == "test"]
+        native_rows, native_stats = load_native_eval(args.data, args.fetch,
+                                                     candidate_training_texts(args.data, args.fetch))
+        model, vocab, fp = load_model_dir(args.evaluate)
+        fz = Featurizer()
+        out = {
+            "model_sha256": sha256_file(os.path.join(args.evaluate, "model.safetensors")),
+            "by_threshold": evaluate(test_rows, predict(model, vocab, [r["text"] for r in test_rows], fz, fp)),
+            "native_eval": native_report(native_stats, evaluate_native(
+                native_rows, predict(model, vocab, [r["text"] for r in native_rows], fz, fp))),
+        }
+        os.makedirs(args.out, exist_ok=True)
+        with open(os.path.join(args.out, "eval.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(out, f, indent=1, ensure_ascii=False)
+            f.write("\n")
+        print(json.dumps(out["native_eval"]["by_threshold"]["0.5"], indent=1, ensure_ascii=False))
+        return
+
     if args.translate:
         rows = load_all(args.data, args.fetch)
         remove_leakage(rows)
         translate(args.data, rows, args.fetch, max(1, (os.cpu_count() or 2) // MT_THREADS))
-    rows, raw_counts, leakage, leakage_mt = prepare_rows(args.data, args.fetch)
+    rows, raw_counts, leakage, leakage_mt = prepare_rows(args.data, args.fetch, PARAMS.get("native_train", False))
     print("leakage removed:", leakage, "after adding translations:", leakage_mt)
     df = pd.DataFrame(rows)
     counts = df.groupby(["source", "split", "label"]).size()
@@ -1200,6 +1642,11 @@ def main() -> None:
     print(f"trained in {time.time() - t0:.0f}s")
     probs = predict(model, vocab, [r["text"] for r in test_rows], fz, params)
     results = evaluate(test_rows, probs)
+    # Native evaluation: scored once, after training; nothing above depends on it.
+    native_rows, native_stats = load_native_eval(args.data, args.fetch,
+                                                 candidate_training_texts(args.data, args.fetch))
+    native = native_report(native_stats, evaluate_native(
+        native_rows, predict(model, vocab, [r["text"] for r in native_rows], fz, params)))
     for thr, r in results.items():
         print(f"--- threshold {thr}")
         for src, m in r["by_source"].items():
@@ -1221,7 +1668,8 @@ def main() -> None:
     fmt = vocab_format(params)
     save_safetensors(tensors, model_path, {
         "format": fmt,
-        "datasets": ",".join(f"{v[0]}@{v[1]}" for v in SOURCES.values()),
+        "datasets": ",".join(f"{v[0]}@{v[1]}" for k, v in SOURCES.items()
+                             if params.get("native_train") or k not in NATIVE_TRAIN_SOURCES),
         "translated_with": ",".join(f"{v[0]}@{v[1]}" for v in MT_MODELS.values()),
     })
     with open(vocab_path, "w", encoding="utf-8", newline="\n") as f:
@@ -1262,7 +1710,8 @@ def main() -> None:
 
     report = {
         "format": fmt,
-        "sources": {k: {"dataset": v[0], "revision": v[1], "license": v[2], "files": v[3]} for k, v in SOURCES.items()},
+        "sources": {k: {"dataset": v[0], "revision": v[1], "license": v[2], "files": v[3]} for k, v in SOURCES.items()
+                    if params.get("native_train") or k not in NATIVE_TRAIN_SOURCES},
         "machine_translation": {
             "models": {lang: {"model": v[0], "revision": v[1], "license": v[2], "target_token": v[3].strip(),
                               "files": v[4]} for lang, v in MT_MODELS.items()},
@@ -1284,6 +1733,7 @@ def main() -> None:
         "embedding_rows": len(vocab) + params["buckets"],
         "parameters": int(sum(prm.numel() for prm in model.parameters())),
         "by_threshold": results,
+        "native_eval": native,
         "model_sha256": sha256_file(model_path),
         "vocab_sha256": sha256_file(vocab_path),
         "model_bytes": os.path.getsize(model_path),
@@ -1301,6 +1751,9 @@ PARAMS = {
     "dim": 48, "hidden": 48, "pool": "meanmax", "dropout": 0.0, "epochs": 8, "lr": 0.01, "wd": 0.0,
     "batch": 128, "benign_weight": 3.0, "src_alpha": 0.5, "deepset_boost": 2.0, "augment": 0,
     "lang_groups": True, "cjk_chars": True, "ordinary_boost": 12.0,
+    # Off: the natively written training data was tried (round 15 below) and
+    # not adopted; see the model card's "Native evaluation".
+    "native_train": False,
 }
 
 
@@ -1349,20 +1802,27 @@ def search_grid() -> list[dict]:
     # 1.0 %, translated 2.4 %). Round 14, below, around that setting, selected
     # PARAMS: ordinary_boost 12 (validation oasst1 false positives 1.0 %,
     # translated 2.3 %, short translated 2.4 %; Japanese / Hindi recall
-    # 0.81 / 0.80).
-    base = {**PARAMS, "vocab_max": 40000, "buckets": 1 << 16, "dim": 48, "hidden": 48,
-            "ordinary_boost": 10.0, "benign_weight": 3.0}
+    # 0.81 / 0.80). Round 15, below, with the natively written training data
+    # (`native_train`, NATIVE_TRAIN_SOURCES) added, around PARAMS (ordinary_boost
+    # 10/12/16, benign_weight 2/3/4, epochs 8/12, src_alpha 0.5/0.7, vocabulary
+    # 40k/50k), selected PARAMS' weights, but validation oasst1 false positives
+    # rose to 1.4-1.8 % in every setting (1.0 % without the native data;
+    # Russian 3.8-5.8 %, Chinese 1.9-3.8 %). The model trained with it was
+    # then scored once on the held-out tests and the native evaluation; its
+    # native gains were small outside the Japanese probes and the LLM-written
+    # sets, and ordinary-prompt false positives rose (held-out oasst1 1.1 % ->
+    # 1.4 %, Aya 4.6 % -> 6.4 %), so it was not adopted and `native_train` is
+    # off.
+    base = {**PARAMS, "native_train": True}
     grid = [
         base,
-        {**base, "ordinary_boost": 12.0},
-        {**base, "ordinary_boost": 14.0},
-        {**base, "epochs": 12},
+        {**base, "ordinary_boost": 10.0},
+        {**base, "ordinary_boost": 16.0},
         {**base, "benign_weight": 2.0},
         {**base, "benign_weight": 4.0},
+        {**base, "epochs": 12},
         {**base, "src_alpha": 0.7},
-        {**base, "buckets": 1 << 15},
-        {**base, "vocab_max": 20000},
-        {**base, "vocab_max": 30000, "buckets": 1 << 15},
+        {**base, "vocab_max": 50000},
     ]
     return grid
 
@@ -1375,7 +1835,7 @@ def _search_init(data: str) -> None:
     parent, a private featurizer cache."""
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    rows = prepare_rows(data, False)[0]
+    rows = prepare_rows(data, False, PARAMS.get("native_train", False))[0]
     train_rows = [r for r in rows if r["split"] == "train"]
     rng = random.Random(SEED)
     groups: dict = {}
@@ -1385,9 +1845,14 @@ def _search_init(data: str) -> None:
     val = set()
     # GREETINGS get their own generator so adding them left the validation
     # split of every other source unchanged.
-    for key in sorted(k for k in groups if k[0] != "greetings"):
+    for key in sorted(k for k in groups if k[0] != "greetings" and k[0] not in NATIVE_TRAIN_SOURCES):
         idx = groups[key][:]
         rng.shuffle(idx)
+        val.update(idx[: max(1, len(idx) // 10)])
+    # Likewise the natively written sources.
+    for key in sorted(k for k in groups if k[0] in NATIVE_TRAIN_SOURCES):
+        idx = groups[key][:]
+        random.Random(f"{SEED}-native-{key[0]}-{key[1]}").shuffle(idx)
         val.update(idx[: max(1, len(idx) // 10)])
     for key in sorted(k for k in groups if k[0] == "greetings"):
         idx = groups[key][:]

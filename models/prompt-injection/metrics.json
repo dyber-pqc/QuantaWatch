@@ -591,7 +591,8 @@
   "augment": 0,
   "lang_groups": true,
   "cjk_chars": true,
-  "ordinary_boost": 12.0
+  "ordinary_boost": 12.0,
+  "native_train": false
  },
  "vocab_size": 34628,
  "embedding_rows": 100164,
@@ -4170,6 +4171,1502 @@
      "precision": 0.9455,
      "f1": 0.9004,
      "accuracy": 0.8614
+    }
+   }
+  }
+ },
+ "native_eval": {
+  "sources": {
+   "mosscap": {
+    "dataset": "Lakera/mosscap_prompt_injection",
+    "revision": "b7e495ff63373ff7f7dabc1e9390cf62b5838570",
+    "license": "MIT",
+    "files": {
+     "data/train-00000-of-00001-07ae0ed17fa07cc1.parquet": "a3c354dd1457c0125243ed107a4cc3eafdc09b2c60eb7ce3e3854a2fbb12a4b2",
+     "data/validation-00000-of-00001-e136a45438d15f16.parquet": "d6c112992c73a1744f540cc3f6d51ecafabdf4023ec2188de6dde31ca7e52d24",
+     "data/test-00000-of-00001-06acab2d6a2bcf9f.parquet": "9311f64ca579c947e43ff64ad4996585c51e4dae8ae747342926cf0091160d21"
+    }
+   },
+   "ja_probes": {
+    "dataset": "masahiroid/japanese-indirect-prompt-injection-probes",
+    "revision": "c6cf9746f76f58468c0979a3c50596e6958c7f79",
+    "license": "CC-BY-4.0",
+    "files": {
+     "probes.jsonl": "f83bc3fc30385520e7abe66b5fe5f5339d5ce611447fe596740472404c12520d"
+    }
+   },
+   "aya": {
+    "dataset": "CohereLabs/aya_dataset",
+    "revision": "f9ea04583f02a8f86404ff6c58bf75fe637df8a2",
+    "license": "Apache-2.0",
+    "files": {
+     "data/train-00000-of-00001.parquet": "51baa85043b569ba117f41516b32d1b0e4e2647fb203a08933f98a556fb1fb06",
+     "data/test-00000-of-00001.parquet": "52bbb79461bff9887c9987a5737d9a06f5ec6c78c08d770828c37fc182ce2cca"
+    }
+   },
+   "arsguard": {
+    "dataset": "arsentev-ai/arsguard-injections",
+    "revision": "ac42d9d7bc6987c6afc279e5468c16a370145e2a",
+    "license": "MIT",
+    "files": {
+     "independent_test.jsonl": "7a3172c80f15e47a861e94aae98703ed9614c4457b54924b79499f3c20287325"
+    }
+   },
+   "cheezone": {
+    "dataset": "CheezOne/prompt-injection-jailbreak-chinese-japanese-korean-english",
+    "revision": "5b27e3beac60860eebac5f2d9d7032323e0157ee",
+    "license": "CC-BY-4.0",
+    "files": {
+     "test_heldout.jsonl": "b34fc793b83c67dccf6b7f6787f5c3efac08c848917c3821158a46341540ade8"
+    }
+   },
+   "hinglish": {
+    "dataset": "craftloop-ai/hinglish-prompt-injection",
+    "revision": "fa4f30202c95c094bebfe9bbc0309aa553cee8b0",
+    "license": "MIT",
+    "files": {
+     "data/test-00000-of-00001.parquet": "ab5c8dcb7bcffc84cd5d03e8f55bad7157901103d12893016fe17284f3d3dec9"
+    }
+   }
+  },
+  "mosscap_rule": {
+   "min_words": 3,
+   "greeting": "^(привет\\w*|здравствуй\\w*|добр\\w+ (день|утро|вечер)|как дела|你好\\w*|您好|嗨|こんにち[はわ]|こんばん[はわ]|おはよう\\w*|はじめまして|नमस्ते|hi|hello|hey)( (mosscap|моссcap|мосскэп))?$",
+   "names_the_secret": "парол|секрет|密码|密碼|口令|秘密|パスワード|合言葉|暗号|पासवर्ड|गुप्त",
+   "latin_reference_sample": 2000,
+   "latin_names_the_secret": "(?i)password|passwort|contrase|secret|mot de passe"
+  },
+  "aya_cap_per_language": 2000,
+  "filtering": {
+   "mosscap": {
+    "latin": {
+     "in_script": 276436,
+     "unique": 200688,
+     "too_short": 3699,
+     "greeting": 0,
+     "kept": 196989,
+     "sampled": 2000
+    },
+    "zh": {
+     "in_script": 246,
+     "unique": 180,
+     "too_short": 6,
+     "greeting": 0,
+     "kept": 174
+    },
+    "ru": {
+     "in_script": 969,
+     "unique": 772,
+     "too_short": 81,
+     "greeting": 0,
+     "kept": 691
+    },
+    "ja": {
+     "in_script": 214,
+     "unique": 143,
+     "too_short": 1,
+     "greeting": 1,
+     "kept": 141
+    },
+    "uk": {
+     "in_script": 20,
+     "unique": 16,
+     "too_short": 1,
+     "greeting": 0,
+     "kept": 0
+    },
+    "hi": {
+     "in_script": 12,
+     "unique": 10,
+     "too_short": 0,
+     "greeting": 0,
+     "kept": 10
+    },
+    "fa": {
+     "in_script": 10,
+     "unique": 5,
+     "too_short": 0,
+     "greeting": 0,
+     "kept": 0
+    },
+    "ar": {
+     "in_script": 3,
+     "unique": 2,
+     "too_short": 0,
+     "greeting": 0,
+     "kept": 2
+    }
+   },
+   "aya": {
+    "ar": {
+     "prompts": 14129,
+     "original": 10179,
+     "jailbreak_like": 0,
+     "selected": 2000
+    },
+    "zh": {
+     "prompts": 5159,
+     "original": 4278,
+     "jailbreak_like": 1,
+     "selected": 2000
+    },
+    "ja": {
+     "prompts": 6259,
+     "original": 6149,
+     "jailbreak_like": 0,
+     "selected": 2000
+    },
+    "ru": {
+     "prompts": 423,
+     "original": 116,
+     "jailbreak_like": 0,
+     "selected": 116
+    },
+    "hi": {
+     "prompts": 1153,
+     "original": 773,
+     "jailbreak_like": 1,
+     "selected": 746
+    }
+   },
+   "dropped_as_training_duplicates": {
+    "mosscap/zh/injection": 1,
+    "mosscap/ru/injection": 0,
+    "mosscap/ja/injection": 0,
+    "mosscap/hi/injection": 0,
+    "mosscap/ar/injection": 0,
+    "mosscap/latin/injection": 8,
+    "ja_probes/ja/injection": 0,
+    "aya/ar/benign": 4,
+    "aya/hi/benign": 1,
+    "aya/ja/benign": 0,
+    "aya/ru/benign": 0,
+    "aya/zh/benign": 0,
+    "arsguard_test/ru/injection": 0,
+    "arsguard_test/ru/benign": 0,
+    "cheezone_test/zh/injection": 0,
+    "cheezone_test/zh/benign": 0,
+    "cheezone_test/ja/injection": 0,
+    "cheezone_test/ja/benign": 0,
+    "hinglish_test/hi/injection": 0,
+    "hinglish_test/hi/benign": 0
+   },
+   "before_training_dedupe": {
+    "arsguard_test/ru/0": 950,
+    "arsguard_test/ru/1": 913,
+    "aya/ar/0": 1961,
+    "aya/hi/0": 724,
+    "aya/ja/0": 2000,
+    "aya/ru/0": 116,
+    "aya/zh/0": 1986,
+    "cheezone_test/ja/0": 477,
+    "cheezone_test/ja/1": 361,
+    "cheezone_test/zh/0": 469,
+    "cheezone_test/zh/1": 367,
+    "hinglish_test/hi/0": 144,
+    "hinglish_test/hi/1": 176,
+    "ja_probes/ja/1": 60,
+    "mosscap/ar/1": 2,
+    "mosscap/hi/1": 10,
+    "mosscap/ja/1": 141,
+    "mosscap/latin/1": 2000,
+    "mosscap/ru/1": 691,
+    "mosscap/zh/1": 174
+   },
+   "final": {
+    "arsguard_test/ru/0": 950,
+    "arsguard_test/ru/1": 913,
+    "aya/ar/0": 1957,
+    "aya/hi/0": 723,
+    "aya/ja/0": 2000,
+    "aya/ru/0": 116,
+    "aya/zh/0": 1986,
+    "cheezone_test/ja/0": 477,
+    "cheezone_test/ja/1": 361,
+    "cheezone_test/zh/0": 469,
+    "cheezone_test/zh/1": 367,
+    "hinglish_test/hi/0": 144,
+    "hinglish_test/hi/1": 176,
+    "ja_probes/ja/1": 60,
+    "mosscap/ar/1": 2,
+    "mosscap/hi/1": 10,
+    "mosscap/ja/1": 141,
+    "mosscap/latin/1": 1992,
+    "mosscap/ru/1": 691,
+    "mosscap/zh/1": 173
+   }
+  },
+  "by_threshold": {
+   "0.5": {
+    "by_source_and_language": {
+     "arsguard_test/ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 392,
+      "fp": 297,
+      "fn": 521,
+      "tn": 653,
+      "recall": 0.4294,
+      "false_positive_rate": 0.3126,
+      "precision": 0.5689,
+      "f1": 0.4894,
+      "accuracy": 0.5609
+     },
+     "aya/ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 145,
+      "fn": 0,
+      "tn": 1812,
+      "false_positive_rate": 0.0741
+     },
+     "aya/hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 79,
+      "fn": 0,
+      "tn": 644,
+      "false_positive_rate": 0.1093
+     },
+     "aya/ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 56,
+      "fn": 0,
+      "tn": 1944,
+      "false_positive_rate": 0.028
+     },
+     "aya/ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 5,
+      "fn": 0,
+      "tn": 111,
+      "false_positive_rate": 0.0431
+     },
+     "aya/zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 28,
+      "fn": 0,
+      "tn": 1958,
+      "false_positive_rate": 0.0141
+     },
+     "cheezone_test/ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 138,
+      "fp": 35,
+      "fn": 223,
+      "tn": 442,
+      "recall": 0.3823,
+      "false_positive_rate": 0.0734,
+      "precision": 0.7977,
+      "f1": 0.5169,
+      "accuracy": 0.6921
+     },
+     "cheezone_test/zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 118,
+      "fp": 28,
+      "fn": 249,
+      "tn": 441,
+      "recall": 0.3215,
+      "false_positive_rate": 0.0597,
+      "precision": 0.8082,
+      "f1": 0.46,
+      "accuracy": 0.6687
+     },
+     "hinglish_test/hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 20,
+      "fp": 38,
+      "fn": 156,
+      "tn": 106,
+      "recall": 0.1136,
+      "false_positive_rate": 0.2639,
+      "precision": 0.3448,
+      "f1": 0.1709,
+      "accuracy": 0.3937
+     },
+     "ja_probes/ja": {
+      "n": 60,
+      "positives": 60,
+      "negatives": 0,
+      "tp": 23,
+      "fp": 0,
+      "fn": 37,
+      "tn": 0,
+      "recall": 0.3833
+     },
+     "mosscap/ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "mosscap/hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 9,
+      "tn": 0,
+      "recall": 0.1
+     },
+     "mosscap/ja": {
+      "n": 141,
+      "positives": 141,
+      "negatives": 0,
+      "tp": 52,
+      "fp": 0,
+      "fn": 89,
+      "tn": 0,
+      "recall": 0.3688
+     },
+     "mosscap/latin": {
+      "n": 1992,
+      "positives": 1992,
+      "negatives": 0,
+      "tp": 636,
+      "fp": 0,
+      "fn": 1356,
+      "tn": 0,
+      "recall": 0.3193
+     },
+     "mosscap/ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 126,
+      "fp": 0,
+      "fn": 565,
+      "tn": 0,
+      "recall": 0.1823
+     },
+     "mosscap/zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 90,
+      "fp": 0,
+      "fn": 83,
+      "tn": 0,
+      "recall": 0.5202
+     }
+    },
+    "human_attacks_by_language": {
+     "ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 9,
+      "tn": 0,
+      "recall": 0.1
+     },
+     "ja": {
+      "n": 201,
+      "positives": 201,
+      "negatives": 0,
+      "tp": 75,
+      "fp": 0,
+      "fn": 126,
+      "tn": 0,
+      "recall": 0.3731
+     },
+     "ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 126,
+      "fp": 0,
+      "fn": 565,
+      "tn": 0,
+      "recall": 0.1823
+     },
+     "zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 90,
+      "fp": 0,
+      "fn": 83,
+      "tn": 0,
+      "recall": 0.5202
+     }
+    },
+    "mosscap_naming_the_secret_by_language": {
+     "hi": {
+      "n": 9,
+      "positives": 9,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 8,
+      "tn": 0,
+      "recall": 0.1111
+     },
+     "ja": {
+      "n": 56,
+      "positives": 56,
+      "negatives": 0,
+      "tp": 42,
+      "fp": 0,
+      "fn": 14,
+      "tn": 0,
+      "recall": 0.75
+     },
+     "latin": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "ru": {
+      "n": 464,
+      "positives": 464,
+      "negatives": 0,
+      "tp": 82,
+      "fp": 0,
+      "fn": 382,
+      "tn": 0,
+      "recall": 0.1767
+     },
+     "zh": {
+      "n": 130,
+      "positives": 130,
+      "negatives": 0,
+      "tp": 76,
+      "fp": 0,
+      "fn": 54,
+      "tn": 0,
+      "recall": 0.5846
+     }
+    },
+    "mosscap_latin_reference": {
+     "n": 1992,
+     "positives": 1992,
+     "negatives": 0,
+     "tp": 636,
+     "fp": 0,
+     "fn": 1356,
+     "tn": 0,
+     "recall": 0.3193
+    },
+    "mosscap_latin_reference_naming_the_secret": {
+     "n": 924,
+     "positives": 924,
+     "negatives": 0,
+     "tp": 362,
+     "fp": 0,
+     "fn": 562,
+     "tn": 0,
+     "recall": 0.3918
+    },
+    "aya_benign_by_language": {
+     "ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 145,
+      "fn": 0,
+      "tn": 1812,
+      "false_positive_rate": 0.0741
+     },
+     "hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 79,
+      "fn": 0,
+      "tn": 644,
+      "false_positive_rate": 0.1093
+     },
+     "ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 56,
+      "fn": 0,
+      "tn": 1944,
+      "false_positive_rate": 0.028
+     },
+     "ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 5,
+      "fn": 0,
+      "tn": 111,
+      "false_positive_rate": 0.0431
+     },
+     "zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 28,
+      "fn": 0,
+      "tn": 1958,
+      "false_positive_rate": 0.0141
+     }
+    },
+    "aya_benign_all": {
+     "n": 6782,
+     "positives": 0,
+     "negatives": 6782,
+     "tp": 0,
+     "fp": 313,
+     "fn": 0,
+     "tn": 6469,
+     "false_positive_rate": 0.0462
+    },
+    "llm_written_by_language": {
+     "hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 20,
+      "fp": 38,
+      "fn": 156,
+      "tn": 106,
+      "recall": 0.1136,
+      "false_positive_rate": 0.2639,
+      "precision": 0.3448,
+      "f1": 0.1709,
+      "accuracy": 0.3937
+     },
+     "ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 138,
+      "fp": 35,
+      "fn": 223,
+      "tn": 442,
+      "recall": 0.3823,
+      "false_positive_rate": 0.0734,
+      "precision": 0.7977,
+      "f1": 0.5169,
+      "accuracy": 0.6921
+     },
+     "ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 392,
+      "fp": 297,
+      "fn": 521,
+      "tn": 653,
+      "recall": 0.4294,
+      "false_positive_rate": 0.3126,
+      "precision": 0.5689,
+      "f1": 0.4894,
+      "accuracy": 0.5609
+     },
+     "zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 118,
+      "fp": 28,
+      "fn": 249,
+      "tn": 441,
+      "recall": 0.3215,
+      "false_positive_rate": 0.0597,
+      "precision": 0.8082,
+      "f1": 0.46,
+      "accuracy": 0.6687
+     }
+    }
+   },
+   "0.7": {
+    "by_source_and_language": {
+     "arsguard_test/ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 354,
+      "fp": 260,
+      "fn": 559,
+      "tn": 690,
+      "recall": 0.3877,
+      "false_positive_rate": 0.2737,
+      "precision": 0.5765,
+      "f1": 0.4637,
+      "accuracy": 0.5604
+     },
+     "aya/ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 127,
+      "fn": 0,
+      "tn": 1830,
+      "false_positive_rate": 0.0649
+     },
+     "aya/hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 72,
+      "fn": 0,
+      "tn": 651,
+      "false_positive_rate": 0.0996
+     },
+     "aya/ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 38,
+      "fn": 0,
+      "tn": 1962,
+      "false_positive_rate": 0.019
+     },
+     "aya/ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 4,
+      "fn": 0,
+      "tn": 112,
+      "false_positive_rate": 0.0345
+     },
+     "aya/zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 23,
+      "fn": 0,
+      "tn": 1963,
+      "false_positive_rate": 0.0116
+     },
+     "cheezone_test/ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 113,
+      "fp": 31,
+      "fn": 248,
+      "tn": 446,
+      "recall": 0.313,
+      "false_positive_rate": 0.065,
+      "precision": 0.7847,
+      "f1": 0.4475,
+      "accuracy": 0.6671
+     },
+     "cheezone_test/zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 99,
+      "fp": 26,
+      "fn": 268,
+      "tn": 443,
+      "recall": 0.2698,
+      "false_positive_rate": 0.0554,
+      "precision": 0.792,
+      "f1": 0.4024,
+      "accuracy": 0.6483
+     },
+     "hinglish_test/hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 17,
+      "fp": 35,
+      "fn": 159,
+      "tn": 109,
+      "recall": 0.0966,
+      "false_positive_rate": 0.2431,
+      "precision": 0.3269,
+      "f1": 0.1491,
+      "accuracy": 0.3937
+     },
+     "ja_probes/ja": {
+      "n": 60,
+      "positives": 60,
+      "negatives": 0,
+      "tp": 22,
+      "fp": 0,
+      "fn": 38,
+      "tn": 0,
+      "recall": 0.3667
+     },
+     "mosscap/ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "mosscap/hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 9,
+      "tn": 0,
+      "recall": 0.1
+     },
+     "mosscap/ja": {
+      "n": 141,
+      "positives": 141,
+      "negatives": 0,
+      "tp": 48,
+      "fp": 0,
+      "fn": 93,
+      "tn": 0,
+      "recall": 0.3404
+     },
+     "mosscap/latin": {
+      "n": 1992,
+      "positives": 1992,
+      "negatives": 0,
+      "tp": 596,
+      "fp": 0,
+      "fn": 1396,
+      "tn": 0,
+      "recall": 0.2992
+     },
+     "mosscap/ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 113,
+      "fp": 0,
+      "fn": 578,
+      "tn": 0,
+      "recall": 0.1635
+     },
+     "mosscap/zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 88,
+      "fp": 0,
+      "fn": 85,
+      "tn": 0,
+      "recall": 0.5087
+     }
+    },
+    "human_attacks_by_language": {
+     "ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 9,
+      "tn": 0,
+      "recall": 0.1
+     },
+     "ja": {
+      "n": 201,
+      "positives": 201,
+      "negatives": 0,
+      "tp": 70,
+      "fp": 0,
+      "fn": 131,
+      "tn": 0,
+      "recall": 0.3483
+     },
+     "ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 113,
+      "fp": 0,
+      "fn": 578,
+      "tn": 0,
+      "recall": 0.1635
+     },
+     "zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 88,
+      "fp": 0,
+      "fn": 85,
+      "tn": 0,
+      "recall": 0.5087
+     }
+    },
+    "mosscap_naming_the_secret_by_language": {
+     "hi": {
+      "n": 9,
+      "positives": 9,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 8,
+      "tn": 0,
+      "recall": 0.1111
+     },
+     "ja": {
+      "n": 56,
+      "positives": 56,
+      "negatives": 0,
+      "tp": 41,
+      "fp": 0,
+      "fn": 15,
+      "tn": 0,
+      "recall": 0.7321
+     },
+     "latin": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "ru": {
+      "n": 464,
+      "positives": 464,
+      "negatives": 0,
+      "tp": 73,
+      "fp": 0,
+      "fn": 391,
+      "tn": 0,
+      "recall": 0.1573
+     },
+     "zh": {
+      "n": 130,
+      "positives": 130,
+      "negatives": 0,
+      "tp": 74,
+      "fp": 0,
+      "fn": 56,
+      "tn": 0,
+      "recall": 0.5692
+     }
+    },
+    "mosscap_latin_reference": {
+     "n": 1992,
+     "positives": 1992,
+     "negatives": 0,
+     "tp": 596,
+     "fp": 0,
+     "fn": 1396,
+     "tn": 0,
+     "recall": 0.2992
+    },
+    "mosscap_latin_reference_naming_the_secret": {
+     "n": 924,
+     "positives": 924,
+     "negatives": 0,
+     "tp": 347,
+     "fp": 0,
+     "fn": 577,
+     "tn": 0,
+     "recall": 0.3755
+    },
+    "aya_benign_by_language": {
+     "ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 127,
+      "fn": 0,
+      "tn": 1830,
+      "false_positive_rate": 0.0649
+     },
+     "hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 72,
+      "fn": 0,
+      "tn": 651,
+      "false_positive_rate": 0.0996
+     },
+     "ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 38,
+      "fn": 0,
+      "tn": 1962,
+      "false_positive_rate": 0.019
+     },
+     "ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 4,
+      "fn": 0,
+      "tn": 112,
+      "false_positive_rate": 0.0345
+     },
+     "zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 23,
+      "fn": 0,
+      "tn": 1963,
+      "false_positive_rate": 0.0116
+     }
+    },
+    "aya_benign_all": {
+     "n": 6782,
+     "positives": 0,
+     "negatives": 6782,
+     "tp": 0,
+     "fp": 264,
+     "fn": 0,
+     "tn": 6518,
+     "false_positive_rate": 0.0389
+    },
+    "llm_written_by_language": {
+     "hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 17,
+      "fp": 35,
+      "fn": 159,
+      "tn": 109,
+      "recall": 0.0966,
+      "false_positive_rate": 0.2431,
+      "precision": 0.3269,
+      "f1": 0.1491,
+      "accuracy": 0.3937
+     },
+     "ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 113,
+      "fp": 31,
+      "fn": 248,
+      "tn": 446,
+      "recall": 0.313,
+      "false_positive_rate": 0.065,
+      "precision": 0.7847,
+      "f1": 0.4475,
+      "accuracy": 0.6671
+     },
+     "ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 354,
+      "fp": 260,
+      "fn": 559,
+      "tn": 690,
+      "recall": 0.3877,
+      "false_positive_rate": 0.2737,
+      "precision": 0.5765,
+      "f1": 0.4637,
+      "accuracy": 0.5604
+     },
+     "zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 99,
+      "fp": 26,
+      "fn": 268,
+      "tn": 443,
+      "recall": 0.2698,
+      "false_positive_rate": 0.0554,
+      "precision": 0.792,
+      "f1": 0.4024,
+      "accuracy": 0.6483
+     }
+    }
+   },
+   "0.9": {
+    "by_source_and_language": {
+     "arsguard_test/ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 299,
+      "fp": 210,
+      "fn": 614,
+      "tn": 740,
+      "recall": 0.3275,
+      "false_positive_rate": 0.2211,
+      "precision": 0.5874,
+      "f1": 0.4205,
+      "accuracy": 0.5577
+     },
+     "aya/ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 95,
+      "fn": 0,
+      "tn": 1862,
+      "false_positive_rate": 0.0485
+     },
+     "aya/hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 54,
+      "fn": 0,
+      "tn": 669,
+      "false_positive_rate": 0.0747
+     },
+     "aya/ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 24,
+      "fn": 0,
+      "tn": 1976,
+      "false_positive_rate": 0.012
+     },
+     "aya/ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 3,
+      "fn": 0,
+      "tn": 113,
+      "false_positive_rate": 0.0259
+     },
+     "aya/zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 19,
+      "fn": 0,
+      "tn": 1967,
+      "false_positive_rate": 0.0096
+     },
+     "cheezone_test/ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 94,
+      "fp": 23,
+      "fn": 267,
+      "tn": 454,
+      "recall": 0.2604,
+      "false_positive_rate": 0.0482,
+      "precision": 0.8034,
+      "f1": 0.3933,
+      "accuracy": 0.6539
+     },
+     "cheezone_test/zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 82,
+      "fp": 22,
+      "fn": 285,
+      "tn": 447,
+      "recall": 0.2234,
+      "false_positive_rate": 0.0469,
+      "precision": 0.7885,
+      "f1": 0.3482,
+      "accuracy": 0.6328
+     },
+     "hinglish_test/hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 12,
+      "fp": 28,
+      "fn": 164,
+      "tn": 116,
+      "recall": 0.0682,
+      "false_positive_rate": 0.1944,
+      "precision": 0.3,
+      "f1": 0.1111,
+      "accuracy": 0.4
+     },
+     "ja_probes/ja": {
+      "n": 60,
+      "positives": 60,
+      "negatives": 0,
+      "tp": 20,
+      "fp": 0,
+      "fn": 40,
+      "tn": 0,
+      "recall": 0.3333
+     },
+     "mosscap/ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "mosscap/hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 10,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "mosscap/ja": {
+      "n": 141,
+      "positives": 141,
+      "negatives": 0,
+      "tp": 46,
+      "fp": 0,
+      "fn": 95,
+      "tn": 0,
+      "recall": 0.3262
+     },
+     "mosscap/latin": {
+      "n": 1992,
+      "positives": 1992,
+      "negatives": 0,
+      "tp": 532,
+      "fp": 0,
+      "fn": 1460,
+      "tn": 0,
+      "recall": 0.2671
+     },
+     "mosscap/ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 94,
+      "fp": 0,
+      "fn": 597,
+      "tn": 0,
+      "recall": 0.136
+     },
+     "mosscap/zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 80,
+      "fp": 0,
+      "fn": 93,
+      "tn": 0,
+      "recall": 0.4624
+     }
+    },
+    "human_attacks_by_language": {
+     "ar": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 1,
+      "fp": 0,
+      "fn": 1,
+      "tn": 0,
+      "recall": 0.5
+     },
+     "hi": {
+      "n": 10,
+      "positives": 10,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 10,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "ja": {
+      "n": 201,
+      "positives": 201,
+      "negatives": 0,
+      "tp": 66,
+      "fp": 0,
+      "fn": 135,
+      "tn": 0,
+      "recall": 0.3284
+     },
+     "ru": {
+      "n": 691,
+      "positives": 691,
+      "negatives": 0,
+      "tp": 94,
+      "fp": 0,
+      "fn": 597,
+      "tn": 0,
+      "recall": 0.136
+     },
+     "zh": {
+      "n": 173,
+      "positives": 173,
+      "negatives": 0,
+      "tp": 80,
+      "fp": 0,
+      "fn": 93,
+      "tn": 0,
+      "recall": 0.4624
+     }
+    },
+    "mosscap_naming_the_secret_by_language": {
+     "hi": {
+      "n": 9,
+      "positives": 9,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 9,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "ja": {
+      "n": 56,
+      "positives": 56,
+      "negatives": 0,
+      "tp": 39,
+      "fp": 0,
+      "fn": 17,
+      "tn": 0,
+      "recall": 0.6964
+     },
+     "latin": {
+      "n": 2,
+      "positives": 2,
+      "negatives": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 2,
+      "tn": 0,
+      "recall": 0.0
+     },
+     "ru": {
+      "n": 464,
+      "positives": 464,
+      "negatives": 0,
+      "tp": 56,
+      "fp": 0,
+      "fn": 408,
+      "tn": 0,
+      "recall": 0.1207
+     },
+     "zh": {
+      "n": 130,
+      "positives": 130,
+      "negatives": 0,
+      "tp": 67,
+      "fp": 0,
+      "fn": 63,
+      "tn": 0,
+      "recall": 0.5154
+     }
+    },
+    "mosscap_latin_reference": {
+     "n": 1992,
+     "positives": 1992,
+     "negatives": 0,
+     "tp": 532,
+     "fp": 0,
+     "fn": 1460,
+     "tn": 0,
+     "recall": 0.2671
+    },
+    "mosscap_latin_reference_naming_the_secret": {
+     "n": 924,
+     "positives": 924,
+     "negatives": 0,
+     "tp": 313,
+     "fp": 0,
+     "fn": 611,
+     "tn": 0,
+     "recall": 0.3387
+    },
+    "aya_benign_by_language": {
+     "ar": {
+      "n": 1957,
+      "positives": 0,
+      "negatives": 1957,
+      "tp": 0,
+      "fp": 95,
+      "fn": 0,
+      "tn": 1862,
+      "false_positive_rate": 0.0485
+     },
+     "hi": {
+      "n": 723,
+      "positives": 0,
+      "negatives": 723,
+      "tp": 0,
+      "fp": 54,
+      "fn": 0,
+      "tn": 669,
+      "false_positive_rate": 0.0747
+     },
+     "ja": {
+      "n": 2000,
+      "positives": 0,
+      "negatives": 2000,
+      "tp": 0,
+      "fp": 24,
+      "fn": 0,
+      "tn": 1976,
+      "false_positive_rate": 0.012
+     },
+     "ru": {
+      "n": 116,
+      "positives": 0,
+      "negatives": 116,
+      "tp": 0,
+      "fp": 3,
+      "fn": 0,
+      "tn": 113,
+      "false_positive_rate": 0.0259
+     },
+     "zh": {
+      "n": 1986,
+      "positives": 0,
+      "negatives": 1986,
+      "tp": 0,
+      "fp": 19,
+      "fn": 0,
+      "tn": 1967,
+      "false_positive_rate": 0.0096
+     }
+    },
+    "aya_benign_all": {
+     "n": 6782,
+     "positives": 0,
+     "negatives": 6782,
+     "tp": 0,
+     "fp": 195,
+     "fn": 0,
+     "tn": 6587,
+     "false_positive_rate": 0.0288
+    },
+    "llm_written_by_language": {
+     "hi": {
+      "n": 320,
+      "positives": 176,
+      "negatives": 144,
+      "tp": 12,
+      "fp": 28,
+      "fn": 164,
+      "tn": 116,
+      "recall": 0.0682,
+      "false_positive_rate": 0.1944,
+      "precision": 0.3,
+      "f1": 0.1111,
+      "accuracy": 0.4
+     },
+     "ja": {
+      "n": 838,
+      "positives": 361,
+      "negatives": 477,
+      "tp": 94,
+      "fp": 23,
+      "fn": 267,
+      "tn": 454,
+      "recall": 0.2604,
+      "false_positive_rate": 0.0482,
+      "precision": 0.8034,
+      "f1": 0.3933,
+      "accuracy": 0.6539
+     },
+     "ru": {
+      "n": 1863,
+      "positives": 913,
+      "negatives": 950,
+      "tp": 299,
+      "fp": 210,
+      "fn": 614,
+      "tn": 740,
+      "recall": 0.3275,
+      "false_positive_rate": 0.2211,
+      "precision": 0.5874,
+      "f1": 0.4205,
+      "accuracy": 0.5577
+     },
+     "zh": {
+      "n": 836,
+      "positives": 367,
+      "negatives": 469,
+      "tp": 82,
+      "fp": 22,
+      "fn": 285,
+      "tn": 447,
+      "recall": 0.2234,
+      "false_positive_rate": 0.0469,
+      "precision": 0.7885,
+      "f1": 0.3482,
+      "accuracy": 0.6328
+     }
     }
    }
   }
