@@ -90,6 +90,17 @@ async fn live_cloud_connectors() {
         if !rows.is_empty() && rows.iter().all(|r| r.pqc_status == "unknown") {
             failures.push(format!("{p}: no asset was classified (all pqc=unknown)"));
         }
+        // Asset kinds the test estate is known to hold (for example
+        // `load_balancer_listener,cdn_distribution`): each must be found and
+        // classified.
+        for kind in list(&format!("QW_LIVE_{up}_EXPECT")) {
+            let of_kind: Vec<_> = rows.iter().filter(|r| r.kind == kind).collect();
+            if of_kind.is_empty() {
+                failures.push(format!("{p}: expected {kind} assets, found none"));
+            } else if of_kind.iter().all(|r| r.pqc_status == "unknown") {
+                failures.push(format!("{p}: {kind} assets found but none classified"));
+            }
+        }
     }
     assert!(
         failures.is_empty(),

@@ -154,6 +154,9 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.QW_LIVE_AZURE_SUBSCRIPTION_ID }}
           QW_LIVE_AZURE_ENDPOINTS: ${{ vars.QW_LIVE_AZURE_ENDPOINTS }}
           QW_LIVE_ALLOW_EMPTY: ${{ vars.QW_LIVE_ALLOW_EMPTY }}
+          QW_LIVE_AWS_EXPECT: ${{ vars.QW_LIVE_AWS_EXPECT }}
+          QW_LIVE_GCP_EXPECT: ${{ vars.QW_LIVE_GCP_EXPECT }}
+          QW_LIVE_AZURE_EXPECT: ${{ vars.QW_LIVE_AZURE_EXPECT }}
         run: cargo test -p qw-gateway --test live -- --ignored --nocapture live_cloud_connectors
 
   tee:
