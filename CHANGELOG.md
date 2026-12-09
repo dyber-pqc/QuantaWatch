@@ -63,6 +63,31 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.15] - 2026-12-09
+
+### Fixed — cloud connectors (found by the first run against real accounts)
+
+- Azure Key Vault keys were listed by identifier only, so every key was
+  reported as `pqc=unknown`. Each key is now read for its type, RSA modulus
+  size or curve and HSM protection, and keys that back a certificate are
+  tagged `managed:certificate`. Vault certificates are reported as
+  `certificate` rows, classified from their public part. Paging is followed,
+  within the vault only.
+- AWS KMS key addresses lacked the account ID; the ARN from DescribeKey is
+  used.
+- The live cloud check now fails when a provider returns assets but
+  classifies none of them.
+
+### Tested
+
+- AWS, Azure and GCP discovery against dedicated real accounts through the
+  `Live integrations` workflow (GitHub OIDC for AWS and GCP Workload
+  Identity; an Azure service principal), scheduled weekly.
+- AMD SEV-SNP and Intel TDX evidence collected and verified on real hardware,
+  in Google Cloud confidential VMs: SEV-SNP with the VCEK and CRL fetched
+  from AMD KDS, TDX with Intel PCS collateral fetched and TCB status
+  UpToDate.
+
 ## [0.1.14] - 2026-12-08
 
 ### Fixed — TPM

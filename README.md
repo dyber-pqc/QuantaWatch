@@ -365,7 +365,7 @@ flowchart LR
 | [`qw-graph`](crates/qw-graph/) | Quantum attack-path engine: crypto security graph + HNDL kill-chains |
 | [`qw-pki`](crates/qw-pki/) | Local hybrid CA: Ed25519 X.509 leaf + ML-DSA-65 binding |
 | [`qw-tpm`](crates/qw-tpm/) | Minimal TPM 2.0 client (Windows TBS, Linux `/dev/tpmrm0`, swtpm), offline quote verifier, EK certificate chain check (low- and high-range templates), credential activation and PCR reference values |
-| [`qw-tee`](crates/qw-tee/) | AWS Nitro Enclaves and AMD SEV-SNP evidence collection and offline verification against pinned vendor roots |
+| [`qw-tee`](crates/qw-tee/) | AWS Nitro Enclaves, AMD SEV-SNP and Intel TDX evidence collection and offline verification against pinned vendor roots and vendor collateral |
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
@@ -535,8 +535,8 @@ pre-send block).
 QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
 **not** yet what it will be:
 
-- **Hardware roots of trust: the TPM path has run on a physical TPM; the TEE
-  paths have only run against generated evidence.**
+- **Hardware roots of trust: TPM, AMD SEV-SNP and Intel TDX have run on real
+  hardware; AWS Nitro Enclaves haven't.**
   - *TPM 2.0:* EK certification and credential activation cover the TCG
     low-range templates and the high-range RSA 2048/3072/4096, ECC
     P-256/P-384/P-521 and SM2 P-256 (H-5) templates. CI runs it end to end
@@ -558,9 +558,12 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
     the enrollment baseline and an optional `--pcr-policy`.
   - *AWS Nitro, AMD SEV-SNP and Intel TDX:* collection and offline
     verification against the pinned AWS, AMD and Intel roots are tested with
-    generated quotes and real Intel and AMD collateral, but have not yet run
-    inside a real enclave, SEV-SNP guest or TD. The `Live integrations`
-    workflow has a job for a self-hosted runner in an SEV-SNP or TDX guest
+    generated quotes and real Intel and AMD collateral. On real hardware,
+    fresh evidence has been collected and verified in a Google Cloud SEV-SNP
+    guest (AMD Milan: VCEK fetched from AMD KDS, ASK checked against AMD's
+    CRL) and a Google Cloud TDX guest (Intel PCS collateral fetched, TCB status
+    UpToDate). SEV-SNP on Azure or on AWS (which uses a VLEK) and AWS Nitro
+    Enclaves haven't run on real hardware yet
     ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)). For TDX, Intel's TCB Info
     and QE Identity are signature-checked, the PCK chain is checked against
     Intel's CRLs, and the TCB level is evaluated (only UpToDate passes by
@@ -590,16 +593,19 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   (`identity.seed_env`) — sessions, lockouts, and the audit chain are all
   replica-aware, and active/active has been verified with multiple replicas
   behind one store.
-- **Cloud connectors are fixture-tested; Kubernetes also runs live.** The
-  Kubernetes connector runs against a real cluster (kind) on every push to
-  `main`, and the Vault PKI connector was run against a real Vault. AWS
-  (incl. CloudFront), Azure (Key Vault, Application Gateway certificates with
-  key algorithm, size and expiry, including Key Vault-held ones), GCP (Cloud
-  KMS, load-balancer SSL policies), cert-manager and Redfish are tested
-  against recorded API responses. The `Live integrations` workflow runs AWS
-  (with temporary OIDC credentials), Azure and GCP against real accounts once
-  they are configured ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)); until
-  that has run, treat them as untested against live accounts.
+- **Cloud connectors run against real accounts, with small test estates.**
+  Kubernetes runs against a real cluster (kind) on every push to `main`, and
+  the Vault PKI connector was run against a real Vault. AWS, Azure and GCP
+  run weekly against dedicated real accounts through the `Live integrations`
+  workflow, with short-lived credentials where the cloud offers them (GitHub
+  OIDC for AWS and GCP Workload Identity; an Azure service principal):
+  AWS KMS keys and ACM certificates, Azure Key Vault keys (type, size, curve)
+  and certificates, and GCP Cloud KMS keys are discovered and classified, and
+  the check fails if a provider returns assets it can't classify. Those test
+  accounts hold a few keys and certificates only, so AWS load balancers and
+  CloudFront, Azure Application Gateways and GCP load-balancer SSL policies
+  are still tested only against recorded API responses, as are cert-manager
+  and Redfish ([docs/LIVE-TESTING.md](docs/LIVE-TESTING.md)).
 - **Discovery depth has edges.** The image and binary scanners read apk, dpkg
   and RPM databases (SQLite, Berkeley DB and NDB, without librpm) and
   `node_modules`, but not Yarn Plug'n'Play caches or an un-checkpointed rpm

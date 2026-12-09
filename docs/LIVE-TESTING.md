@@ -15,6 +15,12 @@ set, so a plain `cargo test` never touches a network or a device.
 
 ## Cloud accounts
 
+The project's own accounts have run this since 2026-12-09: AWS (OIDC role,
+a KMS key and an imported ACM certificate), Azure (a Key Vault with RSA and
+EC keys and a certificate) and GCP (a Cloud KMS key ring with a signing and
+an encryption key). The check fails if a provider returns no assets, or
+returns assets but classifies none of them.
+
 Use a dedicated account or project, and read-only roles. Every provider is
 optional: the job runs whichever ones are configured and warns if none are.
 If an account is empty, set the repository variable `QW_LIVE_ALLOW_EMPTY` to
@@ -110,9 +116,22 @@ does, and prints the measurement, the revocation or TCB evaluation, any
 warnings (debug policy, migratable TD, accepted non-`UpToDate` status) and
 what was not evaluated.
 
-These checks have not yet been run on real hardware: until they are, the
-collateral code is tested only with real Intel PCS / AMD KDS documents
-(`crates/qw-tee/testdata`) and generated quotes and reports.
+Both checks ran on real hardware on 2026-12-09, in short-lived Google Cloud
+confidential VMs (Ubuntu 24.04, `us-central1-a`), started without a
+self-hosted runner: a startup script built the check at a fixed commit, ran
+it as root and printed the result to the serial console, and the VMs were
+then deleted.
+
+* **SEV-SNP** (`n2d-standard-8`, AMD Milan): VCEK fetched from AMD KDS, the
+  KDS CRL fetched and checked (ARK-Milan, no revoked entries), report
+  verified at VMPL 0; the reported TCB (bootloader 4, TEE 0, SNP 31,
+  microcode 225) is shown but not judged.
+* **TDX** (`c3-standard-8`): quote collected through configfs-tsm, Intel PCS
+  collateral for FMSPC `00806F050000` fetched and verified, TCB status
+  `UpToDate` (TCB evaluation data number 20).
+
+SEV-SNP on Azure or AWS (VLEK) and Nitro Enclaves have not been run on real
+hardware.
 
 ### AWS Nitro Enclaves
 
