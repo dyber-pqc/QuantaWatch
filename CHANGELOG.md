@@ -63,6 +63,17 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.16] - 2026-12-09
+
+### Changed — packages
+
+- The TypeScript SDK is published to npmjs.com as `@dyber/quantawatch-sdk`
+  (with npm provenance). GitHub Packages keeps `@dyber-pqc/quantawatch-sdk`.
+- The library crates and the `qw` verifier CLI are on crates.io
+  (`cargo install qw-cli`), first published at 0.1.15.
+- The prompt-injection classifier is on the Hugging Face Hub
+  (`dyber-pqc/quantawatch-prompt-injection`), with a demo Space.
+
 ## [0.1.15] - 2026-12-09
 
 ### Fixed — cloud connectors (found by the first run against real accounts)

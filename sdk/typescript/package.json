@@ -1,6 +1,6 @@
 {
   "name": "@dyber/quantawatch-sdk",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "QuantaWatch TypeScript SDK - AI gateway protection and audit SDK",
   "type": "module",
   "main": "./dist/index.js",
