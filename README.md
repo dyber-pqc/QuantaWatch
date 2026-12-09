@@ -243,6 +243,12 @@ Install a published release ([all releases](https://github.com/dyber-pqc/QuantaW
 # Python SDK — on PyPI
 pip install quantawatch
 
+# TypeScript SDK — on npm
+npm install @dyber/quantawatch-sdk
+
+# The `qw` verifier CLI — on crates.io
+cargo install qw-cli
+
 # Container images — gateway + admin API, and the dashboard
 docker pull ghcr.io/dyber-pqc/quantawatch:latest
 docker pull ghcr.io/dyber-pqc/quantawatch-dashboard:latest
@@ -695,11 +701,11 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   release run reports the real signature state of every Windows artifact. The
   integrity of every artifact is still covered by the ML-DSA-65 and
   Sigstore-signed `SHA256SUMS`.
-- **Packages.** The Python SDK is on PyPI, the TypeScript SDK on GitHub
-  Packages, and the gateway and dashboard container images are public on
-  GHCR. The Rust crates (incl. the `qw` verifier, `cargo install qw-cli`) and
-  the npmjs.com SDK pass the publish dry run and are wired into the release
-  workflow, pending registry credentials.
+- **Packages.** Every release publishes the Python SDK to PyPI, the
+  TypeScript SDK to npm (`@dyber/quantawatch-sdk`) and GitHub Packages, the
+  library crates and the `qw` verifier to crates.io (`cargo install qw-cli`),
+  and public gateway and dashboard images to GHCR. The prompt-injection
+  classifier is on the Hugging Face Hub.
 
 ## Development
 
