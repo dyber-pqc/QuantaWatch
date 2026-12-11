@@ -154,9 +154,16 @@ jobs:
 
       - name: Secure Boot twin (AArch64)
         run: |
+          # QuantaVirt's AArch64 EDK II build has no Secure Boot: the twin
+          # must say so rather than judge the keys.
           ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
-            -o reports/secure-boot-aarch64.json
-          jq -e '.secureBoot.firmware != null' reports/secure-boot-aarch64.json
+            --no-drivers -o reports/secure-boot-aarch64-quantavirt.json
+          jq -e '.secureBoot.secureBootActive == false and .secureBoot.enforcing == null' reports/secure-boot-aarch64-quantavirt.json
+          # With the distribution's Secure Boot-capable AAVMF build.
+          ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
+            --uefi-code /usr/share/AAVMF/AAVMF_CODE.ms.fd --uefi-vars /usr/share/AAVMF/AAVMF_VARS.fd \
+            --no-drivers -o reports/secure-boot-aarch64.json
+          jq -e '.secureBoot.secureBootActive == true and .secureBoot.enforcing == true' reports/secure-boot-aarch64.json
 
       - name: Driver emulation (OVMF's DXE drivers)
         run: |

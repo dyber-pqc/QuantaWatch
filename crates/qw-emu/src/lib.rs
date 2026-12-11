@@ -167,6 +167,8 @@ pub struct Options {
     pub qemu: Option<PathBuf>,
     /// UEFI platform architecture, when the image does not say.
     pub arch: Option<Arch>,
+    /// EDK II build for UEFI twins (default: the emulator's).
+    pub uefi_firmware: uefi::PlatformFirmware,
     pub kernel: Option<PathBuf>,
     /// Images to submit to the Secure Boot twin (bootloaders, drivers).
     pub candidates: Vec<(String, Vec<u8>)>,
@@ -187,6 +189,7 @@ impl Default for Options {
         Options {
             qemu: None,
             arch: None,
+            uefi_firmware: uefi::PlatformFirmware::default(),
             kernel: None,
             candidates: Vec::new(),
             secure_boot: true,
@@ -248,6 +251,7 @@ pub async fn emulate(artifact: &str, image: &[u8], o: &Options) -> Result<Emulat
             std::fs::create_dir_all(&dir)?;
             let so = uefi::SecureBootOptions {
                 arch,
+                firmware: &o.uefi_firmware,
                 candidates: &o.candidates,
                 work: &dir,
             };
@@ -261,6 +265,7 @@ pub async fn emulate(artifact: &str, image: &[u8], o: &Options) -> Result<Emulat
             std::fs::create_dir_all(&dir)?;
             let dopt = uefi::DriverOptions {
                 arch,
+                firmware: &o.uefi_firmware,
                 max_drivers: o.max_drivers,
                 driver_timeout_secs: o.driver_timeout_secs,
                 budget: o.driver_budget,

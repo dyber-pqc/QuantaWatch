@@ -29,5 +29,6 @@ tar -C / --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./out --excl
 '
 mkdir "$work/root"
 tar -C "$work/root" -xf "$work/rootfs.tar" 2>/dev/null || true
-mksquashfs "$work/root" "$out" -comp "$comp" -all-root -noappend -quiet
+mkdir -p "$(dirname "$out")"
+mksquashfs "$work/root" "$out" -comp "$comp" -all-root -no-xattrs -noappend -quiet
 echo "built $out ($(wc -c < "$out") bytes, $plat, $comp)"

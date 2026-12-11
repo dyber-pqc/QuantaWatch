@@ -24,7 +24,7 @@ use anyhow::{bail, Result};
 use qw_scanner::scanners::firmware::{efi, ffs, FirmwareReport};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const HARNESS_X86_64: &[u8] = include_bytes!("../harness/prebuilt/qw-harness-x86_64.efi");
@@ -88,9 +88,37 @@ pub fn image_arch(files: &[ffs::FfsFile]) -> Option<Arch> {
     }
 }
 
-/// Firmware the twin boots, per architecture: code, empty variable
-/// template, machine arguments.
-fn machine(qv: &QuantaVirt, arch: Arch, vars: &Path, disk: &Path) -> Result<Vec<String>> {
+/// The EDK II build a twin boots. By default the emulator's own
+/// (`edk2-x86_64-secure-code.fd` / `edk2-aarch64-code.fd` with their empty
+/// variable templates); `code` / `vars_template` replace them, e.g. with a
+/// Secure Boot-capable AArch64 build when the emulator's has none.
+#[derive(Debug, Clone, Default)]
+pub struct PlatformFirmware {
+    pub code: Option<PathBuf>,
+    pub vars_template: Option<PathBuf>,
+}
+
+impl PlatformFirmware {
+    fn code(&self, qv: &QuantaVirt, arch: Arch) -> Result<PathBuf> {
+        match &self.code {
+            Some(p) => Ok(p.clone()),
+            None => qv.firmware(match arch {
+                Arch::X86_64 => "edk2-x86_64-secure-code.fd",
+                Arch::Aarch64 => "edk2-aarch64-code.fd",
+            }),
+        }
+    }
+}
+
+/// Machine arguments for a twin of `arch`.
+fn machine(
+    qv: &QuantaVirt,
+    arch: Arch,
+    fw: &PlatformFirmware,
+    vars: &Path,
+    disk: &Path,
+) -> Result<Vec<String>> {
+    let code = fw.code(qv, arch)?;
     let s = |v: &str| v.to_string();
     let mut a = match arch {
         Arch::X86_64 => vec![
@@ -103,7 +131,7 @@ fn machine(qv: &QuantaVirt, arch: Arch, vars: &Path, disk: &Path) -> Result<Vec<
             s("-drive"),
             format!(
                 "if=pflash,format=raw,unit=0,readonly=on,file={}",
-                qv.firmware("edk2-x86_64-secure-code.fd")?.display()
+                code.display()
             ),
         ],
         Arch::Aarch64 => vec![
@@ -114,7 +142,7 @@ fn machine(qv: &QuantaVirt, arch: Arch, vars: &Path, disk: &Path) -> Result<Vec<
             s("-drive"),
             format!(
                 "if=pflash,format=raw,unit=0,readonly=on,file={}",
-                qv.firmware("edk2-aarch64-code.fd")?.display()
+                code.display()
             ),
         ],
     };
@@ -144,7 +172,10 @@ fn machine(qv: &QuantaVirt, arch: Arch, vars: &Path, disk: &Path) -> Result<Vec<
     Ok(a)
 }
 
-fn vars_template(qv: &QuantaVirt, arch: Arch) -> Result<Vec<u8>> {
+fn vars_template(qv: &QuantaVirt, arch: Arch, fw: &PlatformFirmware) -> Result<Vec<u8>> {
+    if let Some(p) = &fw.vars_template {
+        return Ok(std::fs::read(p)?);
+    }
     let name = match arch {
         Arch::X86_64 => "edk2-i386-vars.fd",
         Arch::Aarch64 => "edk2-arm-vars.fd",
@@ -156,17 +187,17 @@ fn vars_template(qv: &QuantaVirt, arch: Arch) -> Result<Vec<u8>> {
 fn boot(
     qv: &QuantaVirt,
     arch: Arch,
+    fw: &PlatformFirmware,
     work: &Path,
     vars: &[u8],
     files: &[(String, Vec<u8>)],
-    total: Duration,
-    idle: Duration,
+    (total, idle): (Duration, Duration),
 ) -> Result<qemu::Run> {
     let vars_path = work.join("vars.fd");
     let disk_path = work.join("esp.img");
     std::fs::write(&vars_path, vars)?;
     std::fs::write(&disk_path, fat::image(files)?)?;
-    let args = machine(qv, arch, &vars_path, &disk_path)?;
+    let args = machine(qv, arch, fw, &vars_path, &disk_path)?;
     qemu::run(&qv.system(arch)?, &args, total, idle, |l| {
         !l.contains("QWH:DONE")
     })
@@ -208,6 +239,8 @@ pub struct VerifyResult {
 pub struct SecureBootTwin {
     pub arch: Arch,
     pub firmware: String,
+    /// The EDK II build that ran.
+    pub firmware_code: String,
     pub secure_boot_active: bool,
     /// Where the enrolled keys came from.
     pub keys_source: String,
@@ -220,6 +253,7 @@ pub struct SecureBootTwin {
 
 pub struct SecureBootOptions<'a> {
     pub arch: Arch,
+    pub firmware: &'a PlatformFirmware,
     pub candidates: &'a [(String, Vec<u8>)],
     pub work: &'a Path,
 }
@@ -318,7 +352,7 @@ pub fn secure_boot_twin(
         .filter(|v| v.attributes == varstore::NV_BS_RT_AT)
         .map(|v| (v.name.to_string(), v.data.len()))
         .collect();
-    let vars_file = varstore::enroll(&vars_template(qv, arch)?, &vars)?;
+    let vars_file = varstore::enroll(&vars_template(qv, arch, o.firmware)?, &vars)?;
 
     // The disk: the signed harness, controls, probes and candidates.
     let payload = harness(arch);
@@ -387,11 +421,11 @@ pub fn secure_boot_twin(
     let run = boot(
         qv,
         arch,
+        o.firmware,
         o.work,
         &vars_file,
         &files,
-        Duration::from_secs(600),
-        Duration::from_secs(240),
+        (Duration::from_secs(600), Duration::from_secs(240)),
     )?;
     let Some((firmware, sb_active)) = ready(&run.lines) else {
         let tail: Vec<&String> = run.lines.iter().rev().take(15).collect();
@@ -432,7 +466,15 @@ pub fn secure_boot_twin(
         })
     };
     let controls: Vec<&VerifyResult> = results.iter().filter(|r| r.kind == "control").collect();
-    let enforcing = if controls.iter().all(|r| r.admitted.is_some()) {
+    let enforcing = if !sb_active {
+        notes.push(
+            "The firmware reported Secure Boot inactive with the keys enrolled: this EDK II build \
+             has no Secure Boot support (pass a Secure Boot-capable build with --uefi-code / \
+             --uefi-vars), so nothing is concluded about the image's policy."
+                .into(),
+        );
+        None
+    } else if controls.iter().all(|r| r.admitted.is_some()) {
         Some(controls.iter().all(|r| rejected(r)))
     } else {
         None
@@ -446,6 +488,7 @@ pub fn secure_boot_twin(
     Ok(SecureBootTwin {
         arch,
         firmware,
+        firmware_code: o.firmware.code(qv, arch)?.display().to_string(),
         secure_boot_active: sb_active,
         keys_source: if sources.is_empty() {
             "none".into()
@@ -592,6 +635,7 @@ pub struct DriverEmulation {
 
 pub struct DriverOptions<'a> {
     pub arch: Arch,
+    pub firmware: &'a PlatformFirmware,
     pub max_drivers: usize,
     pub driver_timeout_secs: u64,
     pub budget: Duration,
@@ -649,7 +693,7 @@ pub fn emulate_drivers(
             installs: Vec::new(),
         })
         .collect();
-    let template = vars_template(qv, o.arch)?;
+    let template = vars_template(qv, o.arch, o.firmware)?;
     let mut notes = Vec::new();
     let mut firmware = String::new();
     let mut next = 0usize;
@@ -682,7 +726,15 @@ pub fn emulate_drivers(
             .budget
             .saturating_sub(started.elapsed())
             .max(Duration::from_secs(60));
-        let run = boot(qv, o.arch, o.work, &template, &files_out, remaining, idle)?;
+        let run = boot(
+            qv,
+            o.arch,
+            o.firmware,
+            o.work,
+            &template,
+            &files_out,
+            (remaining, idle),
+        )?;
         if firmware.is_empty() {
             if let Some((fw, _)) = ready(&run.lines) {
                 firmware = fw;

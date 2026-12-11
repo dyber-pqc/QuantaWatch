@@ -25,6 +25,13 @@ pub struct EmulateArgs {
     /// e.g. for a variable store on its own
     #[arg(long)]
     pub arch: Option<String>,
+    /// EDK II code flash for UEFI twins instead of the emulator's own (e.g.
+    /// a Secure Boot-capable AArch64 build)
+    #[arg(long, value_name = "FILE")]
+    pub uefi_code: Option<PathBuf>,
+    /// Empty variable store matching --uefi-code
+    #[arg(long, value_name = "FILE")]
+    pub uefi_vars: Option<PathBuf>,
     /// Emulation kernel for Linux twins (default: $QW_EMU_KERNEL_<ARCH>,
     /// then <qemu prefix>/share/quantawatch/quantawatch-emu-kernel-<arch>)
     #[arg(long, value_name = "FILE")]
@@ -114,6 +121,10 @@ pub async fn run(a: EmulateArgs) -> Result<i32> {
     let o = qw_emu::Options {
         qemu: a.qemu,
         arch,
+        uefi_firmware: qw_emu::uefi::PlatformFirmware {
+            code: a.uefi_code,
+            vars_template: a.uefi_vars,
+        },
         kernel: a.kernel,
         candidates,
         secure_boot: !a.no_secure_boot,
