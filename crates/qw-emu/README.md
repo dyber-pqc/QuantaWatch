@@ -23,8 +23,13 @@ qw emulate device-rootfs.sqfs --kernel quantawatch-emu-kernel-aarch64
 qw emulate openwrt-malta-be-rootfs-squashfs.img --kernel quantawatch-emu-kernel-mips
 ```
 
-The verifier and the services around a driver are EDK II's, the code most
+The platform and the services around a driver are EDK II's, the code most
 vendor firmware is built from; the keys, drivers and devices are the image's.
+When the image has its own security driver (SecurityStubDxe, with the
+vendor's image verification library), the Secure Boot twin also loads it
+and asks it about every control and probe, reported as `imageVerifier`
+beside the twin's own verdicts. `--verifier-from <bios>` takes it from
+another image (for a key store), `--no-image-verifier` skips it.
 Reports say which emulator ran them. The UEFI probe harness
 (`harness/`, a `no_std` Rust UEFI application) is shipped prebuilt and is
 rebuilt bit for bit in CI.

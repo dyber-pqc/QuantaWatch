@@ -241,6 +241,9 @@ pub struct VerifyResult {
 #[serde(rename_all = "camelCase")]
 pub struct SecureBootTwin {
     pub arch: Arch,
+    /// The image's own security driver, asked about the same images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_verifier: Option<ImageVerifier>,
     pub firmware: String,
     /// The EDK II build that ran.
     pub firmware_code: String,
@@ -254,8 +257,47 @@ pub struct SecureBootTwin {
     pub notes: Vec<String>,
 }
 
+/// Verdicts of the image's own verifier: the driver in the image that
+/// provides the Security2 architectural protocol (SecurityStubDxe with the
+/// vendor's image verification library), loaded into the twin and asked
+/// directly, in place of the twin's EDK II verifier.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageVerifier {
+    pub driver: String,
+    pub guid: String,
+    /// Where the driver came from (the image, or --verifier-from).
+    pub source: String,
+    pub start_status: Option<String>,
+    /// It installed a Security2 interface the harness could call.
+    pub installed: bool,
+    pub enforcing: Option<bool>,
+    pub results: Vec<VerifyResult>,
+}
+
+/// GUID of EDK II's SecurityStubDxe, the usual home of a platform's image
+/// verifier.
+pub const SECURITY_STUB_DXE: &str = "f80697e9-7fd6-4665-8646-88e33ef71dfc";
+
+/// The driver in `files` that provides image verification for `arch`.
+pub fn security_driver(files: &[ffs::FfsFile], arch: Arch) -> Option<&ffs::FfsFile> {
+    let drivers = dxe_drivers(files, arch);
+    drivers
+        .iter()
+        .find(|f| f.guid.eq_ignore_ascii_case(SECURITY_STUB_DXE))
+        .or_else(|| {
+            drivers.iter().find(|f| {
+                let n = f.label().to_ascii_lowercase();
+                n.contains("securitystub") || n.contains("imageverification")
+            })
+        })
+        .copied()
+}
+
 pub struct SecureBootOptions<'a> {
     pub arch: Arch,
+    /// The image's security driver to ask as well: (file, source).
+    pub image_verifier: Option<(&'a ffs::FfsFile, String)>,
     pub firmware: &'a PlatformFirmware,
     pub candidates: &'a [(String, Vec<u8>)],
     pub work: &'a Path,
@@ -419,6 +461,30 @@ pub fn secure_boot_twin(
             &mut job,
         );
     }
+    // The image's own verifier: signed with the run's harness key so the
+    // twin's firmware admits it, then asked about every image above.
+    let verifier_plan: Vec<(String, String, String, Option<String>)> = plan.clone();
+    let mut verifier_note = None;
+    if let Some((f, _)) = &o.image_verifier {
+        match f.pe.as_deref().map(|pe| harness_key.sign_pe(pe)) {
+            Some(Ok(signed)) => {
+                files.push(("QW/SECDRV.EFI".into(), signed));
+                job.push_str("SECDRV \\QW\\SECDRV.EFI\n");
+                for (path, ..) in &verifier_plan {
+                    job.push_str(&format!("VVERIFY {path}\n"));
+                }
+            }
+            Some(Err(e)) => {
+                verifier_note = Some(format!(
+                    "The image's security driver could not be prepared: {e:#}"
+                ))
+            }
+            None => verifier_note = Some("The image's security driver has no PE32 image.".into()),
+        }
+    }
+    if let Some(n) = verifier_note {
+        notes.push(n);
+    }
     files.push(("QW/JOB.TXT".into(), job.into_bytes()));
 
     let run = boot(
@@ -440,13 +506,31 @@ pub fn secure_boot_twin(
         );
     };
     let mut status: BTreeMap<String, u64> = BTreeMap::new();
+    let mut vstatus: BTreeMap<String, u64> = BTreeMap::new();
+    let mut secdrv: Option<(u64, bool)> = None;
     for l in run.lines.iter().filter_map(|l| qwh(l)) {
-        if let Some(rest) = l.strip_prefix("VERIFY ") {
-            let mut p = rest.split_whitespace();
-            if let (Some(path), Some(s)) = (p.next(), p.next()) {
-                if let Ok(v) = u64::from_str_radix(s, 16) {
-                    status.insert(path.to_string(), v);
+        let (rest, map) = if let Some(r) = l.strip_prefix("VERIFY ") {
+            (r, &mut status)
+        } else if let Some(r) = l.strip_prefix("VVERIFY ") {
+            (r, &mut vstatus)
+        } else {
+            if let Some(r) = l.strip_prefix("SECDRV START ") {
+                let w: Vec<&str> = r.split_whitespace().collect();
+                if let [st, "FOUND", found, ..] = w[..] {
+                    secdrv = Some((
+                        u64::from_str_radix(st, 16).unwrap_or(u64::MAX),
+                        found == "1",
+                    ));
                 }
+            } else if let Some(r) = l.strip_prefix("SECDRV ") {
+                notes.push(format!("The image's security driver did not run: {r}."));
+            }
+            continue;
+        };
+        let mut p = rest.split_whitespace();
+        if let (Some(path), Some(s)) = (p.next(), p.next()) {
+            if let Ok(v) = u64::from_str_radix(s, 16) {
+                map.insert(path.to_string(), v);
             }
         }
     }
@@ -482,6 +566,43 @@ pub fn secure_boot_twin(
     } else {
         None
     };
+    let image_verifier = o.image_verifier.as_ref().map(|(f, source)| {
+        let vresults: Vec<VerifyResult> = verifier_plan
+            .iter()
+            .map(|(path, name, kind, algorithm)| {
+                let s = vstatus.get(path).copied();
+                VerifyResult {
+                    name: name.clone(),
+                    kind: kind.clone(),
+                    algorithm: algorithm.clone(),
+                    status: s.map(status_name),
+                    admitted: s.map(|v| v == 0),
+                }
+            })
+            .collect();
+        let vcontrols: Vec<&VerifyResult> =
+            vresults.iter().filter(|r| r.kind == "control").collect();
+        let installed = secdrv.is_some_and(|(_, f)| f);
+        if secdrv.is_some() && !installed {
+            notes.push(format!(
+                "The image's security driver ({}) started but installed no Security2 interface; its verdicts are unavailable.",
+                f.label()
+            ));
+        }
+        ImageVerifier {
+            driver: f.label(),
+            guid: f.guid.clone(),
+            source: source.clone(),
+            start_status: secdrv.map(|(s, _)| status_name(s)),
+            installed,
+            enforcing: (sb_active
+                && installed
+                && !vcontrols.is_empty()
+                && vcontrols.iter().all(|r| r.admitted.is_some()))
+            .then(|| vcontrols.iter().all(|r| rejected(r))),
+            results: vresults,
+        }
+    });
     if run.exit != Exit::Exited(None) && !run.lines.iter().any(|l| l.contains("QWH:DONE")) {
         notes.push(format!(
             "The twin ended before the harness finished ({:?}).",
@@ -501,6 +622,7 @@ pub fn secure_boot_twin(
         enrolled,
         enforcing,
         results,
+        image_verifier,
         elapsed_secs: run.elapsed.as_secs(),
         notes,
     })
@@ -854,6 +976,35 @@ mod tests {
             "EFI_SECURITY_VIOLATION"
         );
         assert!(crypto_protocol("47889FB2-D671-4FAB-A0CA-DF0E44DF70D6").is_some());
+    }
+
+    #[test]
+    fn the_security_driver_is_found_by_guid_then_name() {
+        let pe = harness(Arch::X86_64).to_vec();
+        let file = |guid: &str, name: &str| ffs::FfsFile {
+            guid: guid.into(),
+            file_type: 0x07,
+            name: Some(name.into()),
+            pe: Some(pe.clone()),
+        };
+        let files = vec![
+            file("11111111-1111-1111-1111-111111111111", "PcRtc"),
+            file(
+                "22222222-2222-2222-2222-222222222222",
+                "VendorImageVerificationDxe",
+            ),
+            file(SECURITY_STUB_DXE, "SecurityStubDxe"),
+        ];
+        assert_eq!(
+            security_driver(&files, Arch::X86_64).unwrap().guid,
+            SECURITY_STUB_DXE
+        );
+        assert_eq!(
+            security_driver(&files[..2], Arch::X86_64).unwrap().label(),
+            files[1].label()
+        );
+        assert!(security_driver(&files[..1], Arch::X86_64).is_none());
+        assert!(security_driver(&files, Arch::Aarch64).is_none());
     }
 
     #[test]

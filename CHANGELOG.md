@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replacement recommendation. The signers are QuantaWatch's own (RFC 8554,
   RFC 8391), with keys for one run; CI verifies their signatures with
   pyhsslms and the XMSS reference implementation.
+- Secure Boot twins ask the image's own verifier as well: the image's
+  security driver (SecurityStubDxe with the vendor's image verification
+  library) is loaded into the twin and its Security2 `FileAuthentication`
+  judges every control and probe, reported as `imageVerifier` with its own
+  findings. `qw emulate --verifier-from <image>` takes the driver from
+  another image; `--no-image-verifier` skips it.
 
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.

@@ -205,6 +205,10 @@ pub struct Options {
     /// Images to submit to the Secure Boot twin (bootloaders, drivers).
     pub candidates: Vec<(String, Vec<u8>)>,
     pub secure_boot: bool,
+    /// Also ask the image's own security driver (SecurityStubDxe).
+    pub image_verifier: bool,
+    /// Take the security driver from this image instead: (name, bytes).
+    pub verifier_from: Option<(String, Vec<u8>)>,
     pub drivers: bool,
     pub linux: bool,
     pub max_drivers: usize,
@@ -225,6 +229,8 @@ impl Default for Options {
             kernel: None,
             candidates: Vec::new(),
             secure_boot: true,
+            image_verifier: true,
+            verifier_from: None,
             drivers: true,
             linux: true,
             max_drivers: 64,
@@ -281,8 +287,24 @@ pub async fn emulate(artifact: &str, image: &[u8], o: &Options) -> Result<Emulat
         if o.secure_boot {
             let dir = work.join("secure-boot");
             std::fs::create_dir_all(&dir)?;
+            let vfiles;
+            let image_verifier = if !o.image_verifier {
+                None
+            } else if let Some((name, data)) = &o.verifier_from {
+                vfiles = analyze(name, data, Some(arch)).ffs;
+                let v = uefi::security_driver(&vfiles, arch).map(|f| (f, name.clone()));
+                if v.is_none() {
+                    e.errors.push(format!(
+                        "{name}: no security driver (SecurityStubDxe) for {arch:?}"
+                    ));
+                }
+                v
+            } else {
+                uefi::security_driver(&a.ffs, arch).map(|f| (f, artifact.to_string()))
+            };
             let so = uefi::SecureBootOptions {
                 arch,
+                image_verifier,
                 firmware: &o.uefi_firmware,
                 candidates: &o.candidates,
                 work: &dir,
@@ -429,16 +451,28 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
                 Some("Enroll a Platform Key and make sure db holds only the certificates the platform should trust.".into()),
             ));
         }
-        if t.enforcing == Some(true) {
+        // Verdict sources: the twin's EDK II verifier, then the image's own.
+        let mut sources: Vec<(String, Option<bool>, &Vec<uefi::VerifyResult>)> =
+            vec![("The emulated platform".to_string(), t.enforcing, &t.results)];
+        if let Some(v) = t.image_verifier.as_ref().filter(|v| v.installed) {
+            sources.push((
+                format!("The image's own verifier ({})", v.driver),
+                v.enforcing,
+                &v.results,
+            ));
+        }
+        for (who, enforcing, results) in sources {
+            if enforcing != Some(true) {
+                continue;
+            }
+            let own = !who.starts_with("The emulated");
             let pq_label = |a: &str| ["ML-DSA", "LMS", "XMSS"].iter().any(|p| a.starts_with(p));
-            let pq: Vec<&uefi::VerifyResult> = t
-                .results
+            let pq: Vec<&uefi::VerifyResult> = results
                 .iter()
                 .filter(|r| r.kind == "probe")
                 .filter(|r| r.algorithm.as_deref().is_some_and(pq_label))
                 .collect();
-            let classical_ok: Vec<&str> = t
-                .results
+            let classical_ok: Vec<&str> = results
                 .iter()
                 .filter(|r| r.kind == "probe" && r.admitted == Some(true))
                 .filter_map(|r| r.algorithm.as_deref())
@@ -454,12 +488,17 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
                 } else {
                     a.clone()
                 };
+                let subject = if own {
+                    "Image's own verifier"
+                } else {
+                    "Firmware image verifier"
+                };
                 if r.admitted == Some(false) {
                     out.push(f(
                         (FindingCategory::MissingPqc, FindingSeverity::Medium, PqcStatus::ClassicalSecure),
-                        format!("Firmware image verifier cannot accept post-quantum ({a}) signatures"),
+                        format!("{subject} cannot accept post-quantum ({a}) signatures"),
                         format!(
-                            "The emulated platform rejected an image signed with {what} whose certificate was enrolled in db ({}), while it admitted {}. Boot-chain signatures for this platform stay classical until the verifier is updated.",
+                            "{who} rejected an image signed with {what} whose certificate was enrolled in db ({}), while it admitted {}. Boot-chain signatures for this platform stay classical until the verifier is updated.",
                             r.status.clone().unwrap_or_default(),
                             if classical_ok.is_empty() { "none".to_string() } else { classical_ok.join(", ") }
                         ),
@@ -473,8 +512,8 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
                 } else if r.admitted == Some(true) {
                     out.push(f(
                         (FindingCategory::PqcReady, FindingSeverity::Info, PqcStatus::PqcReady),
-                        format!("Firmware image verifier accepts {a} signatures"),
-                        format!("The emulated platform admitted an image signed with {what} whose certificate was enrolled in db."),
+                        format!("{subject} accepts {a} signatures"),
+                        format!("{who} admitted an image signed with {what} whose certificate was enrolled in db."),
                         (CryptoAssetType::SigningKey, "UEFI image verification".into(), Some(a.clone())),
                         None,
                     ));

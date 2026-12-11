@@ -675,10 +675,13 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   CAs); those are virtual machines, and it hasn't run on a physical one yet.
 - **Emulation runs the image on EDK II, not on the vendor's board.** A UEFI
   twin is QuantaVirt QEMU's (or a given) EDK II build with the image's keys
-  enrolled and its drivers loaded: it shows what EDK II's verifier and
-  services do with them, not vendor-specific changes to the verifier, and
-  drivers that expect the real chipset hang or reset the machine (each is
-  reported as such). In CI, with Ubuntu's Microsoft-key variable store
+  enrolled and its drivers loaded. When the image carries its own security
+  driver (SecurityStubDxe with the vendor's image verification library),
+  the twin loads it and asks it about the same probes, so the report has
+  the vendor verifier's verdicts beside EDK II's; a vendor verifier that
+  needs services the twin lacks reports no verdict rather than a guess.
+  Other drivers that expect the real chipset hang or reset the machine
+  (each is reported as such). In CI, with Ubuntu's Microsoft-key variable store
   enrolled, the twin admitted Ubuntu's signed shim and rejected its GRUB,
   unsigned and untrusted images; EDK II admitted RSA-2048/3072/4096 probes
   and rejected ECDSA P-256/P-384 and ML-DSA-65 ones on x86-64 and AArch64.

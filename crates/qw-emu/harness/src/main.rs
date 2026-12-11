@@ -11,6 +11,12 @@
 //! * `DRIVER <n> <seconds> <path>` - load and start a firmware driver under
 //!   a watchdog, reporting each protocol it looks up and each protocol it
 //!   installs.
+//! * `SECDRV <path>` - load and start an image's own security driver (the
+//!   one that provides the Security2 architectural protocol) and keep the
+//!   Security2 interface it installs; then signal End of DXE, which that
+//!   driver waits for before it judges third-party images.
+//! * `VVERIFY <path>` - ask that interface's `FileAuthentication` about the
+//!   file, so the image's own verifier decides, and report the status.
 //!
 //! Then it reports `QWH:DONE` and powers the machine off.
 
@@ -73,6 +79,8 @@ struct BootServices {
 }
 const BS_ALLOCATE_POOL: usize = 5;
 const BS_FREE_POOL: usize = 6;
+const BS_SIGNAL_EVENT: usize = 10;
+const BS_CLOSE_EVENT: usize = 11;
 const BS_INSTALL_PROTOCOL_INTERFACE: usize = 13;
 const BS_HANDLE_PROTOCOL: usize = 16;
 const BS_REGISTER_PROTOCOL_NOTIFY: usize = 18;
@@ -86,10 +94,13 @@ const BS_PROTOCOLS_PER_HANDLE: usize = 35;
 const BS_LOCATE_HANDLE_BUFFER: usize = 36;
 const BS_LOCATE_PROTOCOL: usize = 37;
 const BS_CALCULATE_CRC32: usize = 40;
+const BS_CREATE_EVENT_EX: usize = 43;
 
 const LOADED_IMAGE: Guid = Guid(0x5b1b31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const SIMPLE_FS: Guid = Guid(0x964e5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const FILE_INFO: Guid = Guid(0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const SECURITY2_ARCH: Guid = Guid(0x94ab2f58, 0x1438, 0x4ef1, [0x91, 0x52, 0x18, 0x94, 0x1a, 0x3a, 0x0e, 0x68]);
+const END_OF_DXE: Guid = Guid(0x02ce967a, 0xdd7e, 0x4ffc, [0x9e, 0xe7, 0x81, 0x0c, 0xf0, 0x47, 0x08, 0x80]);
 const GLOBAL_VARIABLE: Guid = Guid(0x8be4df61, 0x93ca, 0x11d2, [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c]);
 
 #[repr(C)]
@@ -119,7 +130,14 @@ struct File {
     get_info: extern "efiapi" fn(*mut File, *const Guid, *mut usize, *mut c_void) -> Status,
 }
 
+#[repr(C)]
+struct Security2 {
+    file_authentication: extern "efiapi" fn(*const Security2, *const c_void, *mut c_void, usize, u8) -> Status,
+}
+
 static mut ST: *mut SystemTable = null_mut();
+/// The Security2 interface the image's own security driver installed.
+static mut VENDOR: *const Security2 = null();
 static mut ORIG: [usize; 44] = [0; 44];
 static mut TRACING: bool = false;
 static mut DRIVER: u32 = 0;
@@ -470,6 +488,84 @@ fn driver(me: Handle, vol: *mut File, n: u64, secs: u64, path: &[u8]) {
     Line::new().s("DRV ").num(n).s(" END").emit();
 }
 
+/// Handles carrying the Security2 architectural protocol: (buffer, count).
+fn security2_handles() -> (*mut Handle, usize) {
+    let mut n = 0usize;
+    let mut hs: *mut Handle = null_mut();
+    if call!(BS_LOCATE_HANDLE_BUFFER, fn(u32, *const Guid, *mut c_void, *mut usize, *mut *mut Handle), 2, &SECURITY2_ARCH, null_mut(), &mut n, &mut hs) != 0 {
+        return (null_mut(), 0);
+    }
+    (hs, n)
+}
+
+extern "efiapi" fn no_op(_: *mut c_void, _: *mut c_void) {}
+
+fn secdrv(me: Handle, vol: *mut File, path: &[u8]) {
+    let Some((buf, size)) = read_file(vol, path) else {
+        Line::new().s("SECDRV READ-FAILED").emit();
+        return;
+    };
+    let mut h: Handle = null_mut();
+    let s = call!(BS_LOAD_IMAGE, fn(u8, Handle, *const c_void, *const c_void, usize, *mut Handle), 0, me, null(), buf as *const c_void, size, &mut h);
+    free(buf as *mut c_void);
+    if s != 0 {
+        Line::new().s("SECDRV LOAD ").status(s).emit();
+        return;
+    }
+    let (before, nb) = security2_handles();
+    call!(BS_SET_WATCHDOG, fn(usize, u64, usize, *const u16), 15, 0x10000, 0, null());
+    let mut xs = 0usize;
+    let mut xd: *mut u16 = null_mut();
+    let started = call!(BS_START_IMAGE, fn(Handle, *mut usize, *mut *mut u16), h, &mut xs, &mut xd);
+    call!(BS_SET_WATCHDOG, fn(usize, u64, usize, *const u16), 0, 0, 0, null());
+    let (after, na) = security2_handles();
+    let mut found = 0u64;
+    for i in 0..na {
+        let a = unsafe { *after.add(i) };
+        if (0..nb).any(|j| unsafe { *before.add(j) } == a) {
+            continue;
+        }
+        let mut iface: *mut c_void = null_mut();
+        if call!(BS_HANDLE_PROTOCOL, fn(Handle, *const Guid, *mut *mut c_void), a, &SECURITY2_ARCH, &mut iface) == 0 {
+            unsafe { VENDOR = iface as *const Security2 };
+            found = 1;
+        }
+    }
+    free(before as *mut c_void);
+    free(after as *mut c_void);
+    // End of DXE has passed on this platform, but the driver just started
+    // and would otherwise defer every third-party image.
+    let mut ev: *mut c_void = null_mut();
+    let e = call!(BS_CREATE_EVENT_EX, fn(u32, usize, *const c_void, *const c_void, *const Guid, *mut *mut c_void), 0x200, 8, no_op as *const c_void, null(), &END_OF_DXE, &mut ev);
+    if e == 0 {
+        call!(BS_SIGNAL_EVENT, fn(*mut c_void), ev);
+        call!(BS_CLOSE_EVENT, fn(*mut c_void), ev);
+    }
+    Line::new().s("SECDRV START ").status(started).s(" FOUND ").num(found).s(" ENDOFDXE ").status(e).emit();
+}
+
+fn vverify(vol: *mut File, path: &[u8]) {
+    let mut l = Line::new();
+    l.s("VVERIFY ");
+    for &b in path {
+        l.c(b);
+    }
+    let v = unsafe { VENDOR };
+    if v.is_null() {
+        l.s(" NO-VERIFIER").emit();
+        return;
+    }
+    let Some((buf, size)) = read_file(vol, path) else {
+        l.s(" READ-FAILED").emit();
+        return;
+    };
+    call!(BS_SET_WATCHDOG, fn(usize, u64, usize, *const u16), 30, 0x10000, 0, null());
+    let s = unsafe { ((*v).file_authentication)(v, null(), buf as *mut c_void, size, 0) };
+    call!(BS_SET_WATCHDOG, fn(usize, u64, usize, *const u16), 0, 0, 0, null());
+    l.c(b' ').status(s).emit();
+    free(buf as *mut c_void);
+}
+
 fn parse_num(s: &[u8]) -> u64 {
     s.iter().take_while(|c| c.is_ascii_digit()).fold(0, |a, c| a * 10 + u64::from(c - b'0'))
 }
@@ -520,6 +616,16 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
                     Some(b"VERIFY") => {
                         if let Some(p) = parts.next() {
                             verify(image, vol, p);
+                        }
+                    }
+                    Some(b"SECDRV") => {
+                        if let Some(p) = parts.next() {
+                            secdrv(image, vol, p);
+                        }
+                    }
+                    Some(b"VVERIFY") => {
+                        if let Some(p) = parts.next() {
+                            vverify(vol, p);
                         }
                     }
                     Some(b"DRIVER") => {

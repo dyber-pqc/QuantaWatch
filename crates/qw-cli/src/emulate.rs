@@ -43,6 +43,13 @@ pub struct EmulateArgs {
     /// Skip the Secure Boot policy twin
     #[arg(long)]
     pub no_secure_boot: bool,
+    /// Do not also ask the image's own security driver (SecurityStubDxe)
+    #[arg(long)]
+    pub no_image_verifier: bool,
+    /// Take the security driver to ask from this firmware image (for
+    /// example the platform's BIOS when the image is a key store)
+    #[arg(long, value_name = "FILE")]
+    pub verifier_from: Option<PathBuf>,
     /// Skip DXE driver emulation
     #[arg(long)]
     pub no_drivers: bool,
@@ -118,6 +125,13 @@ pub async fn run(a: EmulateArgs) -> Result<i32> {
             .unwrap_or_default();
         candidates.push((name, bytes));
     }
+    let verifier_from = match &a.verifier_from {
+        Some(p) => Some((
+            p.display().to_string(),
+            std::fs::read(p).with_context(|| format!("reading {}", p.display()))?,
+        )),
+        None => None,
+    };
     let o = qw_emu::Options {
         qemu: a.qemu,
         arch,
@@ -128,6 +142,8 @@ pub async fn run(a: EmulateArgs) -> Result<i32> {
         kernel: a.kernel,
         candidates,
         secure_boot: !a.no_secure_boot,
+        image_verifier: !a.no_image_verifier,
+        verifier_from,
         drivers: !a.no_drivers,
         linux: !a.no_linux,
         max_drivers: a.max_drivers,
@@ -208,17 +224,33 @@ fn print_report(e: &qw_emu::Emulation) {
                 None => "unknown",
             }
         );
+        let verdict = |r: &qw_emu::uefi::VerifyResult| match (&r.status, r.admitted) {
+            (Some(s), Some(true)) => format!("admitted ({s})"),
+            (Some(s), _) => format!("rejected ({s})"),
+            _ => "no result".into(),
+        };
         for r in &t.results {
+            println!("  {:<9} {:<62} {}", r.kind, r.name, verdict(r));
+        }
+        if let Some(v) = &t.image_verifier {
+            println!();
             println!(
-                "  {:<9} {:<62} {}",
-                r.kind,
-                r.name,
-                match (&r.status, r.admitted) {
-                    (Some(s), Some(true)) => format!("admitted ({s})"),
-                    (Some(s), _) => format!("rejected ({s})"),
-                    _ => "no result".into(),
+                "  Image's own verifier: {} ({}) from {}   installed: {}   enforcing: {}",
+                v.driver,
+                v.guid,
+                v.source,
+                v.installed,
+                match v.enforcing {
+                    Some(true) => "yes",
+                    Some(false) => "NO",
+                    None => "unknown",
                 }
             );
+            if v.installed {
+                for r in &v.results {
+                    println!("  {:<9} {:<62} {}", r.kind, r.name, verdict(r));
+                }
+            }
         }
         for n in &t.notes {
             println!("  note: {n}");

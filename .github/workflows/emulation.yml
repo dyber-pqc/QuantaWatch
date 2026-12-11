@@ -169,6 +169,19 @@ jobs:
           jq -e '[.secureBoot.results[] | select(.kind == "probe") | .algorithm] | (index("LMS") != null and index("XMSS") != null)' reports/secure-boot-x86_64.json
           jq -r '.secureBoot.results[] | "\(.kind)\t\(.algorithm // "-")\t\(.status)\t\(.name)"' reports/secure-boot-x86_64.json
 
+      - name: The image's own verifier (Ubuntu's OVMF SecurityStubDxe)
+        run: |
+          # The verifier comes from another EDK II build, as a vendor's would:
+          # it is loaded into the twin and asked about the same images, and
+          # must judge them as the twin's own verifier does.
+          ./target/release/qw emulate /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
+            --verifier-from /usr/share/OVMF/OVMF_CODE_4M.secboot.fd --no-drivers \
+            -o reports/image-verifier-x86_64.json
+          jq -r '.secureBoot.imageVerifier | "\(.driver) \(.guid) start=\(.startStatus) installed=\(.installed) enforcing=\(.enforcing)"' reports/image-verifier-x86_64.json
+          jq -r '.secureBoot.imageVerifier.results[] | "\(.kind)\t\(.algorithm // "-")\t\(.status)\t\(.name)"' reports/image-verifier-x86_64.json
+          jq -e '.secureBoot.imageVerifier.installed == true and .secureBoot.imageVerifier.enforcing == true' reports/image-verifier-x86_64.json
+          jq -e '[.secureBoot.results[].admitted] == [.secureBoot.imageVerifier.results[].admitted]' reports/image-verifier-x86_64.json
+
       - name: Secure Boot twin (AArch64)
         run: |
           # QuantaVirt QEMU's own Secure Boot AArch64 EDK II build (the default),
