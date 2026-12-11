@@ -1,10 +1,10 @@
-//! UEFI twins: an emulated machine (EDK II on QuantaVirt) set up with what
+//! UEFI twins: an emulated machine (EDK II on QuantaVirt QEMU) set up with what
 //! a firmware image carries.
 //!
 //! * **Secure Boot policy twin** - the image's own PK / KEK / db / dbx are
 //!   enrolled; the harness then asks the firmware's verifier to load
-//!   unsigned and untrusted images, probes signed with RSA, ECDSA and
-//!   ML-DSA keys enrolled for the run, and any candidate images you supply
+//!   unsigned and untrusted images, probes signed with RSA, ECDSA, ML-DSA,
+//!   LMS and XMSS keys enrolled for the run, and any candidate images you supply
 //!   (a bootloader, a driver), and reports what it admits.
 //! * **Driver emulation** - the image's DXE drivers run one by one inside
 //!   the emulated machine (Secure Boot off), each under a watchdog, while
@@ -90,7 +90,7 @@ pub fn image_arch(files: &[ffs::FfsFile]) -> Option<Arch> {
 
 /// The EDK II build a twin boots. By default the emulator's own Secure
 /// Boot build (`edk2-x86_64-secure-code.fd`, and `edk2-aarch64-secure-code.fd`
-/// from QuantaVirt 11.1.4-3 on, else `edk2-aarch64-code.fd`) with its empty
+/// from QuantaVirt QEMU 11.1.4-3 on, else `edk2-aarch64-code.fd`) with its empty
 /// variable template; `code` / `vars_template` replace them, e.g. with a
 /// vendor's or a distribution's build.
 #[derive(Debug, Clone, Default)]

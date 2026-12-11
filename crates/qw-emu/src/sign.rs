@@ -1,5 +1,5 @@
 //! Ephemeral signing for emulation runs: self-signed X.509 certificates and
-//! Authenticode signatures on EFI images, with RSA, ECDSA and ML-DSA keys
+//! Authenticode signatures on EFI images, with RSA, ECDSA, ML-DSA, LMS and XMSS keys
 //! generated for one run and never stored. A twin enrolls the certificates
 //! it needs in its own `db`, then asks the firmware's verifier which of the
 //! signed probes it admits.
@@ -86,6 +86,10 @@ fn alg(o: &str, params: bool) -> Vec<u8> {
 
 const SHA256: &str = "2.16.840.1.101.3.4.2.1";
 const RSA: &str = "1.2.840.113549.1.1.1";
+/// id-alg-hss-lms-hashsig (RFC 9708).
+const HSS_LMS: &str = "1.2.840.113549.1.9.16.3.17";
+/// id-alg-xmss-hashsig (RFC 9802).
+const XMSS: &str = "1.3.6.1.5.5.7.6.34";
 
 // ------------------------------------------------------------------- keys
 
@@ -99,16 +103,22 @@ pub enum Algorithm {
     EcdsaP256,
     EcdsaP384,
     MlDsa65,
+    /// HSS / LMS (LMS_SHA256_M32_H5, LMOTS_SHA256_N32_W8), RFC 9708.
+    Lms,
+    /// XMSS-SHA2_10_256, RFC 9802.
+    Xmss,
 }
 
 impl Algorithm {
-    pub const ALL: [Algorithm; 6] = [
+    pub const ALL: [Algorithm; 8] = [
         Algorithm::Rsa2048,
         Algorithm::Rsa3072,
         Algorithm::Rsa4096,
         Algorithm::EcdsaP256,
         Algorithm::EcdsaP384,
         Algorithm::MlDsa65,
+        Algorithm::Lms,
+        Algorithm::Xmss,
     ];
 
     pub fn label(self) -> &'static str {
@@ -119,11 +129,18 @@ impl Algorithm {
             Algorithm::EcdsaP256 => "ECDSA-P256",
             Algorithm::EcdsaP384 => "ECDSA-P384",
             Algorithm::MlDsa65 => "ML-DSA-65",
+            Algorithm::Lms => "LMS",
+            Algorithm::Xmss => "XMSS",
         }
     }
 
     pub fn post_quantum(self) -> bool {
-        self == Algorithm::MlDsa65
+        matches!(self, Algorithm::MlDsa65 | Algorithm::Lms | Algorithm::Xmss)
+    }
+
+    /// Stateful hash-based: what CNSA 2.0 requires for firmware signing.
+    pub fn hash_based(self) -> bool {
+        matches!(self, Algorithm::Lms | Algorithm::Xmss)
     }
 
     /// Certificate signature algorithm.
@@ -135,6 +152,8 @@ impl Algorithm {
             Algorithm::EcdsaP256 => alg("1.2.840.10045.4.3.2", false),
             Algorithm::EcdsaP384 => alg("1.2.840.10045.4.3.3", false),
             Algorithm::MlDsa65 => alg("2.16.840.1.101.3.4.3.18", false),
+            Algorithm::Lms => alg(HSS_LMS, false),
+            Algorithm::Xmss => alg(XMSS, false),
         }
     }
 
@@ -152,6 +171,8 @@ enum Secret {
     Rsa(aws_lc_rs::rsa::KeyPair),
     Ec(sig::EcdsaKeyPair),
     MlDsa(Box<qw_crypto::signing::SigningKeyPair>),
+    Lms(Box<crate::hbs::Lms>),
+    Xmss(Box<crate::hbs::Xmss>),
 }
 
 /// A key and its self-signed certificate.
@@ -201,6 +222,16 @@ impl Signer {
                     bits(&k.verifying_key_bytes()),
                 ]);
                 (Secret::MlDsa(Box::new(k)), spki)
+            }
+            Algorithm::Lms => {
+                let k = crate::hbs::Lms::generate()?;
+                let spki = seq(&[alg(HSS_LMS, false), bits(&k.public_key())]);
+                (Secret::Lms(Box::new(k)), spki)
+            }
+            Algorithm::Xmss => {
+                let k = crate::hbs::Xmss::generate()?;
+                let spki = seq(&[alg(XMSS, false), bits(&k.public_key())]);
+                (Secret::Xmss(Box::new(k)), spki)
             }
         };
         let mut serial = [0u8; 16];
@@ -264,6 +295,8 @@ impl Signer {
                 .as_ref()
                 .to_vec()),
             Secret::MlDsa(k) => k.sign(msg).map_err(|e| anyhow!("ML-DSA sign: {e}")),
+            Secret::Lms(k) => k.sign(msg),
+            Secret::Xmss(k) => k.sign(msg),
         }
     }
 
@@ -444,7 +477,13 @@ mod tests {
 
     #[test]
     fn certificates_parse_and_signed_images_are_recognised() {
-        for a in [Algorithm::Rsa2048, Algorithm::EcdsaP256, Algorithm::MlDsa65] {
+        for a in [
+            Algorithm::Rsa2048,
+            Algorithm::EcdsaP256,
+            Algorithm::MlDsa65,
+            Algorithm::Lms,
+            Algorithm::Xmss,
+        ] {
             let s = Signer::generate(a, &format!("probe {}", a.label())).unwrap();
             let (_, cert) =
                 x509_parser::parse_x509_certificate(&s.cert_der).expect("certificate parses");

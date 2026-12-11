@@ -6,11 +6,12 @@
 //! | UEFI platform firmware (x64 / AA64)  | `uefi-x86_64` (q35 + SMM) / `uefi-aarch64` (virt) |
 //! | an embedded-Linux root file system   | `linux-x86_64` / `linux-aarch64`                  |
 //!
-//! Products run on QuantaVirt, Dyber's QEMU build
+//! Products run on QuantaVirt QEMU, Dyber's QEMU build
 //! (<https://github.com/dyber-pqc/qemu>). See [`uefi`] and [`linux`] for what
 //! each twin measures.
 
 pub mod fat;
+pub mod hbs;
 pub mod linux;
 pub mod qemu;
 pub mod sign;
@@ -144,7 +145,7 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
     let pe_machines: Vec<u16> = files.iter().filter_map(|f| f.machine()).collect();
     if uefi_arch.is_none() && !pe_machines.is_empty() {
         unsupported.push(format!(
-            "UEFI executables for machine type(s) {:?}: QuantaVirt runs x86-64 and AArch64 UEFI",
+            "UEFI executables for machine type(s) {:?}: QuantaVirt QEMU runs x86-64 and AArch64 UEFI",
             pe_machines
                 .iter()
                 .map(|m| format!("0x{m:04x}"))
@@ -166,7 +167,7 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
                 match a.runs_on {
                     Some(cpu) => products.push(Product::linux(cpu)),
                     None => unsupported.push(format!(
-                        "{}: {} programs need a QuantaVirt build with that target",
+                        "{}: {} programs need a QuantaVirt QEMU build with that target",
                         r.source, a.machine
                     )),
                 }
@@ -429,41 +430,52 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
             ));
         }
         if t.enforcing == Some(true) {
+            let pq_label = |a: &str| ["ML-DSA", "LMS", "XMSS"].iter().any(|p| a.starts_with(p));
             let pq: Vec<&uefi::VerifyResult> = t
                 .results
                 .iter()
                 .filter(|r| r.kind == "probe")
-                .filter(|r| {
-                    r.algorithm
-                        .as_deref()
-                        .is_some_and(|a| a.starts_with("ML-DSA"))
-                })
+                .filter(|r| r.algorithm.as_deref().is_some_and(pq_label))
                 .collect();
             let classical_ok: Vec<&str> = t
                 .results
                 .iter()
                 .filter(|r| r.kind == "probe" && r.admitted == Some(true))
                 .filter_map(|r| r.algorithm.as_deref())
+                .filter(|a| !pq_label(a))
                 .collect();
             for r in pq {
+                let a = r.algorithm.clone().unwrap_or_default();
+                let hash_based = a == "LMS" || a == "XMSS";
+                let what = if hash_based {
+                    format!(
+                        "{a} (stateful hash-based, the CNSA 2.0 algorithms for firmware signing)"
+                    )
+                } else {
+                    a.clone()
+                };
                 if r.admitted == Some(false) {
                     out.push(f(
                         (FindingCategory::MissingPqc, FindingSeverity::Medium, PqcStatus::ClassicalSecure),
-                        "Firmware image verifier cannot accept post-quantum (ML-DSA) signatures".into(),
+                        format!("Firmware image verifier cannot accept post-quantum ({a}) signatures"),
                         format!(
-                            "The emulated platform rejected an image signed with ML-DSA-65 whose certificate was enrolled in db ({}), while it admitted {}. Boot-chain signatures for this platform stay classical until the verifier is updated.",
+                            "The emulated platform rejected an image signed with {what} whose certificate was enrolled in db ({}), while it admitted {}. Boot-chain signatures for this platform stay classical until the verifier is updated.",
                             r.status.clone().unwrap_or_default(),
                             if classical_ok.is_empty() { "none".to_string() } else { classical_ok.join(", ") }
                         ),
-                        (CryptoAssetType::SigningKey, "UEFI image verification".into(), Some("ML-DSA-65".into())),
-                        Some("Plan for an image verifier (DxeImageVerificationLib / vendor equivalent) with ML-DSA support, and a db certificate migration.".into()),
+                        (CryptoAssetType::SigningKey, "UEFI image verification".into(), Some(a.clone())),
+                        Some(if hash_based {
+                            "CNSA 2.0 calls for LMS or XMSS firmware signatures (preferred from 2025, exclusive by 2030): plan a firmware update whose image verifier supports them, or replacement where the verifier cannot be updated.".into()
+                        } else {
+                            "Plan for an image verifier (DxeImageVerificationLib / vendor equivalent) with ML-DSA support, and a db certificate migration.".into()
+                        }),
                     ));
                 } else if r.admitted == Some(true) {
                     out.push(f(
                         (FindingCategory::PqcReady, FindingSeverity::Info, PqcStatus::PqcReady),
-                        "Firmware image verifier accepts ML-DSA signatures".into(),
-                        "The emulated platform admitted an image signed with ML-DSA-65 whose certificate was enrolled in db.".into(),
-                        (CryptoAssetType::SigningKey, "UEFI image verification".into(), Some("ML-DSA-65".into())),
+                        format!("Firmware image verifier accepts {a} signatures"),
+                        format!("The emulated platform admitted an image signed with {what} whose certificate was enrolled in db."),
+                        (CryptoAssetType::SigningKey, "UEFI image verification".into(), Some(a.clone())),
                         None,
                     ));
                 }

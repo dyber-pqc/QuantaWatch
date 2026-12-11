@@ -79,9 +79,10 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   only) and crypto libraries, including the OpenSSL release line of EDK II
   builds that strip the version string.
 - **Firmware emulation** &mdash; `qw emulate` runs an image on the emulated
-  product its origin calls for, on [QuantaVirt](https://github.com/dyber-pqc/qemu)
-  QEMU: a UEFI platform twin enrolled with the image's own PK / KEK / db /
-  dbx that submits unsigned, untrusted, RSA, ECDSA and ML-DSA-signed probes
+  product its origin calls for, on [QuantaVirt QEMU](https://github.com/dyber-pqc/qemu):
+  a UEFI platform twin enrolled with the image's own PK / KEK / db / dbx
+  that submits unsigned, untrusted, RSA, ECDSA, ML-DSA, LMS and
+  XMSS-signed probes
   and your candidate bootloaders to the firmware's verifier; the image's DXE
   drivers run one by one with the cryptographic protocols they use and
   provide recorded; and embedded-Linux device twins (x86-64, AArch64 and
@@ -673,7 +674,7 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   variable parses (a Hyper-V RSA-4096 PK, RSA-2048 Microsoft 2011 and 2023
   CAs); those are virtual machines, and it hasn't run on a physical one yet.
 - **Emulation runs the image on EDK II, not on the vendor's board.** A UEFI
-  twin is QuantaVirt's (or a given) EDK II build with the image's keys
+  twin is QuantaVirt QEMU's (or a given) EDK II build with the image's keys
   enrolled and its drivers loaded: it shows what EDK II's verifier and
   services do with them, not vendor-specific changes to the verifier, and
   drivers that expect the real chipset hang or reset the machine (each is
@@ -681,10 +682,13 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   enrolled, the twin admitted Ubuntu's signed shim and rejected its GRUB,
   unsigned and untrusted images; EDK II admitted RSA-2048/3072/4096 probes
   and rejected ECDSA P-256/P-384 and ML-DSA-65 ones on x86-64 and AArch64.
+  LMS and XMSS probes (the stateful hash-based signatures CNSA 2.0 requires
+  for firmware signing) are signed by QuantaWatch's own RFC 8554 / RFC 8391
+  signers, checked in CI against pyhsslms and the XMSS reference code.
   109 of OVMF's own DXE drivers ran (101 returned, 6 hung, 2 reset the
-  machine); 30 of QuantaVirt's own AArch64 drivers ran under TCG. AArch64
-  policy twins boot QuantaVirt's Secure Boot EDK II build (11.1.4-3 on);
-  with an older QuantaVirt the twin says Secure Boot is inactive rather than
+  machine); 30 of QuantaVirt QEMU's own AArch64 drivers ran under TCG. AArch64
+  policy twins boot QuantaVirt QEMU's Secure Boot EDK II build (11.1.4-3 on);
+  with an older QuantaVirt QEMU the twin says Secure Boot is inactive rather than
   judge the keys. Linux twins run x86-64, AArch64 and MIPS (32/64-bit, both
   byte orders) devices; PowerPC and RISC-V devices are reported as not
   runnable. Alpine-based test devices and OpenWrt's MIPS release images

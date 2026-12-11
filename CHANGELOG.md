@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Secure Boot twins probe the firmware's verifier with LMS (HSS,
+  LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8) and XMSS (XMSS-SHA2_10_256)
+  signatures, the stateful hash-based algorithms CNSA 2.0 requires for
+  firmware signing. A rejection is reported with a firmware-update or
+  replacement recommendation. The signers are QuantaWatch's own (RFC 8554,
+  RFC 8391), with keys for one run; CI verifies their signatures with
+  pyhsslms and the XMSS reference implementation.
+
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
@@ -68,14 +77,14 @@ per-release changes are listed below.
 ### Added
 
 - **MIPS device twins:** `qw emulate` runs MIPS embedded-Linux devices
-  (routers and IoT) on QuantaVirt's Malta board: products `linux-mips`,
+  (routers and IoT) on QuantaVirt QEMU's Malta board: products `linux-mips`,
   `linux-mipsel`, `linux-mips64` and `linux-mips64el`, chosen from the
   root file system's ELF class and byte order. Emulation kernels for all
   four are released as `quantawatch-emu-kernel-mips`, `-mipsel`, `-mips64`
   and `-mips64el`. CI boots OpenWrt's release root file systems for the four
   variants and measures their Dropbear SSH and uhttpd HTTPS services.
-- **AArch64 Secure Boot on QuantaVirt's own firmware:** the `uefi-aarch64`
-  twin now boots `edk2-aarch64-secure-code.fd` from QuantaVirt 11.1.4-3
+- **AArch64 Secure Boot on QuantaVirt QEMU's own firmware:** the `uefi-aarch64`
+  twin now boots `edk2-aarch64-secure-code.fd` from QuantaVirt QEMU 11.1.4-3
   (built reproducibly from the pinned EDK II), so AArch64 policy twins no
   longer need a distribution's AAVMF. CI also emulates that image's own DXE
   drivers on AArch64.

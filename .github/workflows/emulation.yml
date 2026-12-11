@@ -60,6 +60,15 @@ jobs:
           name: harness-rebuilt
           path: crates/qw-emu/prebuilt/
 
+  hbs:
+    name: LMS / XMSS probe signatures verify independently
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libssl-dev
+      - run: crates/qw-emu/ci/verify-hbs.sh
+
   kernels:
     name: Emulation kernel (${{ matrix.arch }})
     runs-on: ubuntu-24.04
@@ -91,7 +100,7 @@ jobs:
           path: out/quantawatch-emu-kernel-${{ matrix.arch }}
 
   twins:
-    name: Twins on QuantaVirt
+    name: Twins on QuantaVirt QEMU
     runs-on: ubuntu-24.04
     needs: kernels
     timeout-minutes: 90
@@ -113,7 +122,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      - name: Install QuantaVirt and test firmware
+      - name: Install QuantaVirt QEMU and test firmware
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -156,11 +165,13 @@ jobs:
           jq -e '[.secureBoot.results[] | select(.kind == "candidate") | .admitted] == [true, false]' reports/secure-boot-x86_64.json
           # Every control and probe got a verdict from the firmware.
           jq -e '[.secureBoot.results[] | select(.status == null)] | length == 0' reports/secure-boot-x86_64.json
+          # The CNSA 2.0 firmware-signing algorithms were put to the verifier.
+          jq -e '[.secureBoot.results[] | select(.kind == "probe") | .algorithm] | (index("LMS") != null and index("XMSS") != null)' reports/secure-boot-x86_64.json
           jq -r '.secureBoot.results[] | "\(.kind)\t\(.algorithm // "-")\t\(.status)\t\(.name)"' reports/secure-boot-x86_64.json
 
       - name: Secure Boot twin (AArch64)
         run: |
-          # QuantaVirt's own Secure Boot AArch64 EDK II build (the default),
+          # QuantaVirt QEMU's own Secure Boot AArch64 EDK II build (the default),
           # enrolled with the distribution's Microsoft-key store.
           ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
             --no-drivers -o reports/secure-boot-aarch64-quantavirt.json
@@ -181,7 +192,7 @@ jobs:
           jq -e '[.drivers.drivers[] | select(.outcome == "returned")] | length >= 20' reports/drivers-x86_64.json
           jq -e '[.drivers.drivers[].calls[]] | length >= 50' reports/drivers-x86_64.json
 
-      - name: Driver emulation (QuantaVirt's AArch64 Secure Boot EDK II, TCG)
+      - name: Driver emulation (QuantaVirt QEMU's AArch64 Secure Boot EDK II, TCG)
         run: |
           fw=/opt/quantavirt/qemu/share/qemu/edk2-aarch64-secure-code.fd
           ./target/release/qw emulate "$fw" --plan --json | tee reports/plan-aarch64-secure.json
@@ -246,7 +257,7 @@ jobs:
             target/
           key: emu-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: emu-cargo-
-      - name: Install QuantaVirt
+      - name: Install QuantaVirt QEMU
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
