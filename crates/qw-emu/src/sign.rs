@@ -439,7 +439,7 @@ mod tests {
     use qw_scanner::scanners::firmware::{analyze, pkcs7, Limits};
 
     fn harness() -> Vec<u8> {
-        include_bytes!("../harness/prebuilt/qw-harness-x86_64.efi").to_vec()
+        include_bytes!("../prebuilt/qw-harness-x86_64.efi").to_vec()
     }
 
     #[test]

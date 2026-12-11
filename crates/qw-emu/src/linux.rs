@@ -677,7 +677,24 @@ pub async fn linux_twin(
                     );
                     f.metadata.insert("guest_port".into(), port.to_string());
                     f.metadata.insert("rootfs".into(), r.source.clone());
-                    f.title = format!("{} (device port {port}, emulated)", f.title);
+                    // The scanners saw the forwarded address; name the device.
+                    let device = format!("emulated device port {port}");
+                    f.title = f
+                        .title
+                        .replace(&addr, &device)
+                        .replace("127.0.0.1", &device);
+                    f.description = f
+                        .description
+                        .replace(&addr, &device)
+                        .replace("127.0.0.1", &device);
+                    if !f.title.contains(&device) {
+                        f.title = format!("{} ({device})", f.title);
+                    }
+                    f.asset.name = f
+                        .asset
+                        .name
+                        .replace(&addr, &device)
+                        .replace("127.0.0.1", &device);
                     findings.push(f);
                     n += 1;
                 }

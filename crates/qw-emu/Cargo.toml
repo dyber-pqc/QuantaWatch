@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Firmware emulation for QuantaWatch: virtual twins of UEFI platforms and embedded-Linux devices on QuantaVirt QEMU (Secure Boot policy probing, DXE driver protocol tracing, live TLS/SSH measurement)"
-include = ["src/**", "harness/prebuilt/*.efi", "Cargo.toml", "README.md"]
+include = ["src/**", "prebuilt/*.efi", "Cargo.toml", "README.md"]
 
 [dependencies]
 qw-scanner = { path = "../qw-scanner", version = "0.1" }

@@ -70,13 +70,23 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   private keys. Only fingerprints and metadata are recorded, never key material.
 - **Firmware images** &mdash; UEFI capsules and SPI flash dumps, signed EFI
   binaries, U-Boot FIT images and embedded-Linux archives (`qw scan firmware`).
-  Unpacks LZMA (incl. x86-BCJ) firmware-volume sections, xz, gzip and cpio,
+  Unpacks LZMA (incl. x86-BCJ), Tiano / EFI-compressed and Brotli
+  firmware-volume sections, SquashFS root file systems, xz, gzip and cpio,
   then reports the Secure Boot keys a platform ships (PK / KEK / db / dbx
   signature lists in the NV store, with test "DO NOT TRUST" platform keys
   flagged as PKfail), Authenticode and capsule signatures, FIT signature and
   verified-boot keys, embedded certificates and private keys (fingerprints
   only) and crypto libraries, including the OpenSSL release line of EDK II
   builds that strip the version string.
+- **Firmware emulation** &mdash; `qw emulate` runs an image on the emulated
+  product its origin calls for, on [QuantaVirt](https://github.com/dyber-pqc/qemu)
+  QEMU: a UEFI platform twin enrolled with the image's own PK / KEK / db /
+  dbx that submits unsigned, untrusted, RSA, ECDSA and ML-DSA-signed probes
+  and your candidate bootloaders to the firmware's verifier; the image's DXE
+  drivers run one by one with the cryptographic protocols they use and
+  provide recorded; and embedded-Linux device twins whose live HTTPS and SSH
+  services are measured with the TLS and SSH scanners
+  ([crates/qw-emu](crates/qw-emu/)).
 - **AI inventory (AI-BOM)** &mdash; finds model files (safetensors, GGUF,
   ONNX, pickle-based PyTorch / joblib checkpoints, Keras) and records them as
   CycloneDX 1.6 `machine-learning-model` components with their SHA-256,
@@ -385,7 +395,8 @@ flowchart LR
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `firmware`, `model`, `ai`, `jose`, `oidc`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
+| [`qw-emu`](crates/qw-emu/) | Firmware emulation on QuantaVirt QEMU: UEFI Secure Boot policy twins, DXE driver protocol tracing, embedded-Linux device twins; emulation kernels |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `firmware`, `model`, `ai`, `jose`, `oidc`), `emulate`, `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -649,17 +660,34 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   inferred and labelled as such.
 - **Firmware analysis inventories; it does not verify.** Signatures are
   parsed and attributed to their certificates but not cryptographically
-  checked, Tiano/EFI-compressed and Brotli sections and squashfs are counted
-  as not unpacked, and Secure Boot variables are recognised by their names in
+  checked, and Secure Boot variables are recognised by their names in
   the NV store (lists without a name are reported as possibly default or
   revoked entries, not as trust anchors). The OpenSSL release line of EDK II
-  builds is inferred from build markers and labelled as inferred. Validated on
-  a real ThinkPad BIOS capsule (34 MB; 13 LZMA sections unpacked, 621 EFI
-  images, 51 certificates), Windows' boot manager and Microsoft's Secure Boot
+  builds is inferred from build markers and labelled as inferred. The
+  Tiano / EFI decompressor matches the EDK II reference byte for byte on 121
+  streams. Validated on a real ThinkPad BIOS capsule (34 MB; 26 compressed
+  sections unpacked, 634 EFI images, 51 certificates), Windows' boot manager and Microsoft's Secure Boot
   update payloads. The agents' Secure Boot key export (it needs elevation) runs
   in CI on Windows Server and Ubuntu runners, where every PK / KEK / db / dbx
   variable parses (a Hyper-V RSA-4096 PK, RSA-2048 Microsoft 2011 and 2023
   CAs); those are virtual machines, and it hasn't run on a physical one yet.
+- **Emulation runs the image on EDK II, not on the vendor's board.** A UEFI
+  twin is QuantaVirt's (or a given) EDK II build with the image's keys
+  enrolled and its drivers loaded: it shows what EDK II's verifier and
+  services do with them, not vendor-specific changes to the verifier, and
+  drivers that expect the real chipset hang or reset the machine (each is
+  reported as such). In CI, with Ubuntu's Microsoft-key variable store
+  enrolled, the twin admitted Ubuntu's signed shim and rejected its GRUB,
+  unsigned and untrusted images; EDK II admitted RSA-2048/3072/4096 probes
+  and rejected ECDSA P-256/P-384 and ML-DSA-65 ones on x86-64 and AArch64.
+  109 of OVMF's own DXE drivers ran (101 returned, 6 hung, 2 reset the
+  machine). QuantaVirt's AArch64 EDK II build has no Secure Boot, so AArch64
+  policy twins need a Secure Boot-capable build (`--uefi-code`); the twin
+  says so rather than judge the keys. Linux twins run x86-64 and AArch64
+  devices (and their 32-bit user space); MIPS, PowerPC and RISC-V devices are
+  reported as not runnable. Alpine-based test devices booted their own init
+  and had their Dropbear SSH and OpenSSL HTTPS services measured on both
+  architectures; no vendor device image has been run yet.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.

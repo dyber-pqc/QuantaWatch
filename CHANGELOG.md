@@ -63,6 +63,43 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.19] - 2026-12-11
+
+### Added
+
+- **Firmware emulation** (`qw emulate`, new crate `qw-emu`): a firmware image
+  runs on the emulated product its origin calls for, on QuantaVirt QEMU
+  (`uefi-x86_64`, `uefi-aarch64`, `linux-x86_64`, `linux-aarch64`);
+  `--plan` lists the products without running anything.
+  - **Secure Boot twin:** the image's own PK / KEK / db / dbx are enrolled in
+    an EDK II variable store; a `no_std` UEFI probe harness (shipped prebuilt,
+    rebuilt bit for bit in CI) submits unsigned and untrusted controls,
+    RSA-2048/3072/4096, ECDSA P-256/P-384 and ML-DSA-65 probes (certificates
+    enrolled for the run) and `--candidate` images to the firmware's
+    verifier. Findings when the policy admits unverified code, and when the
+    verifier cannot accept ML-DSA signatures.
+  - **Driver emulation:** the image's DXE drivers run one at a time under a
+    watchdog, restarting the machine after hangs and faults; protocol
+    lookups and installs are traced, and drivers providing or using hashing,
+    PKCS#7, image verification, TLS, RNG, TPM and variable services are
+    reported.
+  - **Embedded-Linux twins:** a SquashFS or cpio root file system boots with
+    its own init on a QuantaWatch emulation kernel (kernel.org 6.18 LTS);
+    its listening services are forwarded out of the emulator (network
+    restricted to the emulator) and measured with the TLS and SSH scanners.
+  - Emulation kernels are released as `quantawatch-emu-kernel-x86_64` and
+    `quantawatch-emu-kernel-aarch64`, covered by `SHA256SUMS` and its
+    signatures. A new CI workflow runs every product against Ubuntu's
+    Microsoft-key variable store, signed shim and GRUB, OVMF's drivers and
+    Alpine-based test devices.
+- **Firmware unpacking:** Tiano / EFI 1.1 compression (GUID-defined Tiano
+  sections and `EFI_SECTION_COMPRESSION`, matching the EDK II reference
+  byte for byte), EDK II Brotli sections, and SquashFS 4.0 root file systems
+  (gzip, LZMA, xz, zstd) whose files are analysed under their paths. On a
+  ThinkPad BIOS capsule this doubles the unpacked sections (13 to 26).
+- An FFS walker that names each DXE driver, PEIM and application in a
+  firmware image with its PE image.
+
 ## [0.1.18] - 2026-12-11
 
 ### Added

@@ -199,7 +199,8 @@ and size fields before it is trusted:
 |---|---|
 | Firmware volumes (`_FVH`, checksum) | counted |
 | GUID-defined sections: LZMA, LZMA + x86 BCJ | unpacked and searched again (depth and size budgets) |
-| GUID-defined sections: Tiano, Brotli; squashfs | counted as not unpacked |
+| GUID-defined sections: Tiano, Brotli; `EFI_SECTION_COMPRESSION` (EFI 1.1 / Tiano) | unpacked and searched again; the EFI / Tiano variant is chosen by which output parses as a section chain |
+| SquashFS 4.0 (gzip, LZMA, xz, zstd) | every file analysed under its path in the file system |
 | `EFI_SIGNATURE_LIST` | certificates, RSA-2048 keys and hash entries; the NV variable name before the data (`PK`, `KEK`, `db`, `dbx`, `*Default`) gives the role, and deleted copies are not treated as trusted |
 | PE / EFI images | subsystem, Authenticode `SignedData` (digest, signer, chain) |
 | `WIN_CERTIFICATE_UEFI_GUID` | capsule / authenticated-variable PKCS#7 and RSA2048/SHA-256 blocks |

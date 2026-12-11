@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const HARNESS_X86_64: &[u8] = include_bytes!("../harness/prebuilt/qw-harness-x86_64.efi");
-pub const HARNESS_AARCH64: &[u8] = include_bytes!("../harness/prebuilt/qw-harness-aarch64.efi");
+pub const HARNESS_X86_64: &[u8] = include_bytes!("../prebuilt/qw-harness-x86_64.efi");
+pub const HARNESS_AARCH64: &[u8] = include_bytes!("../prebuilt/qw-harness-aarch64.efi");
 
 /// QuantaWatch's owner GUID for signature-list entries it enrolls.
 const OWNER: [u8; 16] = efi::guid(

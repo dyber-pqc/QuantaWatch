@@ -45,18 +45,18 @@ jobs:
       - name: Rebuild and compare with the shipped binaries
         working-directory: crates/qw-emu/harness
         run: |
-          cp prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
-          cp prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
+          cp ../prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
+          cp ../prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
           sh build.sh
-          sha256sum prebuilt/*.efi /tmp/*.efi
-          cmp prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
-          cmp prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
+          sha256sum ../prebuilt/*.efi /tmp/*.efi
+          cmp ../prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
+          cmp ../prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
       - name: Rebuilt binaries
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: harness-rebuilt
-          path: crates/qw-emu/harness/prebuilt/
+          path: crates/qw-emu/prebuilt/
 
   kernels:
     name: Emulation kernel (${{ matrix.arch }})
@@ -151,6 +151,9 @@ jobs:
           # Signed by the Microsoft UEFI CA in db: admitted. GRUB is signed by
           # the distribution's key, which db does not hold: rejected.
           jq -e '[.secureBoot.results[] | select(.kind == "candidate") | .admitted] == [true, false]' reports/secure-boot-x86_64.json
+          # Every control and probe got a verdict from the firmware.
+          jq -e '[.secureBoot.results[] | select(.status == null)] | length == 0' reports/secure-boot-x86_64.json
+          jq -r '.secureBoot.results[] | "\(.kind)\t\(.algorithm // "-")\t\(.status)\t\(.name)"' reports/secure-boot-x86_64.json
 
       - name: Secure Boot twin (AArch64)
         run: |
