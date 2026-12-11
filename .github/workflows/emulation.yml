@@ -284,7 +284,9 @@ jobs:
           jq -e '.linux[0].machine | startswith("${{ matrix.arch }} (malta)")' "$r"
           # OpenWrt's own services: dropbear (SSH) and uhttpd (LuCI over HTTPS).
           jq -e '[.linux[0].services[] | select(.port == 22 and .protocol == "ssh")] | length == 1' "$r"
-          jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls")] | length == 1' "$r"
+          jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls" and .findings > 0)] | length == 1' "$r"
+          # LuCI's plain-HTTP port is told apart from TLS.
+          jq -e '[.linux[0].services[] | select(.port == 80 and .protocol == "http")] | length == 1' "$r"
       - name: Report
         if: always()
         uses: actions/upload-artifact@v7

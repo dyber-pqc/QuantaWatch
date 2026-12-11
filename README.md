@@ -682,13 +682,14 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   unsigned and untrusted images; EDK II admitted RSA-2048/3072/4096 probes
   and rejected ECDSA P-256/P-384 and ML-DSA-65 ones on x86-64 and AArch64.
   109 of OVMF's own DXE drivers ran (101 returned, 6 hung, 2 reset the
-  machine). QuantaVirt's AArch64 EDK II build has no Secure Boot, so AArch64
-  policy twins need a Secure Boot-capable build (`--uefi-code`); the twin
-  says so rather than judge the keys. Linux twins run x86-64 and AArch64
-  devices (and their 32-bit user space); MIPS, PowerPC and RISC-V devices are
-  reported as not runnable. Alpine-based test devices booted their own init
-  and had their Dropbear SSH and OpenSSL HTTPS services measured on both
-  architectures; no vendor device image has been run yet.
+  machine); 30 of QuantaVirt's own AArch64 drivers ran under TCG. AArch64
+  policy twins boot QuantaVirt's Secure Boot EDK II build (11.1.4-3 on);
+  with an older QuantaVirt the twin says Secure Boot is inactive rather than
+  judge the keys. Linux twins run x86-64, AArch64 and MIPS (32/64-bit, both
+  byte orders) devices; PowerPC and RISC-V devices are reported as not
+  runnable. Alpine-based test devices and OpenWrt's MIPS release images
+  booted their own init and had their SSH and HTTPS services measured; no
+  vendor device image has been run yet.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.

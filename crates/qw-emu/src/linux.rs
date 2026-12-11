@@ -593,6 +593,21 @@ fn first_bytes(port: u16) -> Option<Vec<u8>> {
     }
 }
 
+/// Whether a silent server answers plain HTTP.
+fn answers_http(port: u16) -> bool {
+    let Ok(mut s) =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(5))
+    else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    if s.write_all(b"HEAD / HTTP/1.0\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 8];
+    matches!(s.read(&mut buf), Ok(n) if n >= 5 && &buf[..5] == b"HTTP/")
+}
+
 pub async fn linux_twin(
     qv: &QuantaVirt,
     artifact: &str,
@@ -720,7 +735,7 @@ pub async fn linux_twin(
             }
             let first = first_bytes(hp);
             let addr = format!("127.0.0.1:{hp}");
-            let (protocol, result) = match &first {
+            let (mut protocol, result) = match &first {
                 Some(b) if b.starts_with(b"SSH-") => (
                     "ssh",
                     Some(
@@ -740,8 +755,13 @@ pub async fn linux_twin(
                 Some(_) => ("other", None),
                 None => ("unreachable", None),
             };
+            let tls_found = matches!(&result, Some(Ok(res)) if !res.findings.is_empty());
+            if protocol == "tls" && !tls_found && answers_http(hp) {
+                // Silent until spoken to, like TLS, but plaintext HTTP.
+                protocol = "http";
+            }
             let mut n = 0;
-            if let Some(Ok(res)) = result {
+            if let Some(Ok(res)) = result.filter(|_| protocol != "http") {
                 for mut f in res.findings {
                     f.asset.location.path =
                         format!("{artifact}!emulated/{}/tcp/{port}", arch.machine);

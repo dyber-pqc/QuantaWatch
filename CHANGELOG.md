@@ -63,6 +63,32 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.20] - 2026-12-11
+
+### Added
+
+- **MIPS device twins:** `qw emulate` runs MIPS embedded-Linux devices
+  (routers and IoT) on QuantaVirt's Malta board: products `linux-mips`,
+  `linux-mipsel`, `linux-mips64` and `linux-mips64el`, chosen from the
+  root file system's ELF class and byte order. Emulation kernels for all
+  four are released as `quantawatch-emu-kernel-mips`, `-mipsel`, `-mips64`
+  and `-mips64el`. CI boots OpenWrt's release root file systems for the four
+  variants and measures their Dropbear SSH and uhttpd HTTPS services.
+- **AArch64 Secure Boot on QuantaVirt's own firmware:** the `uefi-aarch64`
+  twin now boots `edk2-aarch64-secure-code.fd` from QuantaVirt 11.1.4-3
+  (built reproducibly from the pinned EDK II), so AArch64 policy twins no
+  longer need a distribution's AAVMF. CI also emulates that image's own DXE
+  drivers on AArch64.
+
+### Fixed
+
+- **Firmware volumes with pad files:** a pad file's unset (all 0xff) name was
+  read as the end of the volume, so ArmVirt / AAVMF images showed two files
+  and no drivers, and `qw emulate` found no product for AArch64 UEFI images.
+- **32-bit user space on emulation kernels:** the kernels lacked the 32-bit
+  `time_t` syscalls, so 32-bit programs' `sleep` failed at once; a twin whose
+  device exposes nothing now reports its console tail.
+
 ## [0.1.19] - 2026-12-11
 
 ### Added
