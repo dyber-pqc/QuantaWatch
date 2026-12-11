@@ -116,7 +116,7 @@ jobs:
           gh release download "$QUANTAVIRT_TAG" -R dyber-pqc/qemu -p "$QUANTAVIRT_PKG.tar.xz" -p "$QUANTAVIRT_PKG.tar.xz.sha256" -D /tmp/qv
           (cd /tmp/qv && sha256sum -c "$QUANTAVIRT_PKG.tar.xz.sha256")
           sudo mkdir -p /opt/quantavirt/qemu
-          sudo tar -xJf "/tmp/qv/$QUANTAVIRT_PKG.tar.xz" -C /opt/quantavirt/qemu
+          sudo tar -xJf "/tmp/qv/$QUANTAVIRT_PKG.tar.xz" -C /opt/quantavirt/qemu --strip-components=1
           /opt/quantavirt/qemu/bin/qemu-system-x86_64 --version
           ls /opt/quantavirt/qemu/share/qemu/ /usr/share/OVMF/ /usr/share/AAVMF/
           ls /usr/lib/shim/ /usr/lib/grub/x86_64-efi-signed/
