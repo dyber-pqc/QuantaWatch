@@ -14,6 +14,7 @@ pub mod fat;
 pub mod hbs;
 pub mod linux;
 pub mod qemu;
+pub mod services;
 pub mod sign;
 pub mod uefi;
 pub mod varstore;
@@ -606,6 +607,57 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
     }
     for t in &e.linux {
         out.extend(t.findings.iter().cloned());
+        let product = format!("linux-{}", t.arch.machine);
+        let origin = Origin {
+            artifact,
+            sha256,
+            product: &product,
+            emulator: &e.emulator,
+        };
+        // Weak settings in the device's configuration, whether or not the
+        // daemon started in the twin.
+        for c in t.configured.iter().filter(|c| !c.weak.is_empty()) {
+            let live = !t.not_started.contains(c);
+            let mut f = finding(
+                &origin,
+                (
+                    if c.protocol == "ssh" {
+                        FindingCategory::WeakAlgorithm
+                    } else {
+                        FindingCategory::DeprecatedProtocol
+                    },
+                    FindingSeverity::High,
+                    PqcStatus::ClassicalWeak,
+                ),
+                format!(
+                    "{} on port {} is configured to allow {}",
+                    c.daemon,
+                    c.port,
+                    c.weak.join(", ")
+                ),
+                format!(
+                    "The device's {} ({}) enables {}. {}",
+                    c.daemon,
+                    c.source,
+                    c.weak.join(", "),
+                    if live {
+                        "The daemon listened in the twin."
+                    } else {
+                        "The daemon did not listen in the twin, so this comes from its configuration alone."
+                    }
+                ),
+                (
+                    CryptoAssetType::ProtocolEndpoint,
+                    format!("{} {}/{}", c.daemon, c.protocol, c.port),
+                    None,
+                ),
+                Some("Remove the broken and deprecated algorithms from the configuration.".into()),
+            );
+            f.asset.location.path = format!("{artifact}!{}", c.source);
+            f.metadata
+                .insert("configured_only".into(), (!live).to_string());
+            out.push(f);
+        }
     }
     out
 }

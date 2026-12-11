@@ -311,6 +311,11 @@ jobs:
           jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls" and .findings > 0)] | length == 1' "$r"
           # LuCI's plain-HTTP port is told apart from TLS.
           jq -e '[.linux[0].services[] | select(.port == 80 and .protocol == "http")] | length == 1' "$r"
+          # The services OpenWrt is configured to run were read from its
+          # configuration, and every one of them listened.
+          jq -r '.linux[0].configured[] | "\(.daemon) \(.protocol)/\(.port) \(.source)"' "$r"
+          jq -e '[.linux[0].configured[] | "\(.daemon) \(.protocol)/\(.port)"] | (index("Dropbear ssh/22") != null and index("uhttpd http/80") != null and index("uhttpd tls/443") != null)' "$r"
+          jq -e '.linux[0].notStarted | length == 0' "$r"
       - name: Report
         if: always()
         uses: actions/upload-artifact@v7

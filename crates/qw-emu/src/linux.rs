@@ -39,12 +39,12 @@ pub struct RootFs {
 }
 
 impl RootFs {
-    fn get(&self, path: &str) -> Option<&squashfs::Entry> {
+    pub(crate) fn get(&self, path: &str) -> Option<&squashfs::Entry> {
         self.entries.iter().find(|e| e.path == path)
     }
 
     /// Follow symlinks inside the file system.
-    fn file(&self, path: &str) -> Option<&[u8]> {
+    pub(crate) fn file(&self, path: &str) -> Option<&[u8]> {
         let mut p = path.trim_start_matches('/').to_string();
         for _ in 0..8 {
             match &self.get(&p)?.kind {
@@ -66,7 +66,7 @@ impl RootFs {
         None
     }
 
-    fn exists(&self, path: &str) -> bool {
+    pub(crate) fn exists(&self, path: &str) -> bool {
         self.get(path.trim_start_matches('/')).is_some()
     }
 }
@@ -455,6 +455,10 @@ pub struct LinuxTwin {
     pub listening: Vec<u16>,
     pub loopback_only: Vec<u16>,
     pub services: Vec<Service>,
+    /// What the root file system is configured to serve.
+    pub configured: Vec<crate::services::Configured>,
+    /// Configured services that did not listen in the twin.
+    pub not_started: Vec<crate::services::Configured>,
     pub elapsed_secs: u64,
     pub notes: Vec<String>,
     #[serde(skip)]
@@ -823,7 +827,26 @@ pub async fn linux_twin(
                 .into(),
         );
     }
+    let configured = crate::services::configured(r);
+    let live: Vec<u16> = ports.iter().filter(|p| p.1).map(|p| p.0).collect();
+    let not_started: Vec<crate::services::Configured> = configured
+        .iter()
+        .filter(|c| !live.contains(&c.port))
+        .cloned()
+        .collect();
+    if booted && !not_started.is_empty() {
+        notes.push(format!(
+            "Configured but not listening in the twin (they may need the vendor's hardware or services the twin lacks; their configured cryptography is still reported): {}.",
+            not_started
+                .iter()
+                .map(|c| format!("{} {}/{} ({})", c.daemon, c.protocol, c.port, c.source))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     Ok(LinuxTwin {
+        configured,
+        not_started,
         rootfs: r.source.clone(),
         arch,
         machine: format!("{} ({})", target.name(), target.board()),

@@ -318,6 +318,22 @@ fn print_report(e: &qw_emu::Emulation) {
                 s.port, s.protocol, s.findings
             );
         }
+        for c in &t.configured {
+            let started = !t.not_started.contains(c);
+            println!(
+                "  configured: {:<14} {}/{:<6} {:<11} {}{}",
+                c.daemon,
+                c.protocol,
+                c.port,
+                if started { "listening" } else { "NOT STARTED" },
+                c.source,
+                if c.weak.is_empty() {
+                    String::new()
+                } else {
+                    format!("   weak: {}", c.weak.join(", "))
+                }
+            );
+        }
         for n in &t.notes {
             println!("  note: {n}");
         }

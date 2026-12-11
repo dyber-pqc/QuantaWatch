@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   judges every control and probe, reported as `imageVerifier` with its own
   findings. `qw emulate --verifier-from <image>` takes the driver from
   another image; `--no-image-verifier` skips it.
+- Linux twins read what the device is configured to serve (OpenSSH,
+  Dropbear, uhttpd, lighttpd, nginx: ports, TLS / SSH settings) and compare
+  it with what listened. A daemon that needs the vendor's hardware and does
+  not start is reported as not started, and broken or deprecated algorithms
+  in its configuration are findings whether or not it ran.
 
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.

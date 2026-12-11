@@ -681,7 +681,11 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   the vendor verifier's verdicts beside EDK II's; a vendor verifier that
   needs services the twin lacks reports no verdict rather than a guess.
   Other drivers that expect the real chipset hang or reset the machine
-  (each is reported as such). In CI, with Ubuntu's Microsoft-key variable store
+  (each is reported as such). Linux twins boot the device's own init on
+  QuantaWatch's kernel; daemons that need the vendor's hardware may not
+  start, so a twin also reads each daemon's configuration (ports, TLS / SSH
+  settings), lists configured services that did not listen, and reports
+  weak configured algorithms either way. In CI, with Ubuntu's Microsoft-key variable store
   enrolled, the twin admitted Ubuntu's signed shim and rejected its GRUB,
   unsigned and untrusted images; EDK II admitted RSA-2048/3072/4096 probes
   and rejected ECDSA P-256/P-384 and ML-DSA-65 ones on x86-64 and AArch64.
