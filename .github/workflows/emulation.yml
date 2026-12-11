@@ -6,13 +6,15 @@ name: Firmware emulation
 #     OVMF variable store, judging the distribution's signed shim and GRUB;
 #   - DXE driver emulation of the OVMF firmware's own drivers;
 #   - embedded-Linux twins (x86-64 and AArch64) of a device root file system
-#     with HTTPS and SSH servers, measured with the TLS and SSH scanners.
+#     with HTTPS and SSH servers, measured with the TLS and SSH scanners;
+#   - MIPS router twins (32/64-bit, both byte orders) of OpenWrt's release
+#     root file systems for the Malta board.
 # Also rebuilds the UEFI probe harness and checks it matches the binaries
 # the crate ships, and builds the emulation kernels.
 
 on:
   push:
-    branches: [main, firmware-emulation]
+    branches: [main, mips-emulation]
     paths:
       - "crates/qw-emu/**"
       - "crates/qw-scanner/src/scanners/firmware/**"
@@ -63,7 +65,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        arch: [x86_64, aarch64]
+        arch: [x86_64, aarch64, mips, mipsel, mips64, mips64el]
     steps:
       - uses: actions/checkout@v5
       - id: cache
@@ -75,7 +77,13 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential flex bison bc libelf-dev gcc-aarch64-linux-gnu >/dev/null
+          case "${{ matrix.arch }}" in
+            aarch64) cc=gcc-aarch64-linux-gnu ;;
+            mips|mipsel) cc=gcc-${{ matrix.arch }}-linux-gnu ;;
+            mips64|mips64el) cc=gcc-${{ matrix.arch }}-linux-gnuabi64 ;;
+            *) cc= ;;
+          esac
+          sudo apt-get install -y -qq build-essential flex bison bc libelf-dev $cc >/dev/null
           crates/qw-emu/kernel/build.sh ${{ matrix.arch }} out/quantawatch-emu-kernel-${{ matrix.arch }}
       - uses: actions/upload-artifact@v7
         with:
@@ -110,15 +118,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libglib2.0-0t64 libpixman-1-0 libfdt1 zlib1g libzstd1 \
-            libseccomp2 libslirp0 librbd1 libtasn1-6 libgmp10 \
+          sudo apt-get install -y -qq \
             ovmf qemu-efi-aarch64 shim-signed grub-efi-amd64-signed squashfs-tools jq >/dev/null
-          gh release download "$QUANTAVIRT_TAG" -R dyber-pqc/qemu -p "$QUANTAVIRT_PKG.tar.xz" -p "$QUANTAVIRT_PKG.tar.xz.sha256" -D /tmp/qv
-          (cd /tmp/qv && sha256sum -c "$QUANTAVIRT_PKG.tar.xz.sha256")
-          sudo mkdir -p /opt/quantavirt/qemu
-          sudo tar -xJf "/tmp/qv/$QUANTAVIRT_PKG.tar.xz" -C /opt/quantavirt/qemu --strip-components=1
-          /opt/quantavirt/qemu/bin/qemu-system-x86_64 --version
-          ls /opt/quantavirt/qemu/share/qemu/ /usr/share/OVMF/ /usr/share/AAVMF/
+          crates/qw-emu/ci/install-quantavirt.sh "$QUANTAVIRT_TAG" "$QUANTAVIRT_PKG"
+          ls /usr/share/OVMF/ /usr/share/AAVMF/
           ls /usr/lib/shim/ /usr/lib/grub/x86_64-efi-signed/
 
       - uses: actions/download-artifact@v8
@@ -157,12 +160,15 @@ jobs:
 
       - name: Secure Boot twin (AArch64)
         run: |
-          # QuantaVirt's AArch64 EDK II build has no Secure Boot: the twin
-          # must say so rather than judge the keys.
+          # QuantaVirt's own Secure Boot AArch64 EDK II build (the default),
+          # enrolled with the distribution's Microsoft-key store.
           ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
             --no-drivers -o reports/secure-boot-aarch64-quantavirt.json
-          jq -e '.secureBoot.secureBootActive == false and .secureBoot.enforcing == null' reports/secure-boot-aarch64-quantavirt.json
-          # With the distribution's Secure Boot-capable AAVMF build.
+          jq -e '.secureBoot.firmwareCode | endswith("edk2-aarch64-secure-code.fd")' reports/secure-boot-aarch64-quantavirt.json
+          jq -e '.secureBoot.secureBootActive == true and .secureBoot.enforcing == true' reports/secure-boot-aarch64-quantavirt.json
+          jq -e '[.secureBoot.results[] | select(.status == null)] | length == 0' reports/secure-boot-aarch64-quantavirt.json
+          jq -r '.secureBoot.results[] | "\(.kind)\t\(.algorithm // "-")\t\(.status)\t\(.name)"' reports/secure-boot-aarch64-quantavirt.json
+          # And with the distribution's Secure Boot-capable AAVMF build.
           ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
             --uefi-code /usr/share/AAVMF/AAVMF_CODE.ms.fd --uefi-vars /usr/share/AAVMF/AAVMF_VARS.fd \
             --no-drivers -o reports/secure-boot-aarch64.json
@@ -195,4 +201,83 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: emulation-reports
+          path: reports/
+
+  mips:
+    name: MIPS router twin (OpenWrt malta ${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    needs: kernels
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: be
+            arch: mips
+            sha256: b285ce3b64377db55507ccce276881252e125039794f953d0f4d0f054775aafa
+          - target: le
+            arch: mipsel
+            sha256: 96e46d0269056f0209285916b0c94dbb888a103cd3e3b1e514061eea6eb51865
+          - target: be64
+            arch: mips64
+            sha256: b8b1a1745e85a4bec2918d810e6e67d3300ff8f9282e7a145f3e2b218ac2e4ca
+          - target: le64
+            arch: mips64el
+            sha256: cb6632b16828bd9704490ffcbd1c592abd851ac6ea542b86e9e4a21c7a861b5d
+    env:
+      OPENWRT: "25.12.6"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: emu-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: emu-cargo-
+      - name: Install QuantaVirt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq >/dev/null
+          crates/qw-emu/ci/install-quantavirt.sh "$QUANTAVIRT_TAG" "$QUANTAVIRT_PKG"
+      - uses: actions/download-artifact@v8
+        with:
+          name: emu-kernel-${{ matrix.arch }}
+          path: kernels
+      - name: OpenWrt release root file system
+        env:
+          SHA256: ${{ matrix.sha256 }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          f="openwrt-$OPENWRT-malta-$TARGET-rootfs-squashfs.img.gz"
+          curl -fsSLo "/tmp/$f" "https://downloads.openwrt.org/releases/$OPENWRT/targets/malta/$TARGET/$f"
+          echo "$SHA256  /tmp/$f" | sha256sum -c -
+          mkdir -p fixtures
+          gzip -dc "/tmp/$f" > fixtures/openwrt.img
+      - name: Build qw
+        run: cargo build --release -p qw-cli
+      - name: Plan
+        run: |
+          ./target/release/qw emulate fixtures/openwrt.img --plan --json | tee reports-plan.json
+          jq -e --arg p "linux-${{ matrix.arch }}" '.products == [$p]' reports-plan.json
+      - name: Linux twin
+        run: |
+          ./target/release/qw emulate fixtures/openwrt.img --settle 150 \
+            --kernel kernels/quantawatch-emu-kernel-${{ matrix.arch }} \
+            -o reports/openwrt-${{ matrix.target }}.json
+          r=reports/openwrt-${{ matrix.target }}.json
+          jq '.linux[0] | {machine, kernelRelease, init, booted, listening, loopbackOnly}' "$r"
+          jq -e '.linux[0].booted == true' "$r"
+          jq -e '.linux[0].machine | startswith("${{ matrix.arch }} (malta)")' "$r"
+          # OpenWrt's own services: dropbear (SSH) and uhttpd (LuCI over HTTPS).
+          jq -e '[.linux[0].services[] | select(.port == 22 and .protocol == "ssh")] | length == 1' "$r"
+          jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls")] | length == 1' "$r"
+      - name: Report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulation-report-mips-${{ matrix.target }}
           path: reports/

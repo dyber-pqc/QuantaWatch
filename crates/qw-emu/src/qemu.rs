@@ -99,16 +99,17 @@ impl QuantaVirt {
     }
 
     pub fn system(&self, arch: Arch) -> Result<PathBuf> {
+        self.system_named(arch.name())
+    }
+
+    /// `qemu-system-<target>` of this installation.
+    pub fn system_named(&self, target: &str) -> Result<PathBuf> {
         let p = self
             .prefix
             .join("bin")
-            .join(exe(&format!("qemu-system-{}", arch.name())));
+            .join(exe(&format!("qemu-system-{target}")));
         if !p.is_file() {
-            bail!(
-                "{} has no qemu-system-{}",
-                self.prefix.display(),
-                arch.name()
-            );
+            bail!("{} has no qemu-system-{target}", self.prefix.display());
         }
         Ok(p)
     }

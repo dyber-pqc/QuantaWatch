@@ -86,6 +86,73 @@ fn normalize(path: &str) -> String {
     parts.join("/")
 }
 
+/// The emulated CPU (and board) a device's programs run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxCpu {
+    X86_64,
+    Aarch64,
+    /// MIPS32r2 big-endian (most MIPS routers), Malta board.
+    Mips,
+    /// MIPS32r2 little-endian, Malta board.
+    Mipsel,
+    Mips64,
+    Mips64el,
+}
+
+impl LinuxCpu {
+    /// QuantaVirt target, kernel and product suffix.
+    pub fn name(self) -> &'static str {
+        match self {
+            LinuxCpu::X86_64 => "x86_64",
+            LinuxCpu::Aarch64 => "aarch64",
+            LinuxCpu::Mips => "mips",
+            LinuxCpu::Mipsel => "mipsel",
+            LinuxCpu::Mips64 => "mips64",
+            LinuxCpu::Mips64el => "mips64el",
+        }
+    }
+    pub fn board(self) -> &'static str {
+        match self {
+            LinuxCpu::X86_64 => "q35",
+            LinuxCpu::Aarch64 => "virt",
+            _ => "malta",
+        }
+    }
+    fn machine_args(self) -> Vec<String> {
+        let cpu = match self {
+            LinuxCpu::X86_64 | LinuxCpu::Aarch64 => "max",
+            LinuxCpu::Mips | LinuxCpu::Mipsel => "24Kf",
+            LinuxCpu::Mips64 | LinuxCpu::Mips64el => "MIPS64R2-generic",
+        };
+        ["-machine", self.board(), "-cpu", cpu]
+            .map(String::from)
+            .to_vec()
+    }
+    fn console(self) -> &'static str {
+        match self {
+            LinuxCpu::Aarch64 => "ttyAMA0",
+            _ => "ttyS0",
+        }
+    }
+    /// Guest memory, MiB (Malta's 32-bit kernels map 256 MiB directly).
+    fn memory(self) -> u32 {
+        match self {
+            LinuxCpu::Mips | LinuxCpu::Mipsel => 256,
+            LinuxCpu::Mips64 | LinuxCpu::Mips64el => 512,
+            _ => 1024,
+        }
+    }
+    /// The host architecture KVM could accelerate, if any.
+    fn kvm(self) -> Option<Arch> {
+        match self {
+            LinuxCpu::X86_64 => Some(Arch::X86_64),
+            LinuxCpu::Aarch64 => Some(Arch::Aarch64),
+            _ => None,
+        }
+    }
+}
+
 /// CPU of the root file system's programs, from an ELF header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ElfArch {
@@ -93,7 +160,7 @@ pub struct ElfArch {
     pub bits: u8,
     pub big_endian: bool,
     /// The QuantaVirt target that runs it, if any.
-    pub runs_on: Option<Arch>,
+    pub runs_on: Option<LinuxCpu>,
 }
 
 pub fn elf_arch(elf: &[u8]) -> Option<ElfArch> {
@@ -112,11 +179,20 @@ pub fn elf_arch(elf: &[u8]) -> Option<ElfArch> {
         u16::from_le_bytes([elf[18], elf[19]])
     };
     let (machine, runs_on) = match m {
-        0x3e => ("x86-64", Some(Arch::X86_64)),
-        0x03 => ("i386", Some(Arch::X86_64)),
-        0xb7 => ("aarch64", (!be).then_some(Arch::Aarch64)),
-        0x28 => ("arm", (!be).then_some(Arch::Aarch64)),
-        0x08 => ("mips", None),
+        0x3e => ("x86-64", Some(LinuxCpu::X86_64)),
+        0x03 => ("i386", Some(LinuxCpu::X86_64)),
+        0xb7 => ("aarch64", (!be).then_some(LinuxCpu::Aarch64)),
+        0x28 => ("arm", (!be).then_some(LinuxCpu::Aarch64)),
+        // ELFCLASS32 covers o32 and n32; both run on the matching kernel.
+        0x08 => (
+            "mips",
+            Some(match (bits, be) {
+                (32, true) => LinuxCpu::Mips,
+                (32, false) => LinuxCpu::Mipsel,
+                (_, true) => LinuxCpu::Mips64,
+                (_, false) => LinuxCpu::Mips64el,
+            }),
+        ),
         0x14 => ("powerpc", None),
         0x15 => ("powerpc64", None),
         0xf3 => ("riscv", None),
@@ -394,7 +470,7 @@ pub struct LinuxOptions<'a> {
 
 /// The QuantaWatch emulation kernel for `arch`: `explicit`, then
 /// `$QW_EMU_KERNEL_<ARCH>`, then `<prefix>/share/quantawatch/`.
-pub fn kernel_path(qv: &QuantaVirt, arch: Arch, explicit: Option<&Path>) -> Result<PathBuf> {
+pub fn kernel_path(qv: &QuantaVirt, arch: LinuxCpu, explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(p) = explicit {
         return Ok(p.to_path_buf());
     }
@@ -514,7 +590,7 @@ pub async fn linux_twin(
     let arch = rootfs_arch(r).ok_or_else(|| anyhow!("no ELF programs in {}", r.source))?;
     let Some(target) = arch.runs_on else {
         bail!(
-            "{} programs ({}-bit, {}) need a QuantaVirt build with that target; this one runs x86-64 and AArch64",
+            "{} programs ({}-bit, {}) need a QuantaVirt build with that target; QuantaVirt runs x86-64, AArch64 and MIPS devices",
             arch.machine,
             arch.bits,
             if arch.big_endian { "big-endian" } else { "little-endian" }
@@ -526,26 +602,13 @@ pub async fn linux_twin(
     std::fs::write(&initrd, cpio)?;
     let qmp_port = free_port()?;
     let s = |v: &str| v.to_string();
-    let mut args: Vec<String> = match target {
-        Arch::X86_64 => vec![s("-machine"), s("q35"), s("-cpu"), s("max")],
-        Arch::Aarch64 => vec![s("-machine"), s("virt"), s("-cpu"), s("max")],
-    };
-    args.extend([
-        s("-accel"),
-        s(if qemu::kvm_usable(target) {
-            "kvm"
-        } else {
-            "tcg"
-        }),
-    ]);
-    let console = if target == Arch::X86_64 {
-        "ttyS0"
-    } else {
-        "ttyAMA0"
-    };
+    let mut args = target.machine_args();
+    let kvm = target.kvm().is_some_and(qemu::kvm_usable);
+    args.extend([s("-accel"), s(if kvm { "kvm" } else { "tcg" })]);
+    let console = target.console();
     args.extend([
         s("-m"),
-        s("1024"),
+        target.memory().to_string(),
         s("-kernel"),
         kernel.display().to_string(),
         s("-initrd"),
@@ -567,7 +630,7 @@ pub async fn linux_twin(
         s("-qmp"),
         format!("tcp:127.0.0.1:{qmp_port},server=on,wait=off"),
     ]);
-    let mut child = Command::new(qv.system(target)?)
+    let mut child = Command::new(qv.system_named(target.name())?)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -723,15 +786,7 @@ pub async fn linux_twin(
     Ok(LinuxTwin {
         rootfs: r.source.clone(),
         arch,
-        machine: format!(
-            "{} ({})",
-            target.name(),
-            if target == Arch::X86_64 {
-                "q35"
-            } else {
-                "virt"
-            }
-        ),
+        machine: format!("{} ({})", target.name(), target.board()),
         kernel: kernel.display().to_string(),
         init,
         booted,
@@ -777,7 +832,7 @@ mod tests {
         assert_eq!(roots.len(), 1);
         let a = rootfs_arch(&roots[0]).unwrap();
         assert_eq!(a.machine, "aarch64");
-        assert_eq!(a.runs_on, Some(Arch::Aarch64));
+        assert_eq!(a.runs_on, Some(LinuxCpu::Aarch64));
         let (cpio, init) = initramfs(&roots[0], 30);
         assert_eq!(init, "/sbin/init");
         let back = cpio_read(&cpio).unwrap();
@@ -793,7 +848,7 @@ mod tests {
         assert!(back
             .iter()
             .any(|e| e.path == "bin/sh" && e.kind == squashfs::Kind::Symlink("busybox".into())));
-        assert_eq!(elf_arch(&elf(0x08)).unwrap().runs_on, None);
+        assert_eq!(elf_arch(&elf(0xf3)).unwrap().runs_on, None);
     }
 
     #[test]
@@ -811,6 +866,33 @@ mod tests {
         assert_eq!(
             listening(&lines),
             vec![(22, true), (53, false), (443, true)]
+        );
+    }
+
+    #[test]
+    fn mips_elf_variants() {
+        // ELF header: class, data (byte order), e_machine 8 at offset 18.
+        let elf = |class: u8, be: bool| {
+            let mut h = vec![0u8; 64];
+            h[..4].copy_from_slice(b"\x7fELF");
+            h[4] = class;
+            h[5] = if be { 2 } else { 1 };
+            if be {
+                h[19] = 8;
+            } else {
+                h[18] = 8;
+            }
+            h
+        };
+        let cpu = |class, be| elf_arch(&elf(class, be)).unwrap().runs_on;
+        assert_eq!(cpu(1, true), Some(LinuxCpu::Mips));
+        assert_eq!(cpu(1, false), Some(LinuxCpu::Mipsel));
+        assert_eq!(cpu(2, true), Some(LinuxCpu::Mips64));
+        assert_eq!(cpu(2, false), Some(LinuxCpu::Mips64el));
+        assert_eq!(LinuxCpu::Mips.board(), "malta");
+        assert_eq!(
+            crate::Product::linux(LinuxCpu::Mips64el).name(),
+            "linux-mips64el"
         );
     }
 }

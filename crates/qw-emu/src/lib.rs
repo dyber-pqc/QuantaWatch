@@ -38,6 +38,10 @@ pub enum Product {
     UefiAarch64,
     LinuxX86_64,
     LinuxAarch64,
+    LinuxMips,
+    LinuxMipsel,
+    LinuxMips64,
+    LinuxMips64el,
 }
 
 impl Product {
@@ -47,6 +51,10 @@ impl Product {
             Product::UefiAarch64 => "uefi-aarch64",
             Product::LinuxX86_64 => "linux-x86_64",
             Product::LinuxAarch64 => "linux-aarch64",
+            Product::LinuxMips => "linux-mips",
+            Product::LinuxMipsel => "linux-mipsel",
+            Product::LinuxMips64 => "linux-mips64",
+            Product::LinuxMips64el => "linux-mips64el",
         }
     }
     pub fn describe(self) -> &'static str {
@@ -61,6 +69,30 @@ impl Product {
             Product::LinuxAarch64 => {
                 "AArch64 embedded-Linux device (virt, virtio network, QuantaWatch kernel)"
             }
+            Product::LinuxMips => {
+                "MIPS32 big-endian embedded-Linux device (Malta, virtio network, QuantaWatch kernel)"
+            }
+            Product::LinuxMipsel => {
+                "MIPS32 little-endian embedded-Linux device (Malta, virtio network, QuantaWatch kernel)"
+            }
+            Product::LinuxMips64 => {
+                "MIPS64 big-endian embedded-Linux device (Malta, virtio network, QuantaWatch kernel)"
+            }
+            Product::LinuxMips64el => {
+                "MIPS64 little-endian embedded-Linux device (Malta, virtio network, QuantaWatch kernel)"
+            }
+        }
+    }
+    /// The Linux device product for a CPU.
+    pub fn linux(cpu: linux::LinuxCpu) -> Product {
+        use linux::LinuxCpu as C;
+        match cpu {
+            C::X86_64 => Product::LinuxX86_64,
+            C::Aarch64 => Product::LinuxAarch64,
+            C::Mips => Product::LinuxMips,
+            C::Mipsel => Product::LinuxMipsel,
+            C::Mips64 => Product::LinuxMips64,
+            C::Mips64el => Product::LinuxMips64el,
         }
     }
 }
@@ -132,8 +164,7 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
             Some(a) => {
                 rootfs_desc.push(format!("{} ({}-bit {})", r.source, a.bits, a.machine));
                 match a.runs_on {
-                    Some(Arch::X86_64) => products.push(Product::LinuxX86_64),
-                    Some(Arch::Aarch64) => products.push(Product::LinuxAarch64),
+                    Some(cpu) => products.push(Product::linux(cpu)),
                     None => unsupported.push(format!(
                         "{}: {} programs need a QuantaVirt build with that target",
                         r.source, a.machine

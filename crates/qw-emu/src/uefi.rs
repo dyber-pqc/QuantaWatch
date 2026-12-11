@@ -88,10 +88,11 @@ pub fn image_arch(files: &[ffs::FfsFile]) -> Option<Arch> {
     }
 }
 
-/// The EDK II build a twin boots. By default the emulator's own
-/// (`edk2-x86_64-secure-code.fd` / `edk2-aarch64-code.fd` with their empty
-/// variable templates); `code` / `vars_template` replace them, e.g. with a
-/// Secure Boot-capable AArch64 build when the emulator's has none.
+/// The EDK II build a twin boots. By default the emulator's own Secure
+/// Boot build (`edk2-x86_64-secure-code.fd`, and `edk2-aarch64-secure-code.fd`
+/// from QuantaVirt 11.1.4-3 on, else `edk2-aarch64-code.fd`) with its empty
+/// variable template; `code` / `vars_template` replace them, e.g. with a
+/// vendor's or a distribution's build.
 #[derive(Debug, Clone, Default)]
 pub struct PlatformFirmware {
     pub code: Option<PathBuf>,
@@ -102,10 +103,12 @@ impl PlatformFirmware {
     fn code(&self, qv: &QuantaVirt, arch: Arch) -> Result<PathBuf> {
         match &self.code {
             Some(p) => Ok(p.clone()),
-            None => qv.firmware(match arch {
-                Arch::X86_64 => "edk2-x86_64-secure-code.fd",
-                Arch::Aarch64 => "edk2-aarch64-code.fd",
-            }),
+            None => match arch {
+                Arch::X86_64 => qv.firmware("edk2-x86_64-secure-code.fd"),
+                Arch::Aarch64 => qv
+                    .firmware("edk2-aarch64-secure-code.fd")
+                    .or_else(|_| qv.firmware("edk2-aarch64-code.fd")),
+            },
         }
     }
 }

@@ -239,9 +239,10 @@ jobs:
       - name: Build
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential flex bison bc libelf-dev gcc-aarch64-linux-gnu >/dev/null
+          sudo apt-get install -y -qq build-essential flex bison bc libelf-dev gcc-aarch64-linux-gnu \
+            gcc-mips-linux-gnu gcc-mipsel-linux-gnu gcc-mips64-linux-gnuabi64 gcc-mips64el-linux-gnuabi64 >/dev/null
           export QW_KERNEL_WORK="$(mktemp -d)"
-          for a in x86_64 aarch64; do
+          for a in x86_64 aarch64 mips mipsel mips64 mips64el; do
             crates/qw-emu/kernel/build.sh "$a" "out/kernel-$a"
           done
       - uses: actions/upload-artifact@v7

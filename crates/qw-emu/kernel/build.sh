@@ -1,8 +1,10 @@
 #!/bin/sh
 # Build a QuantaWatch emulation kernel: kernel.org LTS, tinyconfig plus the
-# fragments here. Usage: build.sh <x86_64|aarch64> <output file>
-# Needs: build-essential flex bison bc libelf-dev, and for aarch64 on an
-# x86-64 host gcc-aarch64-linux-gnu.
+# fragments here.
+# Usage: build.sh <x86_64|aarch64|mips|mipsel|mips64|mips64el> <output file>
+# Needs: build-essential flex bison bc libelf-dev, and on an x86-64 host the
+# cross compilers gcc-aarch64-linux-gnu, gcc-mips-linux-gnu,
+# gcc-mipsel-linux-gnu, gcc-mips64-linux-gnuabi64, gcc-mips64el-linux-gnuabi64.
 set -eu
 KVER=6.18.67
 KSHA=5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c
@@ -13,6 +15,11 @@ case "$arch" in
   x86_64) karch=x86_64; image=arch/x86/boot/bzImage; cross="" ;;
   aarch64) karch=arm64; image=arch/arm64/boot/Image
            if [ "$(uname -m)" = aarch64 ]; then cross=""; else cross=aarch64-linux-gnu-; fi ;;
+  # Malta loads an ELF kernel.
+  mips) karch=mips; image=vmlinux; cross=mips-linux-gnu- ;;
+  mipsel) karch=mips; image=vmlinux; cross=mipsel-linux-gnu- ;;
+  mips64) karch=mips; image=vmlinux; cross=mips64-linux-gnuabi64- ;;
+  mips64el) karch=mips; image=vmlinux; cross=mips64el-linux-gnuabi64- ;;
   *) echo "unknown arch $arch" >&2; exit 2 ;;
 esac
 cd "$work"
@@ -36,5 +43,9 @@ if [ -n "$missing" ]; then
 fi
 m -j"$(nproc)"
 mkdir -p "$(dirname "$out")"
-cp "$image" "$out"
+if [ "$image" = vmlinux ]; then
+  "${cross}strip" -o "$out" vmlinux
+else
+  cp "$image" "$out"
+fi
 echo "built $out ($(wc -c < "$out") bytes, Linux $KVER $arch)"
