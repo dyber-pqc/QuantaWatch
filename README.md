@@ -84,7 +84,8 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   dbx that submits unsigned, untrusted, RSA, ECDSA and ML-DSA-signed probes
   and your candidate bootloaders to the firmware's verifier; the image's DXE
   drivers run one by one with the cryptographic protocols they use and
-  provide recorded; and embedded-Linux device twins whose live HTTPS and SSH
+  provide recorded; and embedded-Linux device twins (x86-64, AArch64 and
+  MIPS routers, 32/64-bit, both byte orders) whose live HTTPS and SSH
   services are measured with the TLS and SSH scanners
   ([crates/qw-emu](crates/qw-emu/)).
 - **AI inventory (AI-BOM)** &mdash; finds model files (safetensors, GGUF,
@@ -395,7 +396,7 @@ flowchart LR
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-emu`](crates/qw-emu/) | Firmware emulation on QuantaVirt QEMU: UEFI Secure Boot policy twins, DXE driver protocol tracing, embedded-Linux device twins; emulation kernels |
+| [`qw-emu`](crates/qw-emu/) | Firmware emulation on QuantaVirt QEMU: UEFI Secure Boot policy twins (x86-64, AArch64), DXE driver protocol tracing, embedded-Linux device twins (x86-64, AArch64, MIPS); emulation kernels |
 | [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `firmware`, `model`, `ai`, `jose`, `oidc`), `emulate`, `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 

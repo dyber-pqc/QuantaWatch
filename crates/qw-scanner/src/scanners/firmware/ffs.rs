@@ -112,7 +112,11 @@ impl Walk {
         o = (o + 7) & !7;
         while o + 24 <= fv.len() && self.out.len() < MAX_FILES {
             let name = &fv[o..o + 16];
-            if name.iter().all(|&x| x == 0xff) || name.iter().all(|&x| x == 0) {
+            // Free space is a whole header of erased bytes. A name alone of
+            // erased bytes is not: GenFv leaves pad files' names unset
+            // (ArmVirt volumes pad before every aligned SEC/PEI file).
+            let header = &fv[o..o + 24];
+            if header.iter().all(|&x| x == 0xff) || header.iter().all(|&x| x == 0) {
                 break;
             }
             let ty = fv[o + 18];
@@ -334,5 +338,20 @@ mod tests {
             file_type_name(by("Shell").unwrap().file_type),
             "application"
         );
+    }
+
+    #[test]
+    fn pad_file_with_erased_name_does_not_end_the_volume() {
+        // GenFv leaves a pad file's name GUID erased (all 0xff).
+        let fv = volume(&[
+            ffs_file(0x11, 0x06, &ui("Before")),
+            ffs_file(0xff, 0xf0, &[0xff; 40]),
+            ffs_file(0x22, 0x07, &ui("After")),
+        ]);
+        let names: Vec<_> = files(&fv, 1 << 20)
+            .into_iter()
+            .filter_map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["Before", "After"]);
     }
 }

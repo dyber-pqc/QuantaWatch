@@ -7,8 +7,8 @@ comes from, and measure what the running firmware does with cryptography.
 | The image is                        | Emulated product | What runs and what is measured |
 |-------------------------------------|------------------|--------------------------------|
 | UEFI platform firmware, x86-64      | `uefi-x86_64` (Q35, SMM, EDK II) | **Secure Boot twin**: the image's own PK / KEK / db / dbx enrolled; unsigned and untrusted controls, RSA-2048/3072/4096, ECDSA P-256/P-384 and ML-DSA-65 probes, and your candidate images submitted to the firmware's image verifier. **Driver emulation**: the image's DXE drivers run one by one under a watchdog while the protocols they look up and install are recorded (hashing, PKCS#7, image verification, TLS, RNG, TPM). |
-| UEFI platform firmware, AArch64     | `uefi-aarch64` (virt, EDK II) | The same. |
-| Embedded-Linux root file system (SquashFS, cpio) | `linux-x86_64` / `linux-aarch64` | The device's own init boots on a QuantaWatch kernel; its listening services are forwarded out of the emulator and measured with QuantaWatch's TLS and SSH scanners. 32-bit x86 and ARM user space run through the kernels' compat layers. |
+| UEFI platform firmware, AArch64     | `uefi-aarch64` (virt, EDK II) | The same, on QuantaVirt's Secure Boot AArch64 EDK II build. |
+| Embedded-Linux root file system (SquashFS, cpio) | `linux-x86_64` / `linux-aarch64` (q35 / virt), `linux-mips` / `linux-mipsel` / `linux-mips64` / `linux-mips64el` (Malta) | The device's own init boots on a QuantaWatch kernel; its listening services are forwarded out of the emulator and measured with QuantaWatch's TLS and SSH scanners. 32-bit x86 and ARM user space run through the kernels' compat layers; MIPS devices run on the kernel for their word size and byte order. |
 
 Products run on **QuantaVirt**, Dyber's QEMU build
 (<https://github.com/dyber-pqc/qemu>, installed under `/opt/quantavirt/qemu`).
@@ -20,6 +20,7 @@ The emulation kernels are built from kernel.org LTS sources by
 qw emulate firmware.cap --plan          # which products, without running
 qw emulate firmware.cap --candidate shimx64.efi -o report.json
 qw emulate device-rootfs.sqfs --kernel quantawatch-emu-kernel-aarch64
+qw emulate openwrt-malta-be-rootfs-squashfs.img --kernel quantawatch-emu-kernel-mips
 ```
 
 The verifier and the services around a driver are EDK II's, the code most
