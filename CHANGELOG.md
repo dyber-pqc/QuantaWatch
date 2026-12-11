@@ -86,7 +86,9 @@ per-release changes are listed below.
   `secure_boot.pk.algorithm`, `secure_boot.classical_anchor`,
   `secure_boot.pqc_anchor`, `secure_boot.test_key`, and new rules
   `secure-boot-test-pk` (PKfail; NVD and CERT/CC cited) and
-  `secure-boot-classical-anchors-measured`.
+  `secure-boot-classical-anchors-measured`. CI now measures the real key
+  stores of its Windows Server and Ubuntu runners (Hyper-V VMs) when it
+  classifies their agent reports.
 
 ### Changed
 

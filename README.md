@@ -656,8 +656,10 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   builds is inferred from build markers and labelled as inferred. Validated on
   a real ThinkPad BIOS capsule (34 MB; 13 LZMA sections unpacked, 621 EFI
   images, 51 certificates), Windows' boot manager and Microsoft's Secure Boot
-  update payloads; reading the enrolled keys from the agents needs elevation
-  and has not yet run on a physical machine.
+  update payloads. The agents' Secure Boot key export (it needs elevation) runs
+  in CI on Windows Server and Ubuntu runners, where every PK / KEK / db / dbx
+  variable parses (a Hyper-V RSA-4096 PK, RSA-2048 Microsoft 2011 and 2023
+  CAs); those are virtual machines, and it hasn't run on a physical one yet.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.
