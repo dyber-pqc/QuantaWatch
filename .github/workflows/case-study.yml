@@ -1,0 +1,96 @@
+name: Vendor firmware case study
+
+# Runs QuantaWatch's firmware engine and emulation on a vendor's production
+# firmware: Lenovo's ThinkPad X1 Carbon 12th Gen / X1 2-in-1 9th Gen system
+# firmware 1.51, as Lenovo publishes it on the LVFS (fwupd.org). The
+# capsule is downloaded at run time and checked against the LVFS
+# checksums; it is never stored in this repository. Reports are uploaded
+# as an artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, mips-emulation]
+    paths:
+      - ".github/workflows/case-study.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QUANTAVIRT_TAG: quantavirt-v11.1.4-3
+  QUANTAVIRT_PKG: quantavirt-qemu-11.1.4-849691f7c838-ubuntu24.04-x86_64
+  CAB_URL: https://fwupd.org/downloads/bff885ddc4eebe9c39091f4cf63e6a03757ba921cd11780306002c77fe00443d-Lenovo-ThinkPad-X1Carbon12th-X1TwoInOne9th-SystemFirmware-1.51.cab
+  CAB_SHA256: bff885ddc4eebe9c39091f4cf63e6a03757ba921cd11780306002c77fe00443d
+  BIN_SHA256: d32390a2cbc765605f28c7e5bf8b16c5d1393c542c75e173979e1f50645f93c9
+
+jobs:
+  thinkpad:
+    name: ThinkPad X1 Carbon 12th Gen system firmware 1.51
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: emu-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: emu-cargo-
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install QuantaVirt QEMU
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cabextract jq >/dev/null
+          crates/qw-emu/ci/install-quantavirt.sh "$QUANTAVIRT_TAG" "$QUANTAVIRT_PKG"
+
+      - name: Fetch the capsule from the LVFS
+        run: |
+          mkdir -p fw reports
+          curl -sSfL --retry 5 -o fw/firmware.cab "$CAB_URL"
+          echo "$CAB_SHA256  fw/firmware.cab" | sha256sum -c
+          cabextract -q -d fw fw/firmware.cab
+          ls -l fw
+          echo "$BIN_SHA256  fw/firmware.bin" | sha256sum -c
+          cp fw/*.metainfo.xml reports/ 2>/dev/null || true
+
+      - run: cargo build --release -p qw-cli
+
+      - name: Static analysis (firmware engine)
+        run: |
+          ./target/release/qw scan firmware fw/firmware.bin > reports/scan.txt 2>&1 || true
+          head -c 20000 reports/scan.txt
+
+      - name: Emulation plan
+        run: |
+          ./target/release/qw emulate fw/firmware.bin --plan --json | tee reports/plan.json
+
+      - name: Secure Boot twin with the image's keys and verifier
+        run: |
+          ./target/release/qw emulate fw/firmware.bin --no-drivers \
+            -o reports/secure-boot.json > reports/secure-boot.txt 2>&1 || true
+          cat reports/secure-boot.txt
+
+      - name: Driver emulation
+        run: |
+          ./target/release/qw emulate fw/firmware.bin --no-secure-boot --max-drivers 400 \
+            -o reports/drivers.json > reports/drivers.txt 2>&1 || true
+          tail -n 200 reports/drivers.txt
+
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: thinkpad-x1c12-1.51
+          path: reports/
