@@ -1,6 +1,6 @@
 # Reproducible images: no link timestamp.
 [target.x86_64-unknown-uefi]
-rustflags = ["-C", "link-arg=/Brepro"]
+rustflags = ["-C", "link-arg=/Brepro", "-C", "link-arg=/DEBUG:NONE"]
 
 [target.aarch64-unknown-uefi]
-rustflags = ["-C", "link-arg=/Brepro"]
+rustflags = ["-C", "link-arg=/Brepro", "-C", "link-arg=/DEBUG:NONE"]

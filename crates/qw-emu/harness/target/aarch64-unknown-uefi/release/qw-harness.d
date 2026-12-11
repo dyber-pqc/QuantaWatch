@@ -1,0 +1,1 @@
+C:\Users\ZacharyKleckner\Desktop\QuantaWatch-LAP\crates\qw-emu\harness\target\aarch64-unknown-uefi\release\qw-harness.efi: C:\Users\ZacharyKleckner\Desktop\QuantaWatch-LAP\crates\qw-emu\harness\src\main.rs
