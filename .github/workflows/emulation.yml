@@ -51,6 +51,12 @@ jobs:
           sha256sum prebuilt/*.efi /tmp/*.efi
           cmp prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
           cmp prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
+      - name: Rebuilt binaries
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: harness-rebuilt
+          path: crates/qw-emu/harness/prebuilt/
 
   kernels:
     name: Emulation kernel (${{ matrix.arch }})
