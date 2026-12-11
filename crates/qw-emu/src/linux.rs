@@ -495,6 +495,19 @@ fn free_port() -> Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
+/// The device's last console lines, without the reporter's socket table.
+fn console_tail(lines: &[String]) -> Vec<String> {
+    let mut tail: Vec<String> = lines
+        .iter()
+        .filter(|l| !l.contains("QWL:N "))
+        .rev()
+        .take(30)
+        .cloned()
+        .collect();
+    tail.reverse();
+    tail
+}
+
 /// LISTEN sockets from /proc/net/tcp{,6} lines: (port, reachable from
 /// outside the guest).
 pub fn listening(lines: &[String]) -> Vec<(u16, bool)> {
@@ -769,10 +782,17 @@ pub async fn linux_twin(
                 findings: n,
             });
         }
+        if !ports.iter().any(|p| p.1) {
+            notes.push(format!(
+                "Nothing listens beyond the device's loopback after {} s; console tail: {:?}",
+                started.elapsed().as_secs(),
+                console_tail(&lines)
+            ));
+        }
     } else {
-        let tail: Vec<String> = lines.iter().rev().take(20).rev().cloned().collect();
         notes.push(format!(
-            "The device did not report ready; console tail: {tail:?}"
+            "The device did not report ready; console tail: {:?}",
+            console_tail(&lines)
         ));
     }
     let _ = child.kill();
