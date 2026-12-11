@@ -32,8 +32,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  QUANTAVIRT_TAG: quantavirt-v11.1.4-2
-  QUANTAVIRT_PKG: quantavirt-qemu-11.1.4-b356f75d6e47-ubuntu24.04-x86_64
+  QUANTAVIRT_TAG: quantavirt-v11.1.4-3
+  QUANTAVIRT_PKG: quantavirt-qemu-11.1.4-849691f7c838-ubuntu24.04-x86_64
 
 jobs:
   harness:
@@ -180,6 +180,16 @@ jobs:
             --max-drivers 150 -o reports/drivers-x86_64.json
           jq -e '[.drivers.drivers[] | select(.outcome == "returned")] | length >= 20' reports/drivers-x86_64.json
           jq -e '[.drivers.drivers[].calls[]] | length >= 50' reports/drivers-x86_64.json
+
+      - name: Driver emulation (QuantaVirt's AArch64 Secure Boot EDK II, TCG)
+        run: |
+          fw=/opt/quantavirt/qemu/share/qemu/edk2-aarch64-secure-code.fd
+          ./target/release/qw emulate "$fw" --plan --json | tee reports/plan-aarch64-secure.json
+          jq -e '.products == ["uefi-aarch64"] and .uefiDrivers >= 90' reports/plan-aarch64-secure.json
+          ./target/release/qw emulate "$fw" --no-secure-boot --max-drivers 30 \
+            -o reports/drivers-aarch64.json
+          jq -e '[.drivers.drivers[] | select(.outcome == "returned")] | length >= 10' reports/drivers-aarch64.json
+          jq -r '.drivers.drivers[] | "\(.outcome)\t\(.name)"' reports/drivers-aarch64.json
 
       - name: Linux twin (x86-64 device)
         run: |
