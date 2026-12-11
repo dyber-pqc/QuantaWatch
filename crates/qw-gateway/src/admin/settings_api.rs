@@ -85,6 +85,7 @@ const KNOWN_SCANNERS: &[(&str, &str)] = &[
     ("image", "Container images"),
     ("binary", "Binaries & archives"),
     ("keystore", "Keys & keystores at rest"),
+    ("firmware", "Firmware images"),
 ];
 
 /// GET /api/settings — current settings + admin-center context.

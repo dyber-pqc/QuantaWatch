@@ -120,7 +120,25 @@ else
       [ "$last" = "1" ] && SB_ENABLED=true
     fi
   fi
-  [ -d /sys/firmware/efi ] && SB_JSON="{\"enabled\":$SB_ENABLED}"
+  if [ -d /sys/firmware/efi ]; then
+    # The raw key stores (public certificates and hashes), so the gateway
+    # measures what is enrolled instead of assuming RSA-2048. efivarfs data
+    # keeps its 4-byte attribute prefix; the gateway skips it.
+    SB_VARS=""
+    for v in PK-8be4df61-93ca-11d2-aa0d-00e098032b8c KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+             db-d719b2cb-3d3a-4596-a3bc-dad00e67656f dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f; do
+      f="/sys/firmware/efi/efivars/$v"
+      if [ -r "$f" ] && have base64; then
+        b=$(base64 < "$f" 2>/dev/null | tr -d '\n')
+        [ -n "$b" ] && jadd SB_VARS "$(jstr "${v%%-*}"):$(jstr "$b")"
+      fi
+    done
+    if [ -n "$SB_VARS" ]; then
+      SB_JSON="{\"enabled\":$SB_ENABLED,\"variables\":{$SB_VARS}}"
+    else
+      SB_JSON="{\"enabled\":$SB_ENABLED}"
+    fi
+  fi
 
   if [ "$TPM_PRESENT" = true ]; then
     MB_PRESENT=false; MB_BANK="SHA-256"

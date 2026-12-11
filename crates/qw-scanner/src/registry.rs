@@ -132,6 +132,9 @@ pub fn build_scanner_registry(config: &ScannerConfig) -> ScannerRegistry {
     registry.register(Box::new(crate::scanners::keystore::KeystoreScanner::new(
         config.keystore.clone(),
     )));
+    registry.register(Box::new(crate::scanners::firmware::FirmwareScanner::new(
+        config.firmware.clone(),
+    )));
     registry.register(Box::new(crate::scanners::ai_model::AiModelScanner::new(
         config.ai_model.clone(),
     )));

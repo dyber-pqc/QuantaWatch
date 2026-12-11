@@ -71,6 +71,11 @@ pub enum TargetType {
     /// (`/.well-known/openid-configuration`) and JWKS are fetched for the
     /// JWS / JWE algorithms and keys it uses.
     OidcIssuer,
+    /// A firmware image or a directory of them (UEFI capsules and flash
+    /// images, signed EFI binaries, U-Boot FIT / uImage, embedded Linux
+    /// archives), unpacked for the signing keys, certificates, signatures and
+    /// crypto libraries built into it.
+    FirmwarePath,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +193,16 @@ impl ScanTarget {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             target_type: TargetType::KeystorePath,
+            address: path.to_string(),
+            metadata: HashMap::new(),
+        }
+    }
+
+    /// A firmware image or a directory to search for them.
+    pub fn firmware(path: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_type: TargetType::FirmwarePath,
             address: path.to_string(),
             metadata: HashMap::new(),
         }
@@ -594,6 +609,8 @@ pub struct ScannerConfig {
     #[serde(default)]
     pub keystore: KeystoreScannerConfig,
     #[serde(default)]
+    pub firmware: FirmwareScannerConfig,
+    #[serde(default)]
     pub ai_model: AiModelScannerConfig,
     #[serde(default)]
     pub ai_endpoint: AiEndpointScannerConfig,
@@ -617,6 +634,7 @@ impl Default for ScannerConfig {
             image: ImageScannerConfig::default(),
             binary: BinaryScannerConfig::default(),
             keystore: KeystoreScannerConfig::default(),
+            firmware: FirmwareScannerConfig::default(),
             ai_model: AiModelScannerConfig::default(),
             ai_endpoint: AiEndpointScannerConfig::default(),
             jose: JoseScannerConfig::default(),
@@ -690,6 +708,43 @@ impl Default for BinaryScannerConfig {
             enabled: false,
             paths: vec![],
             max_file_bytes: default_max_inspect_bytes(),
+        }
+    }
+}
+
+/// Firmware image analysis. Always registered; `enabled` gates the scheduled
+/// walk of `paths`. Compressed regions (LZMA, xz, gzip) are unpacked up to
+/// `max_unpacked_bytes` in total per image, nested at most `max_depth` deep.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirmwareScannerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default = "default_max_inspect_bytes")]
+    pub max_file_bytes: u64,
+    #[serde(default = "default_firmware_unpacked_bytes")]
+    pub max_unpacked_bytes: u64,
+    #[serde(default = "default_firmware_depth")]
+    pub max_depth: usize,
+}
+
+fn default_firmware_unpacked_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+
+fn default_firmware_depth() -> usize {
+    8
+}
+
+impl Default for FirmwareScannerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            paths: vec![],
+            max_file_bytes: default_max_inspect_bytes(),
+            max_unpacked_bytes: default_firmware_unpacked_bytes(),
+            max_depth: default_firmware_depth(),
         }
     }
 }

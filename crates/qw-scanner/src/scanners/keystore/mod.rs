@@ -18,10 +18,10 @@
 //! `configured_password`, plus the env var's name or the password file's
 //! path), never the value.
 
-mod der;
+pub(crate) mod der;
 mod jks;
 mod openssh;
-mod pem;
+pub(crate) mod pem;
 mod pkcs12;
 
 use crate::registry::{Scanner, ScannerError};

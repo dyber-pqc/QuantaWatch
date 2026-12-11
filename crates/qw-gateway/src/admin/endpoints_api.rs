@@ -111,6 +111,60 @@ struct SecureBoot {
     /// 2023 CA cannot accept newly-signed boot managers.
     #[serde(default)]
     ca2023: Option<bool>,
+    /// The raw key stores as the agent read them (base64 of `PK`, `KEK`,
+    /// `db`, `dbx`). Consumed on ingest and replaced by `keys`.
+    #[serde(default)]
+    variables: std::collections::BTreeMap<String, String>,
+    /// What the key stores hold, measured from the certificates.
+    #[serde(default)]
+    keys: Option<qw_scanner::scanners::firmware::secure_boot::SecureBootInventory>,
+}
+
+/// Largest Secure Boot variable accepted from an agent (decoded).
+const MAX_SB_VARIABLE: usize = 1 << 20;
+
+/// Parse the Secure Boot variables an agent sent into a key-store summary,
+/// and in the stored inventory replace the raw blobs with that summary.
+fn measure_secure_boot(body: &mut EndpointReport, raw: &mut serde_json::Value) {
+    use base64::Engine as _;
+    let Some(sb) = body.secure_boot.as_mut() else {
+        return;
+    };
+    if sb.variables.is_empty() {
+        return;
+    }
+    let decoded: Vec<(String, Vec<u8>)> = sb
+        .variables
+        .iter()
+        .filter_map(|(k, v)| {
+            let b = base64::engine::general_purpose::STANDARD
+                .decode(v.trim())
+                .ok()?;
+            (b.len() <= MAX_SB_VARIABLE).then(|| (k.clone(), b))
+        })
+        .collect();
+    let refs: Vec<(&str, &[u8])> = decoded
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    let inv = qw_scanner::scanners::firmware::secure_boot::inventory(&refs);
+    if inv.variables.is_empty() {
+        return;
+    }
+    if sb.ca2023.is_none() && inv.microsoft_ca_2011 {
+        sb.ca2023 = Some(inv.microsoft_ca_2023);
+    }
+    if let Some(o) = raw.get_mut("secureBoot").and_then(|v| v.as_object_mut()) {
+        o.remove("variables");
+        if let Ok(v) = serde_json::to_value(&inv) {
+            o.insert("keys".into(), v);
+        }
+        if let Some(c) = sb.ca2023 {
+            o.insert("ca2023".into(), c.into());
+        }
+    }
+    sb.variables.clear();
+    sb.keys = Some(inv);
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +237,60 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
                 "classical_weak",
                 "high",
             ));
+        } else if let Some(k) = sb.keys.as_ref().filter(|k| !k.anchor_algorithms.is_empty()) {
+            // Measured from the enrolled PK / KEK / db certificates.
+            let alg = k.anchor_algorithms.join(", ");
+            let per_var: Vec<String> = k
+                .variables
+                .iter()
+                .filter(|v| matches!(v.name.as_str(), "PK" | "KEK" | "db"))
+                .map(|v| {
+                    let mut a: Vec<&str> = v
+                        .certificates
+                        .iter()
+                        .map(|c| c.key_algorithm.as_str())
+                        .collect();
+                    a.sort_unstable();
+                    a.dedup();
+                    format!(
+                        "{}: {} cert(s) {}",
+                        v.name,
+                        v.certificates.len(),
+                        a.join("/")
+                    )
+                })
+                .collect();
+            let (status, sev, what) = match (k.pqc_anchor, k.classical_anchor) {
+                (true, false) => ("pqc_ready", "info", "post-quantum"),
+                (true, true) => ("hybrid", "medium", "a mix of post-quantum and classical"),
+                _ => ("classical_secure", "high", "classical"),
+            };
+            out.push(comp(
+                "secure_boot", "Secure Boot",
+                format!("Secure Boot trust anchors are {what} ({alg}), measured from the enrolled key stores ({}). Classical signatures are forgeable by a quantum computer, and these keys can only be rotated by a firmware or key-store update — a slow, hardware-pinned migration.", per_var.join("; ")),
+                Some(alg), status, sev,
+            ));
+            if k.test_platform_key {
+                let who = k
+                    .variables
+                    .iter()
+                    .flat_map(|v| {
+                        v.certificates
+                            .iter()
+                            .filter(|c| c.test_key)
+                            .map(move |c| format!("{} in {}", c.subject, v.name))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                out.push(comp(
+                    "secure_boot",
+                    "Secure Boot test platform key (PKfail)",
+                    format!("A test key marked as untrusted is enrolled ({who}). Its private key has been published for some vendors (PKfail, CVE-2024-8105), so anyone holding it can sign boot code this machine will run. Enroll a vendor production PK through a firmware update."),
+                    None,
+                    "classical_weak",
+                    "critical",
+                ));
+            }
         } else {
             let alg = sb
                 .signature_algorithm
@@ -193,8 +301,9 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
                 format!("Boot chain signed with {alg}. Classical signatures are forgeable by a quantum computer, and boot-signing keys can only be rotated by a firmware update — a slow, hardware-pinned migration."),
                 Some(alg), "classical_secure", "high",
             ));
-            if sb.ca2023 == Some(false) {
-                out.push(comp(
+        }
+        if sb.enabled && sb.ca2023 == Some(false) {
+            out.push(comp(
                     "secure_boot",
                     "Secure Boot CA 2023 rollover",
                     "The UEFI db does not yet trust 'Windows UEFI CA 2023'. Microsoft's 2011 Secure Boot CAs expired in June–Oct 2026, so this machine cannot accept boot managers and DBX revocations signed under the new CA. Apply the Secure Boot certificate update (KB5025885 / AvailableUpdates) before the next boot-manager servicing.".into(),
@@ -202,7 +311,6 @@ fn classify(r: &EndpointReport) -> Vec<EndpointComponent> {
                     "classical_weak",
                     "high",
                 ));
-            }
         }
     }
 
@@ -590,7 +698,8 @@ pub async fn report(
                 .into_response();
         }
     }
-    let body: EndpointReport = match serde_json::from_value(raw.clone()) {
+    let mut raw = raw;
+    let mut body: EndpointReport = match serde_json::from_value(raw.clone()) {
         Ok(b) => b,
         Err(e) => {
             return (
@@ -608,6 +717,7 @@ pub async fn report(
             .into_response();
     }
 
+    measure_secure_boot(&mut body, &mut raw);
     let tenant = qw_store::DEFAULT_TENANT.to_string();
     let components = classify(&body);
     // Pure inventory rows (info severity, unknown posture — "3 listening
@@ -710,6 +820,61 @@ mod tests {
     ];
     const SEV: [&str; 5] = ["critical", "high", "medium", "low", "info"];
 
+    fn esl(cn: &str) -> Vec<u8> {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+        let der = p.self_signed(&key).unwrap().der().to_vec();
+        let mut l = qw_scanner::scanners::firmware::efi::CERT_X509.to_vec();
+        l.extend(((28 + 16 + der.len()) as u32).to_le_bytes());
+        l.extend(0u32.to_le_bytes());
+        l.extend(((16 + der.len()) as u32).to_le_bytes());
+        l.extend([0u8; 16]);
+        l.extend(der);
+        l
+    }
+
+    #[test]
+    fn secure_boot_variables_are_measured_and_not_stored_raw() {
+        use base64::Engine as _;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        // Linux efivarfs keeps a 4-byte attribute prefix.
+        let mut pk = 0x27u32.to_le_bytes().to_vec();
+        pk.extend(esl("DO NOT TRUST - AMI Test PK"));
+        let mut raw = json!({
+            "hostname": "h1",
+            "secureBoot": {
+                "enabled": true,
+                "variables": { "PK": b64(&pk), "db": b64(&esl("Example db CA")), "dbx": "!!not base64" }
+            }
+        });
+        let mut body: EndpointReport = serde_json::from_value(raw.clone()).unwrap();
+        measure_secure_boot(&mut body, &mut raw);
+        let sb = &raw["secureBoot"];
+        assert!(sb.get("variables").is_none(), "raw blobs are not stored");
+        assert_eq!(sb["keys"]["testPlatformKey"], true);
+        assert_eq!(sb["keys"]["anchorAlgorithms"], json!(["ECDSA-P256"]));
+        let comps = classify(&body);
+        let main = comps.iter().find(|c| c.name == "Secure Boot").unwrap();
+        assert_eq!(main.algorithm.as_deref(), Some("ECDSA-P256"));
+        assert!(main.detail.contains("measured"), "{}", main.detail);
+        let pkfail = comps.iter().find(|c| c.name.contains("PKfail")).unwrap();
+        assert_eq!(pkfail.severity, "critical");
+        // The stored inventory deserializes again (re-classification, facts).
+        let again: EndpointReport = serde_json::from_value(raw).unwrap();
+        assert!(classify(&again).iter().any(|c| c.name.contains("PKfail")));
+    }
+
+    #[test]
+    fn secure_boot_without_variables_keeps_the_declared_algorithm() {
+        let raw = json!({ "hostname": "h2", "secureBoot": { "enabled": true } });
+        let mut r: EndpointReport = serde_json::from_value(raw.clone()).unwrap();
+        measure_secure_boot(&mut r, &mut raw.clone());
+        let c = classify(&r);
+        let main = c.iter().find(|c| c.name == "Secure Boot").unwrap();
+        assert_eq!(main.algorithm.as_deref(), Some("RSA-2048/SHA-256"));
+    }
+
     /// CI feeds this the reports real agents produced on Windows Server
     /// Datacenter, Ubuntu and macOS runners (`QW_AGENT_REPORTS=<dir>`), so the
     /// classifier is exercised against genuine output, not just fixtures.
@@ -730,9 +895,40 @@ mod tests {
             let bytes = std::fs::read(&p).unwrap();
             let raw: serde_json::Value = serde_json::from_slice(&bytes)
                 .unwrap_or_else(|e| panic!("{}: invalid JSON: {e}", p.display()));
-            let r: EndpointReport = serde_json::from_value(raw).unwrap_or_else(|e| {
+            let mut raw = raw;
+            let mut r: EndpointReport = serde_json::from_value(raw.clone()).unwrap_or_else(|e| {
                 panic!("{}: does not match the report schema: {e}", p.display())
             });
+            let sent_vars = r
+                .secure_boot
+                .as_ref()
+                .is_some_and(|s| !s.variables.is_empty());
+            measure_secure_boot(&mut r, &mut raw);
+            if sent_vars {
+                let k = r.secure_boot.as_ref().and_then(|s| s.keys.as_ref());
+                let k = k
+                    .unwrap_or_else(|| panic!("{}: Secure Boot variables not parsed", p.display()));
+                for v in &k.variables {
+                    eprintln!(
+                        "    secure boot {}: parsed={} {} cert(s) {} hash(es) [{}]",
+                        v.name,
+                        v.parsed,
+                        v.certificates.len(),
+                        v.hashes,
+                        v.certificates
+                            .iter()
+                            .map(|c| format!("{} {}", c.subject, c.key_algorithm))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    );
+                    assert!(
+                        v.parsed || v.size == 0,
+                        "{}: {} did not parse",
+                        p.display(),
+                        v.name
+                    );
+                }
+            }
             let comps = classify(&r);
             let findings = components_to_findings(&r.hostname, &comps);
             eprintln!(

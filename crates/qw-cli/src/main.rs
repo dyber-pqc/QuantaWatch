@@ -57,6 +57,8 @@ enum Commands {
     /// Scan a target for cryptographic assets and PQC readiness
     Scan {
         /// What to scan: tls, deps, code, cert, image, binary, keystore,
+        /// firmware (UEFI capsules and flash images, signed EFI binaries,
+        /// U-Boot FIT images, embedded-Linux archives),
         /// model (AI/ML model files), ai (an AI service endpoint), jose (JWKS,
         /// OIDC documents, JWT configuration and literals in a directory) or
         /// oidc (an OpenID Connect issuer's published algorithms and keys)
@@ -1059,6 +1061,40 @@ async fn async_main() -> Result<()> {
                 env: keystore_password_env,
                 files: keystore_password_file,
             };
+            if matches!(kind.as_str(), "firmware" | "fw") {
+                // Firmware gets a per-image summary (formats, unpacked
+                // regions, what could not be unpacked) before the findings.
+                let cfg = qw_scanner::FirmwareScannerConfig::default();
+                let path = std::path::PathBuf::from(&target);
+                if !path.exists() {
+                    anyhow::bail!("path not found: {target}");
+                }
+                let reports = tokio::task::spawn_blocking(move || {
+                    qw_scanner::scanners::firmware::analyze_path(&path, &cfg)
+                })
+                .await?;
+                if reports.is_empty() {
+                    eprintln!("No firmware images found at {target}");
+                }
+                for r in &reports {
+                    eprintln!("Firmware: {}", r.summary());
+                }
+                let now = chrono::Utc::now();
+                let results = vec![qw_scanner::ScanResult {
+                    scanner_id: "firmware".into(),
+                    target_id: target.clone(),
+                    started_at: now,
+                    completed_at: now,
+                    findings: reports
+                        .iter()
+                        .flat_map(qw_scanner::scanners::firmware::findings)
+                        .collect(),
+                    status: qw_scanner::ScanStatus::Completed,
+                    error: None,
+                }];
+                print_findings(&results);
+                return Ok(());
+            }
             let results = run_scan(&kind, &target, &passwords).await?;
             print_findings(&results);
         }
@@ -2192,12 +2228,13 @@ async fn run_scan(
         "image" | "container" => qw_scanner::ScanTarget::container_image(target),
         "binary" | "bin" => qw_scanner::ScanTarget::binary(target),
         "keystore" | "keys" => qw_scanner::ScanTarget::keystore(target),
+        "firmware" | "fw" => qw_scanner::ScanTarget::firmware(target),
         "model" | "models" | "ai_model" => qw_scanner::ScanTarget::model_path(target),
         "ai" | "ai_endpoint" | "mcp" => qw_scanner::ScanTarget::ai_endpoint(target),
         "jose" | "jwt" => qw_scanner::ScanTarget::code_directory(target),
         "oidc" | "issuer" => qw_scanner::ScanTarget::oidc_issuer(target),
         other => anyhow::bail!(
-            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore, model, ai, jose, oidc)"
+            "Unknown scan kind '{other}' (expected: tls, deps, code, cert, image, binary, keystore, firmware, model, ai, jose, oidc)"
         ),
     };
     Ok(registry.scan_all(&scan_target).await)

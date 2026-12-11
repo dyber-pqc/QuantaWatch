@@ -11,6 +11,7 @@ pub mod ct;
 pub mod data_at_rest;
 pub mod dependency;
 pub mod fips;
+pub mod firmware;
 pub mod image;
 pub mod jose;
 pub mod keystore;

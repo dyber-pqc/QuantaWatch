@@ -167,8 +167,8 @@ impl CbomBuilder {
             CryptoAssetType::CryptoLibrary if is_artifact_library(source_type) => {
                 let (name, version) = artifact_library_identity(f);
                 let s = Sighting {
-                    source: if source_type == "binary" {
-                        "binary".into()
+                    source: if source_type == "binary" || source_type == "firmware" {
+                        source_type.into()
                     } else {
                         "container-image".into()
                     },
@@ -717,7 +717,7 @@ pub fn ecosystem_from_manifest(path: &str) -> Option<String> {
 
 /// A library finding from the image / binary scanners.
 fn is_artifact_library(source_type: &str) -> bool {
-    matches!(source_type, "container_image" | "binary")
+    matches!(source_type, "container_image" | "binary" | "firmware")
 }
 
 /// (name, version) of a library found in an image or binary: the scanner's
@@ -802,6 +802,7 @@ fn finding_from_record(r: &FindingRecord) -> Finding {
         (CryptoAssetType::CryptoLibrary, "dependency") => "dependency_file",
         (CryptoAssetType::CryptoLibrary, "image") => "container_image",
         (CryptoAssetType::CryptoLibrary, "binary") => "binary",
+        (CryptoAssetType::CryptoLibrary, "firmware") => "firmware",
         (_, "code") => "code",
         (_, "jose") if r.location.starts_with("https://") || r.location.starts_with("http://") => {
             "oidc_issuer"

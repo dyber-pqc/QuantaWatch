@@ -32,6 +32,8 @@ flate2 = "1"
 ruzstd = "0.8"
 object = { version = "0.37", default-features = false, features = ["read", "std"] }
 memchr = "2"
+# Firmware images: LZMA (UEFI sections) and xz (embedded Linux) - pure Rust.
+lzma-rs = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
 # Model-signature verification (Sigstore / OpenSSF model-signing bundles).

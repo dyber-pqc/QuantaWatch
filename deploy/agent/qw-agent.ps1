@@ -201,6 +201,17 @@ try {
     $sbo.ca2023 = ($txt -match 'Windows UEFI CA 2023')
     $sbo.dbCertificates = @(@('Microsoft Windows Production PCA 2011', 'Windows UEFI CA 2023', 'Microsoft UEFI CA 2023', 'Microsoft Corporation UEFI CA 2011') | Where-Object { $txt.Contains($_) })
   } catch { }
+  # The raw key stores, so the gateway can measure what is enrolled (key
+  # algorithms, test platform keys) instead of assuming RSA-2048. Public
+  # certificates and hashes only; nothing secret is held in these variables.
+  $vars = [ordered]@{}
+  foreach ($n in 'PK', 'KEK', 'db', 'dbx') {
+    try {
+      $v = Get-SecureBootUEFI -Name $n -ErrorAction Stop
+      if ($v.Bytes -and $v.Bytes.Length -le 1MB) { $vars[$n] = [Convert]::ToBase64String($v.Bytes) }
+    } catch { }
+  }
+  if ($vars.Count -gt 0) { $sbo.variables = $vars }
   $report.secureBoot = $sbo
 } catch {
   # PlatformNotSupported = legacy BIOS (genuinely no Secure Boot); access

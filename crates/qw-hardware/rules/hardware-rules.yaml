@@ -75,6 +75,12 @@ sources:
   uefi-spec:
     title: "UEFI Specification (Secure Boot and Driver Signing; EFI_SIGNATURE_LIST signature types)"
     url: "https://uefi.org/specifications"
+  nvd-cve-2024-8105:
+    title: "NVD: CVE-2024-8105 (PKfail - untrusted test Platform Keys shipped in production firmware)"
+    url: "https://nvd.nist.gov/vuln/detail/CVE-2024-8105"
+  certcc-vu455367:
+    title: "CERT/CC Vulnerability Note VU#455367: Insecure Platform Key (PK) used in UEFI system firmware signature"
+    url: "https://kb.cert.org/vuls/id/455367"
   ms-kb5025885:
     title: "Microsoft KB5025885: Secure Boot certificate updates (Windows UEFI CA 2023)"
     url: "https://support.microsoft.com/help/5025885"
@@ -390,10 +396,44 @@ rules:
     cnsa_category: software_firmware_signing
     sources: [ms-kb5025885, uefi-spec]
 
+  - id: secure-boot-test-pk
+    component: firmware
+    virtual_machines: true
+    advisory: true
+    title: "Secure Boot trusts a test platform key (PKfail)"
+    when: { fact: secure_boot.test_key, equals: true }
+    verdict: software-upgradable
+    confidence: high
+    reason: "A certificate marked 'DO NOT TRUST' / 'DO NOT SHIP' is enrolled in the Secure Boot key stores (measured from the PK, KEK and db variables). Such reference-code test keys were shipped in production firmware and at least one private key has leaked (PKfail), so whoever holds it can sign boot code this machine runs. This is a classical-crypto failure today, independent of the quantum migration."
+    fix: "Install the platform vendor's firmware update that replaces the test PK with a production key; if none exists, enroll an organization-owned PK/KEK through firmware setup and plan replacement."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [nvd-cve-2024-8105, certcc-vu455367]
+
+  - id: secure-boot-classical-anchors-measured
+    component: firmware
+    title: "Secure Boot trust anchors are classical (measured)"
+    when:
+      all:
+        - { fact: secure_boot.enabled, equals: true }
+        - { fact: secure_boot.classical_anchor, equals: true }
+        - { fact: secure_boot.pqc_anchor, equals: false }
+    verdict: unknown
+    confidence: high
+    reason: "The enrolled Secure Boot keys (PK, KEK and db, read from the platform) use {secure_boot.anchor_algorithms}, all quantum-vulnerable. Enrolling LMS/XMSS or ML-DSA anchors requires platform firmware that can verify those signatures, so this is fixable only if the platform vendor ships it - CNSA 2.0 requires quantum-resistant firmware signing exclusively by 2030."
+    fix: "Ask the platform vendor for a firmware roadmap that verifies LMS/XMSS or ML-DSA signatures and enrolls post-quantum KEK/db keys. If the platform is past end of support, record vendor_support_end so it is scheduled for replacement."
+    capability: firmware-pqc-signing
+    cnsa_category: software_firmware_signing
+    sources: [uefi-spec, cnsa2-csa, sp-800-208]
+
   - id: secure-boot-classical-chain
     component: firmware
     title: "Secure Boot chain verifies classical RSA signatures"
-    when: { fact: secure_boot.enabled, equals: true }
+    when:
+      all:
+        - { fact: secure_boot.enabled, equals: true }
+        # Superseded by the measured rule when the key stores were read.
+        - not: { fact: secure_boot.keys_measured, equals: true }
     verdict: unknown
     confidence: medium
     reason: "UEFI Secure Boot verifies the boot chain with X.509/Authenticode signatures; the keys enrolled today are classical (RSA-2048). Verifying LMS/XMSS or ML-DSA signatures requires new platform firmware, so this is fixable only if the platform vendor ships it - CNSA 2.0 requires quantum-resistant firmware signing exclusively by 2030."

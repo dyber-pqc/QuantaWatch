@@ -2,7 +2,7 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:c50f6865-05bd-5771-b7d9-d609a456b55e",
+  "serialNumber": "urn:uuid:6e1e2384-9d3d-5152-a7be-c730f79f9593",
   "version": 1,
   "metadata": {
     "timestamp": "1970-01-01T00:00:00Z",
@@ -20,7 +20,7 @@
             "name": "Dyber, Inc."
           },
           "name": "QuantaWatch",
-          "version": "0.1.17",
+          "version": "0.1.18",
           "properties": [
             {
               "name": "quantawatch:gatewayFingerprint",
@@ -37,7 +37,7 @@
       },
       {
         "name": "quantawatch:coverage:notAssessedScopes",
-        "value": "tls,ssh,passive,certificate-files,pki,code,images,binaries,keystores,kms,cloud,data-at-rest,host-agent"
+        "value": "tls,ssh,passive,certificate-files,pki,code,images,binaries,keystores,firmware,kms,cloud,data-at-rest,host-agent"
       },
       {
         "name": "quantawatch:coverage:assessedCategories",
@@ -3084,6 +3084,10 @@
       "aggregate": "unknown"
     },
     {
+      "bom-ref": "composition/scope/firmware",
+      "aggregate": "unknown"
+    },
+    {
       "bom-ref": "composition/scope/kms",
       "aggregate": "unknown"
     },
@@ -3128,7 +3132,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.17"
+          "version": "0.1.18"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",
@@ -3156,7 +3160,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.17"
+          "version": "0.1.18"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",
@@ -3171,7 +3175,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.17"
+          "version": "0.1.18"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",
@@ -3189,7 +3193,7 @@
       "annotator": {
         "service": {
           "name": "QuantaWatch policy evaluation",
-          "version": "0.1.17"
+          "version": "0.1.18"
         }
       },
       "timestamp": "1970-01-01T00:00:00Z",

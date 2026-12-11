@@ -68,6 +68,15 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
 - **Keys & keystores at rest** &mdash; PEM/DER keys and certificates,
   PKCS#12, JKS/JCEKS and OpenSSH keys (`qw scan keystore`); flags unencrypted
   private keys. Only fingerprints and metadata are recorded, never key material.
+- **Firmware images** &mdash; UEFI capsules and SPI flash dumps, signed EFI
+  binaries, U-Boot FIT images and embedded-Linux archives (`qw scan firmware`).
+  Unpacks LZMA (incl. x86-BCJ) firmware-volume sections, xz, gzip and cpio,
+  then reports the Secure Boot keys a platform ships (PK / KEK / db / dbx
+  signature lists in the NV store, with test "DO NOT TRUST" platform keys
+  flagged as PKfail), Authenticode and capsule signatures, FIT signature and
+  verified-boot keys, embedded certificates and private keys (fingerprints
+  only) and crypto libraries, including the OpenSSL release line of EDK II
+  builds that strip the version string.
 - **AI inventory (AI-BOM)** &mdash; finds model files (safetensors, GGUF,
   ONNX, pickle-based PyTorch / joblib checkpoints, Keras) and records them as
   CycloneDX 1.6 `machine-learning-model` components with their SHA-256,
@@ -117,7 +126,8 @@ verifiers (`qw verify`, `qw verify-attestation`, `qw verify-evidence`) work
   for **Windows 10/11, Windows Server 2016&ndash;2025 (incl. Datacenter and
   Server Core), Linux and macOS** that reports the crypto only visible from
   inside a host: TPM / Secure Enclave, Secure Boot (incl. the 2023 CA
-  rollover), BitLocker / LUKS / FileVault, the OS crypto provider's ML-KEM /
+  rollover and, when elevated, the enrolled PK / KEK / db / dbx keys, whose
+  algorithms are then measured rather than assumed), BitLocker / LUKS / FileVault, the OS crypto provider's ML-KEM /
   ML-DSA support, the SChannel / OpenSSL TLS policy, RDP / WinRM / SMB /
   Kerberos / NTLM / LDAP / AD CS / DNSSEC / Hyper-V / sshd settings,
   certificate stores, listening services, container engines and their images,
@@ -364,7 +374,7 @@ flowchart LR
 | [`qw-policy`](crates/qw-policy/) | YAML policy engine, per-agent ACLs, default-deny |
 | [`qw-monitor`](crates/qw-monitor/) | Threat detection: regex + model-free heuristics, optional semantic classifier (`ml` feature) |
 | [`qw-audit`](crates/qw-audit/) | Append-only, PQC-signed, hash-chained audit log with Merkle batching |
-| [`qw-scanner`](crates/qw-scanner/) | TLS, SSH, dependency, certificate, code, image, binary, keystore, AI model and AI endpoint scanners; OID resolution; hybrid-TLS canary |
+| [`qw-scanner`](crates/qw-scanner/) | TLS, SSH, dependency, certificate, code, image, binary, keystore, firmware, AI model and AI endpoint scanners; OID resolution; hybrid-TLS canary |
 | [`qw-cbom`](crates/qw-cbom/) | CycloneDX CBOM, posture scoring, compliance, migration planner |
 | [`qw-integrations`](crates/qw-integrations/) | GitHub / GitLab / Jira / Linear connectors |
 | [`qw-store`](crates/qw-store/) | Tenant-scoped persistence: embedded SQLite, or shared PostgreSQL / FortressQL for multiple replicas |
@@ -375,7 +385,7 @@ flowchart LR
 | [`qw-assurance`](crates/qw-assurance/) | FIPS 140 (CMVP), CAVP, Common Criteria and EUCC lookup for crypto modules, from a cited, versioned snapshot |
 | [`qw-hardware`](crates/qw-hardware/) | Vendor-neutral hardware upgrade engine: cited rules, replace-before timing, capability requirements and RFP export |
 | [`qw-gateway`](crates/qw-gateway/) | Axum proxy + admin API, middleware, attestation, resilience, metrics |
-| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `model`, `ai`, `jose`, `oidc`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
+| [`qw-cli`](crates/qw-cli/) | `verify`, `inspect`, `keygen`, `scan` (incl. `image`, `binary`, `keystore`, `firmware`, `model`, `ai`, `jose`, `oidc`), `aibom`, `verify-model`, `posture`, `cbom` (export/import/merge/diff/validate/interfaces/profiles), `assurance`, `verify-evidence`, `verify-attestation`, `tpm-enroll`, `tpm-ca`, `hardware-assess`, `hardware-requirements`, `migration` (incl. `backfill`, `gate`) |
 | [`qw-desktop`](crates/qw-desktop/) | Native (egui) offline desktop app — see [docs/desktop.md](docs/desktop.md) |
 
 | Package | Purpose |
@@ -637,6 +647,17 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   TLS can't see certificates in TLS 1.3 traffic (they're encrypted); Zeek's
   `ssl.log` gives the measured key-exchange group, while for Suricata it is
   inferred and labelled as such.
+- **Firmware analysis inventories; it does not verify.** Signatures are
+  parsed and attributed to their certificates but not cryptographically
+  checked, Tiano/EFI-compressed and Brotli sections and squashfs are counted
+  as not unpacked, and Secure Boot variables are recognised by their names in
+  the NV store (lists without a name are reported as possibly default or
+  revoked entries, not as trust anchors). The OpenSSL release line of EDK II
+  builds is inferred from build markers and labelled as inferred. Validated on
+  a real ThinkPad BIOS capsule (34 MB; 13 LZMA sections unpacked, 621 EFI
+  images, 51 certificates), Windows' boot manager and Microsoft's Secure Boot
+  update payloads; reading the enrolled keys from the agents needs elevation
+  and has not yet run on a physical machine.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.

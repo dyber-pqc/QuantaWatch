@@ -63,6 +63,36 @@ per-release changes are listed below.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
 
+## [0.1.18] - 2026-12-11
+
+### Added
+
+- **Firmware image analysis** (`qw scan firmware`, scanner `firmware`):
+  UEFI capsules and flash images, signed EFI binaries, U-Boot FIT images and
+  embedded-Linux archives. LZMA / LZMA-x86 firmware-volume sections, xz, gzip
+  and cpio are unpacked within size and depth budgets. Reports the Secure
+  Boot key stores a platform ships (PK / KEK / db / dbx, with deleted copies
+  ignored), PKfail test platform keys (CVE-2024-8105), Authenticode, capsule
+  and FIT signatures with their keys, embedded certificates, public and
+  private keys (fingerprints only) and crypto libraries, including the
+  OpenSSL release line of EDK II builds (inferred from build markers).
+  Findings feed the CBOM (new `firmware` coverage scope) and the scheduler
+  (`scanner.firmware.paths`).
+- **Measured Secure Boot keys from the host agents:** the Windows and POSIX
+  agents send the `PK`, `KEK`, `db` and `dbx` variables when readable; the
+  gateway parses them on ingest and stores a summary instead of the raw data.
+  Endpoint posture and the hardware engine use the measured key algorithms.
+  New facts `secure_boot.keys_measured`, `secure_boot.anchor_algorithms`,
+  `secure_boot.pk.algorithm`, `secure_boot.classical_anchor`,
+  `secure_boot.pqc_anchor`, `secure_boot.test_key`, and new rules
+  `secure-boot-test-pk` (PKfail; NVD and CERT/CC cited) and
+  `secure-boot-classical-anchors-measured`.
+
+### Changed
+
+- `secure-boot-classical-chain` (the assumed RSA-2048 chain) no longer fires
+  when the key stores were measured.
+
 ## [0.1.17] - 2026-12-09
 
 ### Verified on real hardware and accounts

@@ -33,6 +33,11 @@
 //! | `tpm.algorithms` | [str] | algorithms read from the TPM (when readable) |
 //! | `tpm.pqc` | bool | derived: algorithms include ML-KEM / ML-DSA |
 //! | `secure_boot.enabled`, `secure_boot.ca2023` | bool | |
+//! | `secure_boot.keys_measured` | bool | the agent sent the PK / KEK / db / dbx variables and the gateway parsed them |
+//! | `secure_boot.anchor_algorithms` | [str] | key algorithms of the certificates enrolled in PK, KEK and db (measured) |
+//! | `secure_boot.pk.algorithm` | str | platform key algorithm (measured) |
+//! | `secure_boot.classical_anchor`, `secure_boot.pqc_anchor` | bool | a classical / post-quantum key is enrolled in PK, KEK or db (measured) |
+//! | `secure_boot.test_key` | bool | a "DO NOT TRUST" test key is enrolled (PKfail, CVE-2024-8105; measured) |
 //! | `measured_boot.pcr_bank` | str | active PCR bank(s) |
 //! | `bmc.present`, `bmc.firmware_version`, `bmc.model` | | management controller |
 //! | `fw.components` | [str] | `name=version` firmware inventory |
@@ -393,6 +398,34 @@ pub fn from_agent_inventory(id: &str, hostname: &str, inv: &Value) -> Device {
     // ---- boot chain ----
     put_bool(&mut f, "secure_boot.enabled", &inv["secureBoot"]["enabled"]);
     put_bool(&mut f, "secure_boot.ca2023", &inv["secureBoot"]["ca2023"]);
+    // Measured key stores (the gateway replaces the agent's raw variables
+    // with this summary on ingest).
+    let keys = &inv["secureBoot"]["keys"];
+    if keys["variables"].as_array().is_some_and(|v| !v.is_empty()) {
+        f.insert("secure_boot.keys_measured".into(), Value::Bool(true));
+        let algs = string_list(&keys["anchorAlgorithms"]);
+        if !algs.is_empty() {
+            f.insert(
+                "secure_boot.anchor_algorithms".into(),
+                serde_json::json!(algs),
+            );
+        }
+        put_bool(
+            &mut f,
+            "secure_boot.classical_anchor",
+            &keys["classicalAnchor"],
+        );
+        put_bool(&mut f, "secure_boot.pqc_anchor", &keys["pqcAnchor"]);
+        put_bool(&mut f, "secure_boot.test_key", &keys["testPlatformKey"]);
+        let pk = keys["variables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|v| v["name"] == "PK")
+            .and_then(|v| v["certificates"].get(0))
+            .and_then(|c| c["keyAlgorithm"].as_str());
+        put_str(&mut f, "secure_boot.pk.algorithm", pk);
+    }
     if inv["measuredBoot"]["present"].as_bool() == Some(true) {
         put_str(
             &mut f,
@@ -753,6 +786,31 @@ mod tests {
         assert_eq!(d.facts["secure_boot.ca2023"], json!(false));
         assert_eq!(d.facts["firmware.release_date"], json!("2019-04-02"));
         assert_eq!(d.facts["security_devices.smartcard_readers"], json!(1.0));
+        assert!(!d.facts.contains_key("secure_boot.keys_measured"));
+    }
+
+    #[test]
+    fn measured_secure_boot_keys() {
+        let inv = json!({
+            "hostname": "ws2",
+            "secureBoot": {"enabled": true, "keys": {
+                "variables": [
+                    {"name": "PK", "parsed": true, "certificates": [{"keyAlgorithm": "RSA-2048", "testKey": true}]},
+                    {"name": "db", "parsed": true, "certificates": [{"keyAlgorithm": "RSA-2048"}, {"keyAlgorithm": "RSA-4096"}]}
+                ],
+                "testPlatformKey": true, "anchorAlgorithms": ["RSA-2048", "RSA-4096"],
+                "classicalAnchor": true, "pqcAnchor": false
+            }}
+        });
+        let d = from_agent_inventory("e2", "ws2", &inv);
+        assert_eq!(d.facts["secure_boot.keys_measured"], json!(true));
+        assert_eq!(d.facts["secure_boot.test_key"], json!(true));
+        assert_eq!(d.facts["secure_boot.pk.algorithm"], json!("RSA-2048"));
+        assert_eq!(
+            d.facts["secure_boot.anchor_algorithms"],
+            json!(["RSA-2048", "RSA-4096"])
+        );
+        assert_eq!(d.facts["secure_boot.pqc_anchor"], json!(false));
     }
 
     #[test]

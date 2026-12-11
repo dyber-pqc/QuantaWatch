@@ -1505,6 +1505,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc"
+version = "3.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
+dependencies = [
+ "crc-catalog",
+]
+
+[[package]]
+name = "crc-catalog"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
+
+[[package]]
 name = "crc32fast"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3983,6 +3998,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5478,7 +5503,7 @@ dependencies = [
 
 [[package]]
 name = "qw-assurance"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "chrono",
  "flate2",
@@ -5489,7 +5514,7 @@ dependencies = [
 
 [[package]]
 name = "qw-audit"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "base64",
  "chrono",
@@ -5506,7 +5531,7 @@ dependencies = [
 
 [[package]]
 name = "qw-cbom"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "chrono",
  "hex",
@@ -5525,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "qw-cli"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5550,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "qw-crypto"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "argon2",
  "base64",
@@ -5577,7 +5602,7 @@ dependencies = [
 
 [[package]]
 name = "qw-desktop"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5598,7 +5623,7 @@ dependencies = [
 
 [[package]]
 name = "qw-gateway"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5656,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "qw-graph"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "qw-scanner",
  "qw-store",
@@ -5666,7 +5691,7 @@ dependencies = [
 
 [[package]]
 name = "qw-hardware"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5678,7 +5703,7 @@ dependencies = [
 
 [[package]]
 name = "qw-integrations"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "async-trait",
  "base64",
@@ -5695,7 +5720,7 @@ dependencies = [
 
 [[package]]
 name = "qw-monitor"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -5709,7 +5734,7 @@ dependencies = [
 
 [[package]]
 name = "qw-pki"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "base64",
@@ -5724,7 +5749,7 @@ dependencies = [
 
 [[package]]
 name = "qw-policy"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "cedar-policy",
  "glob",
@@ -5739,7 +5764,7 @@ dependencies = [
 
 [[package]]
 name = "qw-scanner"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5750,6 +5775,7 @@ dependencies = [
  "ecdsa",
  "ed25519-dalek",
  "flate2",
+ "lzma-rs",
  "md-5",
  "memchr",
  "object",
@@ -5792,7 +5818,7 @@ dependencies = [
 
 [[package]]
 name = "qw-store"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "base64",
@@ -5819,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "qw-tee"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "ciborium",
  "hex",
@@ -5836,7 +5862,7 @@ dependencies = [
 
 [[package]]
 name = "qw-tpm"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "aes",
  "elliptic-curve",

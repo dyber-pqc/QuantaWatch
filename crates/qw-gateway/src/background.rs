@@ -225,6 +225,11 @@ pub async fn run_full_scan(state: &AppState, tenant: &str, trigger: &str) {
             targets.push(ScanTarget::keystore(p));
         }
     }
+    if state.config.scanner.firmware.enabled {
+        for p in &state.config.scanner.firmware.paths {
+            targets.push(ScanTarget::firmware(p));
+        }
+    }
     // AI inventory: model artifacts at rest and AI service endpoints.
     if state.config.scanner.ai_model.enabled {
         for p in &state.config.scanner.ai_model.paths {

@@ -184,6 +184,40 @@ Fixtures: `crates/qw-scanner/tests/fixtures/keystore/` holds SYNTHETIC JKS and
 JCEKS stores built without a JDK by an independent Python + OpenSSL generator;
 its README records how, the test password and each file's SHA-256.
 
+## Firmware images
+
+`qw scan firmware <file|dir>` (scanner id `firmware`; `POST /api/scans` with
+`targetType: firmware`; scheduled through `scanner.firmware.paths`) reads
+UEFI capsules (`.cap`, FMP), SPI flash dumps (`.bin`, `.rom`, `.fd`, Intel
+flash descriptor), EFI binaries (`.efi`), U-Boot FIT / device trees (`.itb`,
+`.fit`, `.dtb`) and embedded-Linux images (`.img`, gzip / xz / cpio).
+
+The image is searched for structures, each validated against its own header
+and size fields before it is trusted:
+
+| Structure | What is reported |
+|---|---|
+| Firmware volumes (`_FVH`, checksum) | counted |
+| GUID-defined sections: LZMA, LZMA + x86 BCJ | unpacked and searched again (depth and size budgets) |
+| GUID-defined sections: Tiano, Brotli; squashfs | counted as not unpacked |
+| `EFI_SIGNATURE_LIST` | certificates, RSA-2048 keys and hash entries; the NV variable name before the data (`PK`, `KEK`, `db`, `dbx`, `*Default`) gives the role, and deleted copies are not treated as trusted |
+| PE / EFI images | subsystem, Authenticode `SignedData` (digest, signer, chain) |
+| `WIN_CERTIFICATE_UEFI_GUID` | capsule / authenticated-variable PKCS#7 and RSA2048/SHA-256 blocks |
+| FDT / FIT | `signature-N` (algorithm, key hint), `hash-N`, `/signature/key-*` verified-boot keys |
+| DER / PEM | certificates, SPKI public keys, private keys (fingerprint only) |
+| Crypto libraries | the binary scanner's detectors; for EDK II CryptoPkg (no version string) the OpenSSL release line from build markers (`SIPHASH method` / `X448 algorithm` → 1.1.1, provider names → 3.x), marked as inferred |
+
+Certificates are de-duplicated by SHA-256 with every location and role kept.
+A test platform key ("DO NOT TRUST" / "DO NOT SHIP", PKfail, CVE-2024-8105)
+enrolled as PK, KEK or db is critical; elsewhere in the image it is high.
+
+The host agents send the platform's live `PK`, `KEK`, `db` and `dbx`
+variables when they can read them (Windows: `Get-SecureBootUEFI`, elevated;
+Linux: efivarfs). The gateway parses them on ingest, stores the summary
+(`secureBoot.keys`) instead of the raw data, and the hardware engine uses
+the measured facts (`secure_boot.anchor_algorithms`, `secure_boot.test_key`,
+`secure_boot.pqc_anchor`, ...) in place of the assumed RSA-2048 chain.
+
 ## Passive TLS (Zeek and Suricata)
 
 QuantaWatch reads TLS sessions that a network sensor already logged. It sends

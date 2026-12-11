@@ -49,6 +49,10 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("images", "container images and OCI registries"),
     ("binaries", "binaries and installed packages"),
     ("keystores", "keystore files (JKS, PKCS#12, PEM key stores)"),
+    (
+        "firmware",
+        "firmware images (UEFI capsules and flash images, signed EFI binaries, U-Boot FIT, embedded Linux)",
+    ),
     ("kms", "cloud KMS, HSMs and key vaults"),
     (
         "cloud",
@@ -75,12 +79,19 @@ pub const CATEGORIES: &[(&str, &[&str])] = &[
             "pki",
             "cloud",
             "keystores",
+            "firmware",
             "host-agent",
         ],
     ),
     (
         "software-libraries",
-        &["dependencies", "images", "binaries", "host-agent"],
+        &[
+            "dependencies",
+            "images",
+            "binaries",
+            "firmware",
+            "host-agent",
+        ],
     ),
     ("source-code", &["code"]),
     ("key-storage", &["keystores", "kms"]),
@@ -148,6 +159,7 @@ pub fn scope_of_scanner(scanner_id: &str) -> &'static str {
         "image" | "oci" | "oci_registry" => "images",
         "binary" => "binaries",
         "keystore" => "keystores",
+        "firmware" => "firmware",
         "data_at_rest" => "data-at-rest",
         "passive_tls" | "passive" => "passive",
         _ => "other",
@@ -181,6 +193,8 @@ pub fn scope_of_source(source: &str) -> String {
         "binaries"
     } else if s == "keystore" {
         "keystores"
+    } else if s == "firmware" {
+        "firmware"
     } else if s.contains("kms")
         || s.contains("hsm")
         || s.contains("key-vault")

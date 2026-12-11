@@ -442,3 +442,38 @@ fn procurement_covers_fpga_and_custom_silicon() {
         assert!(text.contains(clause), "{class}: {text}");
     }
 }
+
+#[test]
+fn measured_secure_boot_keys_replace_the_assumed_chain_rule() {
+    let engine = Engine::builtin();
+    let mut inv = report("agent-win10-tpm12.json");
+    inv["secureBoot"]["keys"] = json!({
+        "variables": [
+            {"name": "PK", "parsed": true, "certificates": [{"keyAlgorithm": "RSA-2048", "testKey": true}]},
+            {"name": "db", "parsed": true, "certificates": [{"keyAlgorithm": "RSA-2048"}]}
+        ],
+        "testPlatformKey": true, "anchorAlgorithms": ["RSA-2048"],
+        "classicalAnchor": true, "pqcAnchor": false
+    });
+    let dev = from_agent_inventory("e9", "FIN-WS-0143", &inv);
+    let a = engine.assess(&dev, None, today());
+    let hits = rules_hit(&a);
+    assert!(hits.contains(&"secure-boot-test-pk"), "{hits:?}");
+    assert!(
+        hits.contains(&"secure-boot-classical-anchors-measured"),
+        "{hits:?}"
+    );
+    assert!(!hits.contains(&"secure-boot-classical-chain"), "{hits:?}");
+    let m = a
+        .findings
+        .iter()
+        .find(|f| f.rule == "secure-boot-classical-anchors-measured")
+        .unwrap();
+    assert!(m.reason.contains("RSA-2048"), "{}", m.reason);
+    let pk = a
+        .findings
+        .iter()
+        .find(|f| f.rule == "secure-boot-test-pk")
+        .unwrap();
+    assert!(pk.sources.iter().any(|s| s.url.contains("CVE-2024-8105")));
+}
