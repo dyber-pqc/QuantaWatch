@@ -17,7 +17,7 @@ pub struct EmulateArgs {
     /// Only analyze the image and print the products it runs on
     #[arg(long)]
     pub plan: bool,
-    /// QuantaVirt / QEMU installation prefix (default: $QW_QEMU_DIR, then
+    /// QuantaVirt QEMU (or another QEMU) installation prefix (default: $QW_QEMU_DIR, then
     /// /opt/quantavirt/qemu, then qemu-system-* on PATH)
     #[arg(long, value_name = "DIR")]
     pub qemu: Option<PathBuf>,

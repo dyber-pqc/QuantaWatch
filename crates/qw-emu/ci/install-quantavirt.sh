@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a QuantaVirt release package into /opt/quantavirt/qemu, checking
+# Install a QuantaVirt QEMU release package into /opt/quantavirt/qemu, checking
 # its published checksum. Usage: install-quantavirt.sh <tag> <package name>
 # Needs GH_TOKEN for `gh release download`.
 set -eu

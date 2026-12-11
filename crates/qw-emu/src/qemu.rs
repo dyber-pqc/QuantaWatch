@@ -1,7 +1,7 @@
 //! QuantaVirt QEMU: locating an installation and running a machine with its
 //! serial console on a pipe.
 //!
-//! QuantaVirt is Dyber's QEMU build (QEMU 11.1 with post-quantum TLS for
+//! QuantaVirt QEMU is Dyber's QEMU build (QEMU 11.1 with post-quantum TLS for
 //! migration, VNC, NBD and chardevs). Its release package installs under
 //! `/opt/quantavirt/qemu` and carries `qemu-system-x86_64`,
 //! `qemu-system-aarch64` and the EDK II firmware (OVMF / AAVMF) twins boot.
@@ -54,7 +54,7 @@ pub struct QuantaVirt {
 }
 
 impl QuantaVirt {
-    /// `explicit`, then `$QW_QEMU_DIR`, then the QuantaVirt prefix, then a
+    /// `explicit`, then `$QW_QEMU_DIR`, then the QuantaVirt QEMU prefix, then a
     /// `qemu-system-x86_64` on PATH (its `../share/qemu` must hold firmware).
     pub fn locate(explicit: Option<&Path>) -> Result<QuantaVirt> {
         let mut tried = Vec::new();
@@ -115,7 +115,7 @@ impl QuantaVirt {
     }
 
     /// A firmware file from `share/qemu`, decompressing a `.bz2`-less name
-    /// only (QuantaVirt ships them uncompressed).
+    /// only (QuantaVirt QEMU ships them uncompressed).
     pub fn firmware(&self, name: &str) -> Result<PathBuf> {
         for dir in ["share/qemu", "share/quantavirt", "pc-bios"] {
             let p = self.prefix.join(dir).join(name);

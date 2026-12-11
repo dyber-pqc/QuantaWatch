@@ -1,4 +1,4 @@
-//! Embedded-Linux twins: a device's root file system booted on QuantaVirt
+//! Embedded-Linux twins: a device's root file system booted on QuantaVirt QEMU
 //! with a QuantaWatch kernel for its CPU, its own init started, and the
 //! network services it brings up measured with QuantaWatch's TLS and SSH
 //! scanners - what the device actually negotiates, not what its files
@@ -13,10 +13,10 @@
 //! the host through QEMU's monitor and scans it.
 //!
 //! The network is QEMU user networking with `restrict=on`: the device can
-//! reach nothing outside the emulator. Supported CPUs follow QuantaVirt's
+//! reach nothing outside the emulator. Supported CPUs follow QuantaVirt QEMU's
 //! targets: x86-64 (and i386 user space), AArch64 (and 32-bit ARM user
 //! space via the kernel's compat layer). MIPS and PowerPC devices need a
-//! QuantaVirt build with those targets.
+//! QuantaVirt QEMU build with those targets.
 
 use crate::qemu::{self, Arch, QuantaVirt};
 use anyhow::{anyhow, bail, Context, Result};
@@ -101,7 +101,7 @@ pub enum LinuxCpu {
 }
 
 impl LinuxCpu {
-    /// QuantaVirt target, kernel and product suffix.
+    /// QuantaVirt QEMU target, kernel and product suffix.
     pub fn name(self) -> &'static str {
         match self {
             LinuxCpu::X86_64 => "x86_64",
@@ -159,7 +159,7 @@ pub struct ElfArch {
     pub machine: String,
     pub bits: u8,
     pub big_endian: bool,
-    /// The QuantaVirt target that runs it, if any.
+    /// The QuantaVirt QEMU target that runs it, if any.
     pub runs_on: Option<LinuxCpu>,
 }
 
@@ -618,7 +618,7 @@ pub async fn linux_twin(
     let arch = rootfs_arch(r).ok_or_else(|| anyhow!("no ELF programs in {}", r.source))?;
     let Some(target) = arch.runs_on else {
         bail!(
-            "{} programs ({}-bit, {}) need a QuantaVirt build with that target; QuantaVirt runs x86-64, AArch64 and MIPS devices",
+            "{} programs ({}-bit, {}) need a QuantaVirt QEMU build with that target; QuantaVirt QEMU runs x86-64, AArch64 and MIPS devices",
             arch.machine,
             arch.bits,
             if arch.big_endian { "big-endian" } else { "little-endian" }
