@@ -89,6 +89,52 @@ fn lzma_section(payload: &[u8]) -> Vec<u8> {
     s
 }
 
+/// An EFI section of `ty` around `body`, padded to 4 bytes.
+fn section(ty: u8, body: &[u8]) -> Vec<u8> {
+    let mut s = ((4 + body.len()) as u32).to_le_bytes()[..3].to_vec();
+    s.push(ty);
+    s.extend(body);
+    while !s.len().is_multiple_of(4) {
+        s.push(0);
+    }
+    s
+}
+
+/// EFI_SECTION_COMPRESSION (standard) holding `payload` as an EFI 1.1 or
+/// Tiano stream.
+fn compression_section(payload: &[u8], v: tiano::Variant) -> Vec<u8> {
+    let mut body = (payload.len() as u32).to_le_bytes().to_vec();
+    body.push(1);
+    body.extend(tiano::literal_stream(payload, v));
+    let mut s = ((4 + body.len()) as u32).to_le_bytes()[..3].to_vec();
+    s.push(0x01);
+    s.extend(body);
+    s
+}
+
+/// A GUID-defined section with an EDK II encoding GUID around `packed`.
+fn guided_section(guid: &Guid, packed: &[u8]) -> Vec<u8> {
+    let data_off = 4 + 16 + 4;
+    let mut s = ((data_off + packed.len()) as u32).to_le_bytes()[..3].to_vec();
+    s.push(0x02);
+    s.extend(guid);
+    s.extend((data_off as u16).to_le_bytes());
+    s.extend(1u16.to_le_bytes());
+    s.extend(packed);
+    s
+}
+
+/// An EDK II Brotli section payload: sizes header, then the stream.
+fn brotli_payload(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = (data.len() as u64).to_le_bytes().to_vec();
+    out.extend(0x1000u64.to_le_bytes());
+    let mut w = brotli::CompressorWriter::new(Vec::new(), 4096, 9, 22);
+    w.write_all(data).unwrap();
+    out.extend(w.into_inner());
+    out
+}
+
 /// A certs-plus-signer SignedData ContentInfo (Authenticode-shaped).
 fn signed_data(c: &[u8]) -> Vec<u8> {
     let oid = |s: &str| der_wrap(TAG_OID, &oid_from_dotted(s).unwrap());
@@ -249,6 +295,62 @@ fn lzma_section_with_a_signed_efi_driver_and_nested_signature_list() {
 }
 
 #[test]
+fn brotli_section_holding_a_tiano_compression_section_with_a_signed_driver() {
+    let signer = cert("Example Platforms Tiano Driver Signing");
+    let anchor = cert("Example Platforms db CA 2026");
+    let pe_img = pe::build(11, Some(&signed_data(&signer.der)));
+    // What a driver file's compression section holds: PE32 and RAW sections.
+    let mut chain = section(0x10, &pe_img);
+    chain.extend(section(0x19, &esl_x509(&anchor.der)));
+    let inner = compression_section(&chain, tiano::Variant::Tiano);
+    let mut image = vec![0xffu8; 1024];
+    image.extend(guided_section(
+        &efi::SECTION_BROTLI,
+        &brotli_payload(&inner),
+    ));
+    image.extend(vec![0xffu8; 1024]);
+
+    let r = analyze("aptio.rom", &image, LIMITS);
+    assert_eq!(r.unpacked_regions, 2, "{:?}", r.opaque);
+    assert!(r.opaque.is_empty(), "{:?}", r.opaque);
+    assert_eq!(r.signed_images, 1);
+    let f = findings(&r);
+    let sig = by_title(&f, "Authenticode");
+    assert_eq!(sig.len(), 1);
+    let path = &sig[0].asset.location.path;
+    assert!(
+        path.contains("brotli-section") && path.contains("compression-section"),
+        "{path}"
+    );
+    assert_eq!(by_title(&f, "db CA 2026").len(), 1);
+}
+
+#[test]
+fn efi_compression_and_tiano_guided_sections_are_unpacked() {
+    let c = cert("Example Platforms Option ROM Signing");
+    let pe_img = pe::build(11, Some(&signed_data(&c.der)));
+    let chain = section(0x10, &pe_img);
+    let mut image = vec![0u8; 64];
+    image.extend(compression_section(&chain, tiano::Variant::Efi));
+    image.extend(guided_section(
+        &efi::SECTION_TIANO,
+        &tiano::literal_stream(&section(0x19, &esl_sha256(3)), tiano::Variant::Tiano),
+    ));
+    let r = analyze("option.rom", &image, LIMITS);
+    assert_eq!(r.unpacked_regions, 2, "{:?}", r.opaque);
+    assert_eq!(r.signed_images, 1);
+    assert_eq!(r.hash_entries.values().sum::<usize>(), 3);
+
+    // Damaged code tables: counted as not unpacked, not mis-read. (Section
+    // header 4 + 5 bytes, stream header 8, block size 2 bytes.)
+    let mut bad = compression_section(&chain, tiano::Variant::Tiano);
+    bad[19..24].fill(0xff);
+    let r = analyze("bad.rom", &bad, LIMITS);
+    assert_eq!(r.signed_images, 0);
+    assert_eq!(r.opaque.get("compression-section"), Some(&1));
+}
+
+#[test]
 fn fit_signatures_keys_and_weak_hashes() {
     use super::fdt::build::{dtb, Node};
     let fit = Node::new("")
@@ -290,6 +392,50 @@ fn fit_signatures_keys_and_weak_hashes() {
     let h = by_title(&f, "FIT image hash uses SHA-1");
     assert_eq!(h.len(), 1);
     assert_eq!(h[0].pqc_status, PqcStatus::ClassicalWeak);
+}
+
+#[test]
+fn squashfs_rootfs_files_are_analyzed_with_their_paths() {
+    let c = cert("router.example.com");
+    let mut lib = b"\x7fELF\x02\x01\x01\0".to_vec();
+    lib.extend([0u8; 56]);
+    lib.extend(b"\0\0OpenSSL 1.1.1k  25 Mar 2021\0");
+    let fs = squashfs::build_test_image(&[
+        (
+            "etc/ssl/private/uhttpd.key",
+            Some(c.key_pem.as_bytes()),
+            None,
+        ),
+        ("etc/ssl/certs/uhttpd.der", Some(&c.der), None),
+        ("usr/lib/libcrypto.so.1.1", Some(&lib), None),
+        ("usr/lib/libcrypto.so", None, Some("libcrypto.so.1.1")),
+    ]);
+    // A router image: a kernel blob, then the root file system.
+    let mut image = vec![0x5au8; 8192];
+    image.extend(&fs);
+    let r = analyze("router.bin", &image, LIMITS);
+    assert!(r.formats.contains("squashfs"));
+    assert!(r.opaque.is_empty(), "{:?}", r.opaque);
+    let f = findings(&r);
+    let pk = by_title(&f, "Private key embedded in firmware");
+    assert_eq!(
+        pk.len(),
+        1,
+        "{:#?}",
+        f.iter().map(|x| &x.title).collect::<Vec<_>>()
+    );
+    assert!(
+        pk[0]
+            .asset
+            .location
+            .path
+            .contains("squashfs/etc/ssl/private/uhttpd.key"),
+        "{}",
+        pk[0].asset.location.path
+    );
+    assert_eq!(by_title(&f, "router.example.com").len(), 1);
+    assert!(f.iter().any(|x| x.title.contains("OpenSSL")
+        && x.asset.location.path.contains("usr/lib/libcrypto.so.1.1")));
 }
 
 #[test]

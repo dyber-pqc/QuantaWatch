@@ -18,18 +18,24 @@
 //!   PE/ELF found, plus OpenSSL build markers for EDK II CryptoPkg builds,
 //!   which carry no version string.
 //!
-//! LZMA (incl. the x86 BCJ variant), xz and gzip regions are unpacked,
-//! recursively and within a byte budget. EFI standard (Tiano) and Brotli
-//! sections and squashfs file systems are reported as not unpacked.
+//! Packed regions are unpacked recursively, within a byte budget: UEFI
+//! sections compressed with LZMA (incl. the x86 BCJ variant), EFI 1.1 /
+//! Tiano or Brotli, xz and gzip streams, cpio archives and SquashFS 4.0 file
+//! systems (gzip, xz, LZMA, zstd), whose files keep their paths. LZO and LZ4
+//! SquashFS images and vendor-modified SquashFS 3.x are reported as not
+//! unpacked.
 //! Nothing is executed and nothing is verified cryptographically: this is an
 //! inventory of what the firmware *uses*.
 
 pub mod efi;
 pub mod fdt;
+pub mod ffs;
 pub mod lzma;
 pub mod pe;
 pub mod pkcs7;
 pub mod secure_boot;
+pub mod squashfs;
+pub mod tiano;
 
 #[cfg(test)]
 mod tests;
@@ -135,6 +141,10 @@ pub struct FirmwareReport {
     /// Packed regions that were not unpacked, by kind.
     pub opaque: BTreeMap<String, usize>,
     pub notes: Vec<String>,
+    /// Raw signature-database contents (concatenated EFI_SIGNATURE_LISTs) of
+    /// each named Secure Boot variable the image carries (live copies only):
+    /// what an emulated twin of the platform enrolls.
+    pub secure_boot_data: BTreeMap<String, Vec<u8>>,
 }
 
 impl FirmwareReport {
@@ -395,8 +405,18 @@ impl Analyzer {
                 None => "secure-boot:signature-list".to_string(),
             };
             let loc = name_at(list.offset);
-            if var.is_some() {
+            if let Some(v) = var {
                 self.report.formats.insert("uefi-secure-boot-keys".into());
+                let d = self
+                    .report
+                    .secure_boot_data
+                    .entry(v.to_string())
+                    .or_default();
+                let raw = &b[list.offset..list.offset + list.size];
+                // The same store can be seen again from an unpacked copy.
+                if memchr::memmem::find(d, raw).is_none() {
+                    d.extend_from_slice(raw);
+                }
             }
             for e in &list.entries {
                 match e.sig_type {
@@ -579,15 +599,59 @@ impl Analyzer {
                 break;
             }
         }
+        // SquashFS root file systems: files are analyzed with their paths.
         for o in memchr::memmem::find_iter(b, b"hsqs") {
-            if b.get(o + 28..o + 30).is_some_and(|v| v == [4, 0]) {
-                self.report.formats.insert("squashfs".into());
-                *self.report.opaque.entry("squashfs".into()).or_default() += 1;
+            if !squashfs::is_v4(&b[o..]) {
+                continue;
             }
+            self.report.formats.insert("squashfs".into());
+            let cap = self.budget_left().min(usize::MAX as u64) as usize;
+            let Some(img) = squashfs::read(&b[o..], cap) else {
+                *self.report.opaque.entry("squashfs".into()).or_default() += 1;
+                continue;
+            };
+            let base = format!("{}!squashfs", at(loc, o));
+            if let Some(why) = &img.truncated {
+                self.report.notes.push(format!(
+                    "SquashFS ({}) at {base} read in part: {why}.",
+                    img.compression
+                ));
+                if img.entries.is_empty() {
+                    *self.report.opaque.entry("squashfs".into()).or_default() += 1;
+                    continue;
+                }
+            }
+            let mut all = Vec::new();
+            let mut files = Vec::new();
+            for e in &img.entries {
+                if let squashfs::Kind::File(d) = &e.kind {
+                    files.push((all.len(), all.len() + d.len(), e.path.clone()));
+                    all.extend_from_slice(d);
+                }
+            }
+            for (s, e, name) in &files {
+                inspect::inspect(
+                    &format!("{base}/{name}"),
+                    &all[*s..*e],
+                    &mut self.report.libs,
+                );
+            }
+            self.child_files(&all, &base, depth, &files);
         }
     }
 
     fn child(&mut self, data: &[u8], loc: &str, depth: usize) {
+        self.child_files(data, loc, depth, &[]);
+    }
+
+    /// Analyze an unpacked region; `files` names byte ranges within it.
+    fn child_files(
+        &mut self,
+        data: &[u8],
+        loc: &str,
+        depth: usize,
+        files: &[(usize, usize, String)],
+    ) {
         if !self.seen.insert(digest32(data)) {
             return;
         }
@@ -600,7 +664,7 @@ impl Analyzer {
         }
         self.report.unpacked_regions += 1;
         self.report.unpacked_bytes += data.len() as u64;
-        self.blob(data, loc, depth + 1, &[]);
+        self.blob(data, loc, depth + 1, files);
     }
 
     fn cert(&mut self, cert_der: &[u8], role: Option<&str>, loc: &str) {

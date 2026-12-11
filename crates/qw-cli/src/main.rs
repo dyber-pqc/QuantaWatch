@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 mod assurance;
+mod emulate;
 mod migration;
 mod pin;
 mod tee;
@@ -359,6 +360,11 @@ enum Commands {
     /// FIPS 140 / Common Criteria / EUCC validation status of a crypto
     /// library, module or HSM (offline snapshot; --online re-checks NIST).
     Assurance(assurance::AssuranceArgs),
+    /// Run a firmware image on the emulated product it comes from (a UEFI
+    /// platform twin with the image's Secure Boot keys and DXE drivers, or
+    /// an embedded-Linux device twin) on QuantaVirt QEMU, and measure what
+    /// it does with cryptography
+    Emulate(emulate::EmulateArgs),
     /// Show version and build info
     Version,
 }
@@ -2012,6 +2018,12 @@ async fn async_main() -> Result<()> {
         } => hardware_assess(&reports, rules, catalog, in_service, &format)?,
         Commands::Migration { action } => migration::run(action).await?,
         Commands::TpmCa { action } => tpm_ca::run(action)?,
+        Commands::Emulate(args) => {
+            let code = emulate::run(args).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Commands::Assurance(args) => {
             let code = assurance::run(args).await?;
             if code != 0 {

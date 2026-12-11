@@ -1,0 +1,25 @@
+[package]
+name = "qw-emu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Firmware emulation for QuantaWatch: virtual twins of UEFI platforms and embedded-Linux devices on QuantaVirt QEMU (Secure Boot policy probing, DXE driver protocol tracing, live TLS/SSH measurement)"
+include = ["src/**", "harness/prebuilt/*.efi", "Cargo.toml", "README.md"]
+
+[dependencies]
+qw-scanner = { path = "../qw-scanner", version = "0.1" }
+qw-crypto = { path = "../qw-crypto", version = "0.1" }
+aws-lc-rs = "1"
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+x509-parser = "0.16"

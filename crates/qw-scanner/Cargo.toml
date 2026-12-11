@@ -32,8 +32,10 @@ flate2 = "1"
 ruzstd = "0.8"
 object = { version = "0.37", default-features = false, features = ["read", "std"] }
 memchr = "2"
-# Firmware images: LZMA (UEFI sections) and xz (embedded Linux) - pure Rust.
+# Firmware images: LZMA (UEFI sections) and xz (embedded Linux), Brotli
+# (EDK II Brotli sections) - pure Rust.
 lzma-rs = "0.3"
+brotli-decompressor = "6"
 sha2 = "0.10"
 base64 = "0.22"
 # Model-signature verification (Sigstore / OpenSSF model-signing bundles).
@@ -68,3 +70,5 @@ tokio = { workspace = true, features = ["test-util", "macros"] }
 tempfile = "3"
 # Self-signed cert for the interop-canary loopback test.
 rcgen = "0.13"
+# Brotli fixtures for the firmware section tests.
+brotli = "9"

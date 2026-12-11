@@ -1,0 +1,28 @@
+# The in-guest harness QuantaWatch boots inside an emulated UEFI machine.
+# Built for x86_64-unknown-uefi and aarch64-unknown-uefi (see build.sh); the
+# binaries in prebuilt/ are what qw-emu embeds, and CI checks they match.
+[package]
+name = "qw-harness"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "qw-harness"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

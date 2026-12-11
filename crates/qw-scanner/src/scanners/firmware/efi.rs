@@ -5,7 +5,7 @@
 //! 32.2.4 `WIN_CERTIFICATE`, 8.2 variable services) and the PI Specification
 //! (volume 3: firmware volumes, files and sections).
 
-use super::lzma;
+use super::{lzma, tiano};
 
 pub type Guid = [u8; 16];
 
@@ -506,8 +506,35 @@ fn section_size(b: &[u8], hdr: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// Section types defined by PI volume 3 (EFI_SECTION_*).
+fn known_section_type(t: u8) -> bool {
+    matches!(t, 0x01..=0x03 | 0x10..=0x19 | 0x1b | 0x1c)
+}
+
+/// Whether `b` is a run of EFI sections (each 4-byte aligned) that ends at
+/// the end of `b`: what a compression or GUID-defined section unpacks to.
+pub fn is_section_chain(b: &[u8]) -> bool {
+    let mut o = 0usize;
+    let mut n = 0;
+    while o + 4 <= b.len() {
+        let Some((size, _)) = section_size(b, o) else {
+            return false;
+        };
+        if size < 4 || !known_section_type(b[o + 3]) {
+            return false;
+        }
+        o = match o.checked_add(size) {
+            Some(e) if e <= b.len() => (e + 3) & !3,
+            _ => return false,
+        };
+        n += 1;
+    }
+    n > 0 && o >= b.len()
+}
+
 /// GUID-defined sections (LZMA, LZMA+x86, Tiano, Brotli), found by their
-/// GUID and validated against their header and size fields.
+/// GUID, and EFI_SECTION_COMPRESSION sections (EFI 1.1 or Tiano), found by
+/// their header; all validated against their header and size fields.
 pub fn find_sections(b: &[u8]) -> Vec<SectionRef> {
     let mut out = Vec::new();
     for (guid, kind) in [
@@ -547,11 +574,60 @@ pub fn find_sections(b: &[u8]) -> Vec<SectionRef> {
             }
         }
     }
+    out.extend(find_compression_sections(b));
     out.sort_by_key(|e| e.offset);
     out
 }
 
-/// Unpack a section's payload (LZMA kinds only), capped at `cap` bytes.
+/// EFI_SECTION_COMPRESSION with CompressionType 1 (standard): common header
+/// (4, or 8 when large), UncompressedLength u32, CompressionType u8, then an
+/// EFI 1.1 / Tiano stream whose own header must agree (OrigSize equal to
+/// UncompressedLength, CompSize filling the section up to alignment).
+/// Type 0 (not compressed) needs no unpacking: its sections are in place.
+fn find_compression_sections(b: &[u8]) -> Vec<SectionRef> {
+    let mut out = Vec::new();
+    if b.len() < 17 {
+        return out;
+    }
+    for hdr in 0..b.len() - 17 {
+        if b[hdr + 3] != 0x01 {
+            continue;
+        }
+        let Some((size, e)) = section_size(b, hdr) else {
+            continue;
+        };
+        let body = hdr + 4 + e;
+        if b.get(body + 4) != Some(&1) {
+            continue;
+        }
+        let Some(uncompressed) = u32_at(b, body) else {
+            continue;
+        };
+        let stream = body + 5;
+        let Some((comp, orig)) = b.get(stream..).and_then(tiano::header) else {
+            continue;
+        };
+        let end = stream + 8 + comp;
+        if orig != uncompressed as usize
+            || orig == 0
+            || comp == 0
+            || hdr + size < end
+            || hdr + size > end + 7
+            || hdr + size > b.len()
+        {
+            continue;
+        }
+        out.push(SectionRef {
+            offset: hdr,
+            kind: "compression-section",
+            payload: stream..end,
+        });
+    }
+    out
+}
+
+/// Unpack a section's payload, capped at `cap` bytes. `None` when it does
+/// not decode.
 pub fn unpack_section(b: &[u8], s: &SectionRef, cap: usize) -> Option<Vec<u8>> {
     let payload = &b[s.payload.clone()];
     match s.kind {
@@ -560,6 +636,9 @@ pub fn unpack_section(b: &[u8], s: &SectionRef, cap: usize) -> Option<Vec<u8>> {
             lzma::x86_bcj_decode(&mut d);
             d
         }),
+        "tiano-section" => tiano::decompress(payload, tiano::Variant::Tiano, cap),
+        "compression-section" => tiano::decompress_any(payload, cap).map(|(_, d)| d),
+        "brotli-section" => lzma::decompress_edk2_brotli(payload, cap),
         _ => None,
     }
 }

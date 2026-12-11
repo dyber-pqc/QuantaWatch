@@ -18,7 +18,10 @@ members = [
     "crates/qw-tee",
     "crates/qw-hardware",
     "crates/qw-assurance",
+    "crates/qw-emu",
 ]
+# The in-guest emulation harness builds for UEFI targets on its own.
+exclude = ["crates/qw-emu/harness"]
 
 [workspace.package]
 version = "0.1.18"

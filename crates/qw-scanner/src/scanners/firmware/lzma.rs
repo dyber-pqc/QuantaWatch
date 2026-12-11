@@ -1,6 +1,7 @@
 //! Decompressors for packed firmware regions, each bounded by an output cap:
 //! LZMA "alone" streams (EDK II LZMA sections), xz and gzip (embedded Linux),
-//! and the x86 BCJ filter EDK II applies before LZMA (`LzmaF86`).
+//! Brotli (EDK II Brotli sections), and the x86 BCJ filter EDK II applies
+//! before LZMA (`LzmaF86`). EFI 1.1 / Tiano decompression is in `tiano`.
 
 use std::io::{self, Read, Write};
 
@@ -21,6 +22,22 @@ impl Write for Capped {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Decompress an EDK II Brotli section payload: decoded size (u64 LE) and
+/// scratch size (u64 LE), then a Brotli stream that must decode to exactly
+/// the declared size.
+pub fn decompress_edk2_brotli(data: &[u8], cap: usize) -> Option<Vec<u8>> {
+    let size = u64::from_le_bytes(data.get(..8)?.try_into().ok()?);
+    if size > cap as u64 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(size as usize);
+    brotli_decompressor::Decompressor::new(data.get(16..)?, 4096)
+        .take(size + 1)
+        .read_to_end(&mut out)
+        .ok()?;
+    (out.len() as u64 == size).then_some(out)
 }
 
 /// Decompress an LZMA "alone" stream (5-byte properties, 8-byte size).

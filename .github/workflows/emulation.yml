@@ -1,0 +1,182 @@
+name: Firmware emulation
+
+# Boots QuantaWatch's emulated products on QuantaVirt QEMU against real,
+# openly licensed firmware and devices:
+#   - a UEFI Secure Boot twin enrolled with the distribution's Microsoft-key
+#     OVMF variable store, judging the distribution's signed shim and GRUB;
+#   - DXE driver emulation of the OVMF firmware's own drivers;
+#   - embedded-Linux twins (x86-64 and AArch64) of a device root file system
+#     with HTTPS and SSH servers, measured with the TLS and SSH scanners.
+# Also rebuilds the UEFI probe harness and checks it matches the binaries
+# the crate ships, and builds the emulation kernels.
+
+on:
+  push:
+    branches: [main, firmware-emulation]
+    paths:
+      - "crates/qw-emu/**"
+      - "crates/qw-scanner/src/scanners/firmware/**"
+      - "crates/qw-cli/src/emulate.rs"
+      - ".github/workflows/emulation.yml"
+  pull_request:
+    paths:
+      - "crates/qw-emu/**"
+      - "crates/qw-scanner/src/scanners/firmware/**"
+      - ".github/workflows/emulation.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QUANTAVIRT_TAG: quantavirt-v11.1.4-2
+  QUANTAVIRT_PKG: quantavirt-qemu-11.1.4-b356f75d6e47-ubuntu24.04-x86_64
+
+jobs:
+  harness:
+    name: Probe harness is reproducible
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.93.0
+        with:
+          targets: x86_64-unknown-uefi,aarch64-unknown-uefi
+      - name: Rebuild and compare with the shipped binaries
+        working-directory: crates/qw-emu/harness
+        run: |
+          cp prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
+          cp prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
+          sh build.sh
+          sha256sum prebuilt/*.efi /tmp/*.efi
+          cmp prebuilt/qw-harness-x86_64.efi /tmp/x86_64.efi
+          cmp prebuilt/qw-harness-aarch64.efi /tmp/aarch64.efi
+
+  kernels:
+    name: Emulation kernel (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v5
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: out/quantawatch-emu-kernel-${{ matrix.arch }}
+          key: emu-kernel-${{ matrix.arch }}-${{ hashFiles('crates/qw-emu/kernel/**') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential flex bison bc libelf-dev gcc-aarch64-linux-gnu >/dev/null
+          crates/qw-emu/kernel/build.sh ${{ matrix.arch }} out/quantawatch-emu-kernel-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: emu-kernel-${{ matrix.arch }}
+          path: out/quantawatch-emu-kernel-${{ matrix.arch }}
+
+  twins:
+    name: Twins on QuantaVirt
+    runs-on: ubuntu-24.04
+    needs: kernels
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/
+          key: emu-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: emu-cargo-
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install QuantaVirt and test firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libglib2.0-0t64 libpixman-1-0 libfdt1 zlib1g libzstd1 \
+            libseccomp2 libslirp0 librbd1 libtasn1-6 libgmp10 \
+            ovmf qemu-efi-aarch64 shim-signed grub-efi-amd64-signed squashfs-tools jq >/dev/null
+          gh release download "$QUANTAVIRT_TAG" -R dyber-pqc/qemu -p "$QUANTAVIRT_PKG.tar.xz" -p "$QUANTAVIRT_PKG.tar.xz.sha256" -D /tmp/qv
+          (cd /tmp/qv && sha256sum -c "$QUANTAVIRT_PKG.tar.xz.sha256")
+          sudo mkdir -p /opt/quantavirt/qemu
+          sudo tar -xJf "/tmp/qv/$QUANTAVIRT_PKG.tar.xz" -C /opt/quantavirt/qemu
+          /opt/quantavirt/qemu/bin/qemu-system-x86_64 --version
+          ls /opt/quantavirt/qemu/share/qemu/ /usr/share/OVMF/ /usr/share/AAVMF/
+          ls /usr/lib/shim/ /usr/lib/grub/x86_64-efi-signed/
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: emu-kernel-*
+          merge-multiple: true
+          path: kernels
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Device root file systems
+        run: |
+          crates/qw-emu/ci/device-rootfs.sh amd64 xz fixtures/device-x86_64.sqfs
+          crates/qw-emu/ci/device-rootfs.sh arm64 zstd fixtures/device-aarch64.sqfs
+          unsquashfs -s fixtures/device-x86_64.sqfs | head -5
+
+      - name: Build qw
+        run: cargo build --release -p qw-cli
+
+      - name: Unit tests (emulation crate)
+        run: cargo test --release -p qw-emu
+
+      - name: Secure Boot twin (x86-64, Microsoft-key variable store)
+        run: |
+          shim=$(ls /usr/lib/shim/shimx64.efi.signed* | head -1)
+          ./target/release/qw emulate /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
+            --candidate "$shim" --candidate /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed \
+            -o reports/secure-boot-x86_64.json
+          jq -e '.secureBoot.secureBootActive == true and .secureBoot.enforcing == true' reports/secure-boot-x86_64.json
+          # Signed by the Microsoft UEFI CA in db: admitted. GRUB is signed by
+          # the distribution's key, which db does not hold: rejected.
+          jq -e '[.secureBoot.results[] | select(.kind == "candidate") | .admitted] == [true, false]' reports/secure-boot-x86_64.json
+
+      - name: Secure Boot twin (AArch64)
+        run: |
+          ./target/release/qw emulate /usr/share/AAVMF/AAVMF_VARS.ms.fd --arch aarch64 \
+            -o reports/secure-boot-aarch64.json
+          jq -e '.secureBoot.firmware != null' reports/secure-boot-aarch64.json
+
+      - name: Driver emulation (OVMF's DXE drivers)
+        run: |
+          ./target/release/qw emulate /usr/share/OVMF/OVMF_CODE_4M.fd --no-secure-boot \
+            --max-drivers 150 -o reports/drivers-x86_64.json
+          jq -e '[.drivers.drivers[] | select(.outcome == "returned")] | length >= 20' reports/drivers-x86_64.json
+          jq -e '[.drivers.drivers[].calls[]] | length >= 50' reports/drivers-x86_64.json
+
+      - name: Linux twin (x86-64 device)
+        run: |
+          ./target/release/qw emulate fixtures/device-x86_64.sqfs \
+            --kernel kernels/quantawatch-emu-kernel-x86_64 -o reports/linux-x86_64.json
+          jq -e '.linux[0].booted == true' reports/linux-x86_64.json
+          jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls" and .findings > 0)] | length == 1' reports/linux-x86_64.json
+          jq -e '[.linux[0].services[] | select(.port == 22 and .protocol == "ssh")] | length == 1' reports/linux-x86_64.json
+
+      - name: Linux twin (AArch64 device)
+        run: |
+          ./target/release/qw emulate fixtures/device-aarch64.sqfs --settle 120 \
+            --kernel kernels/quantawatch-emu-kernel-aarch64 -o reports/linux-aarch64.json
+          jq -e '.linux[0].booted == true' reports/linux-aarch64.json
+          jq -e '[.linux[0].services[] | select(.port == 443 and .protocol == "tls" and .findings > 0)] | length == 1' reports/linux-aarch64.json
+
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulation-reports
+          path: reports/
