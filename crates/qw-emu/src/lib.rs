@@ -107,6 +107,9 @@ pub struct Plan {
     pub products: Vec<Product>,
     pub uefi_drivers: usize,
     pub secure_boot_variables: Vec<String>,
+    /// Firmware files holding signature lists (default keys stored as
+    /// files, as Phoenix, Insyde and AMI do), with the role they fill.
+    pub key_files: Vec<String>,
     pub rootfs: Vec<String>,
     /// Why parts of the image cannot run here.
     pub unsupported: Vec<String>,
@@ -122,6 +125,47 @@ pub struct Analysis {
 
 pub const UNPACK_CAP: usize = 512 << 20;
 
+/// The Secure Boot variable a signature-list file holds defaults for: by
+/// AMI's file GUIDs, then by the file's name.
+pub fn key_file_role(f: &ffs::FfsFile) -> Option<&'static str> {
+    match f.guid.to_ascii_lowercase().as_str() {
+        "cc0f8a3f-3dea-4376-9679-5426ba0a907e" => return Some("PK"),
+        "9fe7de69-0aea-470a-b50a-139813649189" => return Some("KEK"),
+        "fbf95065-427f-47b3-8077-d13c60710998" => return Some("db"),
+        "9d7a05e9-f740-44c3-858b-75586a8f9c8e" => return Some("dbx"),
+        _ => {}
+    }
+    let n: String = f
+        .name
+        .as_deref()?
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if n.contains("dbx") || n.contains("forbidden") || n.contains("revok") {
+        Some("dbx")
+    } else if n.contains("kek") || n.contains("keyexchange") {
+        Some("KEK")
+    } else if n.contains("dbt") || n.contains("dbr") {
+        None
+    } else if n.starts_with("pk")
+        || n.ends_with("pk")
+        || n.contains("pkdefault")
+        || n.contains("platformkey")
+    {
+        Some("PK")
+    } else if n.starts_with("db")
+        || n.ends_with("db")
+        || n.contains("dbdefault")
+        || n.contains("signaturedb")
+        || n.contains("authorized")
+    {
+        Some("db")
+    } else {
+        None
+    }
+}
+
 /// `arch` overrides the UEFI architecture read from the image (a variable
 /// store alone does not say which CPU its platform has).
 pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
@@ -133,7 +177,27 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
             max_depth: 8,
         },
     );
+    let mut report = report;
     let files = ffs::files(image, UNPACK_CAP);
+    let mut key_files = Vec::new();
+    for f in files.iter().filter(|f| f.signature_lists.is_some()) {
+        let role = key_file_role(f);
+        key_files.push(format!(
+            "{} ({}): {}",
+            f.guid,
+            f.name.as_deref().unwrap_or("unnamed"),
+            role.unwrap_or("role unknown")
+        ));
+        if let (Some(role), Some(data)) = (role, &f.signature_lists) {
+            let live = role.to_string();
+            let default = format!("{role}Default");
+            if !report.secure_boot_data.contains_key(&live)
+                && !report.secure_boot_data.contains_key(&default)
+            {
+                report.secure_boot_data.insert(default, data.clone());
+            }
+        }
+    }
     let mut uefi_arch = uefi::image_arch(&files);
     let mut unsupported = Vec::new();
     if arch.is_some() && (uefi_arch.is_some() || !report.secure_boot_data.is_empty()) {
@@ -186,6 +250,7 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
             products,
             uefi_drivers: drivers,
             secure_boot_variables: report.secure_boot_data.keys().cloned().collect(),
+            key_files,
             rootfs: rootfs_desc,
             unsupported,
         },
@@ -665,6 +730,29 @@ pub fn findings(artifact: &str, sha256: &str, e: &Emulation) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_files_get_their_roles() {
+        let f = |guid: &str, name: Option<&str>| ffs::FfsFile {
+            guid: guid.into(),
+            file_type: 0x01,
+            name: name.map(String::from),
+            pe: None,
+            signature_lists: Some(vec![1]),
+        };
+        let z = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(
+            key_file_role(&f("FBF95065-427F-47B3-8077-D13C60710998", None)),
+            Some("db")
+        );
+        assert_eq!(key_file_role(&f(z, Some("PkDefault"))), Some("PK"));
+        assert_eq!(key_file_role(&f(z, Some("KEK_Default"))), Some("KEK"));
+        assert_eq!(key_file_role(&f(z, Some("DefaultDbx"))), Some("dbx"));
+        assert_eq!(key_file_role(&f(z, Some("SecureBootDb"))), Some("db"));
+        assert_eq!(key_file_role(&f(z, Some("dbtDefault"))), None);
+        assert_eq!(key_file_role(&f(z, Some("Logo"))), None);
+        assert_eq!(key_file_role(&f(z, None)), None);
+    }
 
     #[test]
     fn variable_store_alone_plans_an_x86_uefi_twin() {

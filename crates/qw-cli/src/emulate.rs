@@ -196,6 +196,9 @@ fn print_plan(p: &qw_emu::Plan) {
             p.secure_boot_variables.join(", ")
         );
     }
+    for k in &p.key_files {
+        println!("  Key file: {k}");
+    }
     for r in &p.rootfs {
         println!("  Root file system: {r}");
     }

@@ -832,6 +832,7 @@ pub fn emulate_drivers(
             break;
         }
         boots += 1;
+        let first = next;
         let mut files_out = vec![(
             format!("EFI/BOOT/{}", o.arch.boot_file()),
             harness(o.arch).to_vec(),
@@ -867,6 +868,7 @@ pub fn emulate_drivers(
         }
         let mut current: Option<usize> = None;
         let mut done = false;
+        let mut refused: Option<usize> = None;
         for l in run.lines.iter().filter_map(|l| qwh(l)) {
             if l == "DONE" {
                 done = true;
@@ -889,6 +891,15 @@ pub fn emulate_drivers(
                 }
                 "LOAD" => {
                     let s = u64::from_str_radix(arg, 16).unwrap_or(u64::MAX);
+                    if i > first && (s == EFI_ACCESS_DENIED || s == EFI_SECURITY_VIOLATION) {
+                        // An earlier driver in this boot changed how the
+                        // platform judges images (its own image verifier,
+                        // its own variable services): run the rest on a
+                        // fresh machine.
+                        r.outcome = "not-run".into();
+                        refused = Some(i);
+                        break;
+                    }
                     r.load = Some(status_name(s));
                     if s != 0 {
                         r.outcome = "not-loaded".into();
@@ -923,6 +934,14 @@ pub fn emulate_drivers(
                 }
                 _ => {}
             }
+        }
+        if let Some(i) = refused {
+            notes.push(format!(
+                "After {} ran, the platform refused to load further images; the twin restarted from {}.",
+                runs[i - 1].name, runs[i].name
+            ));
+            next = i;
+            continue;
         }
         if done {
             break;
@@ -986,6 +1005,7 @@ mod tests {
             file_type: 0x07,
             name: Some(name.into()),
             pe: Some(pe.clone()),
+            signature_lists: None,
         };
         let files = vec![
             file("11111111-1111-1111-1111-111111111111", "PcRtc"),

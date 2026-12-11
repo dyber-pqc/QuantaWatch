@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it with what listened. A daemon that needs the vendor's hardware and does
   not start is reported as not started, and broken or deprecated algorithms
   in its configuration are findings whether or not it ran.
+- Default Secure Boot keys stored as firmware files (raw signature lists,
+  as Phoenix, Insyde and AMI firmware keep them) are found and enrolled in
+  the Secure Boot twin as PK / KEK / db / dbx defaults; the plan lists them.
+
+### Fixed
+- Driver emulation restarts the twin when a driver changes how the platform
+  judges images (its own image verifier or variable services), instead of
+  reporting every later driver as refused.
 
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.

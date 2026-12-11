@@ -13,6 +13,8 @@ on:
     branches: [main, mips-emulation]
     paths:
       - ".github/workflows/case-study.yml"
+      - "crates/qw-emu/**"
+      - "crates/qw-scanner/src/scanners/firmware/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -75,6 +77,7 @@ jobs:
       - name: Emulation plan
         run: |
           ./target/release/qw emulate fw/firmware.bin --plan --json | tee reports/plan.json
+          ./target/release/qw emulate fw/firmware.bin --plan
 
       - name: Secure Boot twin with the image's keys and verifier
         run: |

@@ -38,6 +38,45 @@ pub struct FfsFile {
     pub name: Option<String>,
     /// PE32 section (an executable image), when present.
     pub pe: Option<Vec<u8>>,
+    /// The file's data (a RAW file, or a RAW section) when it is wholly
+    /// EFI_SIGNATURE_LISTs: default Secure Boot keys stored as files.
+    pub signature_lists: Option<Vec<u8>>,
+}
+
+const SIGNATURE_TYPES: [&str; 6] = [
+    "a5c059a1-94e4-4aa7-87b5-ab155c2bf072", // X509
+    "c1c41626-504c-4092-aca9-41f936934328", // SHA256
+    "3c5766e8-269c-4e34-aa14-ed776e85b3b6", // RSA2048
+    "3bd2a492-96c0-4079-b420-fcf98ef103ed", // X509_SHA256
+    "7076876e-80c2-4ee6-aad2-28b349a6865b", // X509_SHA384
+    "446dbf63-2502-4cda-bcfa-2465d2b0fe9d", // X509_SHA512
+];
+
+/// `b` is one or more EFI_SIGNATURE_LISTs (trailing erased bytes allowed).
+pub fn is_signature_lists(b: &[u8]) -> bool {
+    let mut o = 0usize;
+    let mut lists = 0;
+    while o + 28 <= b.len() {
+        if b[o..].iter().all(|&x| x == 0xff || x == 0) {
+            break;
+        }
+        if !SIGNATURE_TYPES.contains(&efi::guid_string(&b[o..o + 16]).as_str()) {
+            return false;
+        }
+        let list = u32_at(b, o + 16).unwrap_or(0) as usize;
+        let header = u32_at(b, o + 20).unwrap_or(0) as usize;
+        let size = u32_at(b, o + 24).unwrap_or(0) as usize;
+        if size <= 16
+            || list < 28 + header + size
+            || o + list > b.len()
+            || !(list - 28 - header).is_multiple_of(size)
+        {
+            return false;
+        }
+        o += list;
+        lists += 1;
+    }
+    lists > 0
 }
 
 impl FfsFile {
@@ -142,14 +181,23 @@ impl Walk {
                     file_type: ty,
                     name: None,
                     pe: None,
+                    signature_lists: None,
                 };
+                if ty == 0x01 && is_signature_lists(data) {
+                    f.signature_lists = Some(data.to_vec());
+                }
                 if ty == 0x0b {
                     // A volume image file: its volumes are walked below.
                     self.sections(data, &mut f, nest + 1);
                 } else if ty != 0x01 {
                     self.sections(data, &mut f, nest);
                 }
-                let key = format!("{}:{}", f.guid, f.pe.as_ref().map_or(0, |p| p.len()));
+                let key = format!(
+                    "{}:{}:{}",
+                    f.guid,
+                    f.pe.as_ref().map_or(0, |p| p.len()),
+                    f.signature_lists.as_ref().map_or(0, |p| p.len())
+                );
                 if ty != 0x0b && self.seen.insert(key) {
                     self.out.push(f);
                 }
@@ -226,6 +274,9 @@ impl Walk {
                     }
                 }
                 0x10 if f.pe.is_none() => f.pe = Some(body.to_vec()),
+                0x19 if f.signature_lists.is_none() && is_signature_lists(body) => {
+                    f.signature_lists = Some(body.to_vec())
+                }
                 0x15 if f.name.is_none() => {
                     let units: Vec<u16> = body
                         .chunks_exact(2)
@@ -353,5 +404,41 @@ mod tests {
             .filter_map(|f| f.name)
             .collect();
         assert_eq!(names, ["Before", "After"]);
+    }
+
+    /// One EFI_SIGNATURE_LIST of SHA-256 entries.
+    fn sha256_list(n: usize) -> Vec<u8> {
+        let mut l = vec![
+            0x26, 0x16, 0xc4, 0xc1, 0x4c, 0x50, 0x92, 0x40, 0xac, 0xa9, 0x41, 0xf9, 0x36, 0x93,
+            0x43, 0x28,
+        ];
+        l.extend(((28 + n * 48) as u32).to_le_bytes());
+        l.extend(0u32.to_le_bytes());
+        l.extend(48u32.to_le_bytes());
+        l.extend(vec![0x5a; n * 48]);
+        l
+    }
+
+    #[test]
+    fn default_keys_stored_as_files_are_kept() {
+        let mut two = sha256_list(1);
+        two.extend(sha256_list(2));
+        assert!(is_signature_lists(&two));
+        let mut padded = two.clone();
+        padded.extend([0xff; 16]);
+        assert!(is_signature_lists(&padded));
+        assert!(!is_signature_lists(&two[..two.len() - 1]));
+        assert!(!is_signature_lists(&[0x41; 64]));
+        let mut freeform = section(0x19, &two);
+        freeform.extend(ui("DbxDefault"));
+        let fv = volume(&[
+            ffs_file(0x11, 0x01, &two),
+            ffs_file(0x22, 0x02, &freeform),
+            ffs_file(0x33, 0x01, &[0x41; 64]),
+        ]);
+        let f = files(&fv, 1 << 20);
+        let kept: Vec<bool> = f.iter().map(|x| x.signature_lists.is_some()).collect();
+        assert_eq!(kept, [true, true, false]);
+        assert_eq!(f[1].name.as_deref(), Some("DbxDefault"));
     }
 }
