@@ -74,6 +74,24 @@ jobs:
           ./target/release/qw scan firmware fw/firmware.bin > reports/scan.txt 2>&1 || true
           head -c 20000 reports/scan.txt
 
+      - name: Where the default keys live
+        run: |
+          python3 -I - fw/firmware.bin <<'PY'
+          import sys, struct
+          b = open(sys.argv[1], 'rb').read()
+          x509 = bytes.fromhex('a159c0a5e494a74a87b5ab155c2bf072')
+          sha = bytes.fromhex('2616c4c14c509240aca941f936934328')
+          hits = sorted([i for i in range(len(b)) if b.startswith(x509, i) or b.startswith(sha, i)])[:40]
+          print('signature lists at', [hex(h) for h in hits])
+          for h in hits[:12]:
+              fv = b.rfind(b'_FVH', 0, h)
+              print(hex(h), 'list size', struct.unpack_from('<I', b, h + 16)[0], 'FV header at', hex(fv - 40) if fv >= 0 else None)
+              s = max(0, h - 96)
+              for o in range(s, h + 32, 16):
+                  row = b[o:o + 16]
+                  print('  %08x  %s  %s' % (o, row.hex(' '), ''.join(chr(c) if 32 <= c < 127 else '.' for c in row)))
+          PY
+
       - name: Emulation plan
         run: |
           ./target/release/qw emulate fw/firmware.bin --plan --json | tee reports/plan.json
