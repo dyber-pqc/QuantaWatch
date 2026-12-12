@@ -12,6 +12,7 @@
 
 pub mod fat;
 pub mod hbs;
+pub mod keystore;
 pub mod linux;
 pub mod qemu;
 pub mod services;
@@ -196,6 +197,37 @@ pub fn analyze(artifact: &str, image: &[u8], arch: Option<Arch>) -> Analysis {
             {
                 report.secure_boot_data.insert(default, data.clone());
             }
+        }
+    }
+    // Default keys in a vendor's own variable store (Phoenix SCT records).
+    let mut taken: Vec<&str> = Vec::new();
+    for k in keystore::phoenix_records(image) {
+        key_files.push(format!(
+            "Phoenix variable-store record at 0x{:x}: {} ({} certificate(s){}{})",
+            k.offset,
+            k.role.unwrap_or("role unknown"),
+            k.subjects.len(),
+            if k.hashes > 0 {
+                format!(", {} hash(es)", k.hashes)
+            } else {
+                String::new()
+            },
+            if k.subjects.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", k.subjects.join("; "))
+            }
+        ));
+        let Some(role) = k.role else { continue };
+        if taken.contains(&role) {
+            continue;
+        }
+        taken.push(role);
+        let default = format!("{role}Default");
+        if !report.secure_boot_data.contains_key(role)
+            && !report.secure_boot_data.contains_key(&default)
+        {
+            report.secure_boot_data.insert(default, k.data);
         }
     }
     let mut uefi_arch = uefi::image_arch(&files);

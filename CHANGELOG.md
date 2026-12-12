@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Default Secure Boot keys stored as firmware files (raw signature lists,
   as Phoenix, Insyde and AMI firmware keep them) are found and enrolled in
   the Secure Boot twin as PK / KEK / db / dbx defaults; the plan lists them.
+  So are keys in Phoenix SecureCore Technology variable-store records
+  (Lenovo ThinkPads), whose role is read from what they hold.
+- `qw emulate --driver-budget <seconds>` sets the time for driver emulation.
 
 ### Fixed
 - Driver emulation restarts the twin when a driver changes how the platform

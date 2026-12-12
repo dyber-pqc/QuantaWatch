@@ -31,7 +31,7 @@ jobs:
   thinkpad:
     name: ThinkPad X1 Carbon 12th Gen system firmware 1.51
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cabextract jq >/dev/null
+          sudo apt-get install -y -qq cabextract jq shim-signed grub-efi-amd64-signed >/dev/null
           crates/qw-emu/ci/install-quantavirt.sh "$QUANTAVIRT_TAG" "$QUANTAVIRT_PKG"
 
       - name: Fetch the capsule from the LVFS
@@ -74,24 +74,6 @@ jobs:
           ./target/release/qw scan firmware fw/firmware.bin > reports/scan.txt 2>&1 || true
           head -c 20000 reports/scan.txt
 
-      - name: Where the default keys live
-        run: |
-          python3 -I - fw/firmware.bin <<'PY'
-          import sys, struct
-          b = open(sys.argv[1], 'rb').read()
-          x509 = bytes.fromhex('a159c0a5e494a74a87b5ab155c2bf072')
-          sha = bytes.fromhex('2616c4c14c509240aca941f936934328')
-          hits = sorted([i for i in range(len(b)) if b.startswith(x509, i) or b.startswith(sha, i)])[:40]
-          print('signature lists at', [hex(h) for h in hits])
-          for h in hits[:12]:
-              fv = b.rfind(b'_FVH', 0, h)
-              print(hex(h), 'list size', struct.unpack_from('<I', b, h + 16)[0], 'FV header at', hex(fv - 40) if fv >= 0 else None)
-              s = max(0, h - 96)
-              for o in range(s, h + 32, 16):
-                  row = b[o:o + 16]
-                  print('  %08x  %s  %s' % (o, row.hex(' '), ''.join(chr(c) if 32 <= c < 127 else '.' for c in row)))
-          PY
-
       - name: Emulation plan
         run: |
           ./target/release/qw emulate fw/firmware.bin --plan --json | tee reports/plan.json
@@ -99,13 +81,18 @@ jobs:
 
       - name: Secure Boot twin with the image's keys and verifier
         run: |
+          # Ubuntu's shim is signed by the Microsoft UEFI CA (the third-party
+          # CA); its GRUB by Canonical's key.
+          shim=/usr/lib/shim/shimx64.efi.signed.latest
+          [ -f "$shim" ] || shim=/usr/lib/shim/shimx64.efi.signed
           ./target/release/qw emulate fw/firmware.bin --no-drivers \
+            --candidate "$shim" --candidate /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed \
             -o reports/secure-boot.json > reports/secure-boot.txt 2>&1 || true
           cat reports/secure-boot.txt
 
       - name: Driver emulation
         run: |
-          ./target/release/qw emulate fw/firmware.bin --no-secure-boot --max-drivers 400 \
+          ./target/release/qw emulate fw/firmware.bin --no-secure-boot --max-drivers 450 --driver-budget 4800 \
             -o reports/drivers.json > reports/drivers.txt 2>&1 || true
           tail -n 200 reports/drivers.txt
 

@@ -19,7 +19,7 @@ tracing = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
+x509-parser = "0.16"
 
 [dev-dependencies]
 tempfile = "3"
-x509-parser = "0.16"

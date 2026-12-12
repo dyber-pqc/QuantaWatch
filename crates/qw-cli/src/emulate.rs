@@ -65,6 +65,9 @@ pub struct EmulateArgs {
     /// Watchdog per driver, seconds
     #[arg(long, default_value_t = 10)]
     pub driver_timeout: u64,
+    /// Time for all driver emulation, seconds
+    #[arg(long, default_value_t = 1800)]
+    pub driver_budget: u64,
     /// Seconds a Linux twin gets to start its services before ports are read
     #[arg(long, default_value_t = 45)]
     pub settle: u64,
@@ -148,7 +151,7 @@ pub async fn run(a: EmulateArgs) -> Result<i32> {
         linux: !a.no_linux,
         max_drivers: a.max_drivers,
         driver_timeout_secs: a.driver_timeout,
-        driver_budget: Duration::from_secs(1800),
+        driver_budget: Duration::from_secs(a.driver_budget),
         driver_filter: a.driver,
         linux_settle_secs: a.settle,
         linux_timeout_secs: a.settle + 240,
