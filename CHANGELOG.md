@@ -7,37 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- Secure Boot twins probe the firmware's verifier with LMS (HSS,
-  LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8) and XMSS (XMSS-SHA2_10_256)
-  signatures, the stateful hash-based algorithms CNSA 2.0 requires for
-  firmware signing. A rejection is reported with a firmware-update or
-  replacement recommendation. The signers are QuantaWatch's own (RFC 8554,
-  RFC 8391), with keys for one run; CI verifies their signatures with
-  pyhsslms and the XMSS reference implementation.
-- Secure Boot twins ask the image's own verifier as well: the image's
-  security driver (SecurityStubDxe with the vendor's image verification
-  library) is loaded into the twin and its Security2 `FileAuthentication`
-  judges every control and probe, reported as `imageVerifier` with its own
-  findings. `qw emulate --verifier-from <image>` takes the driver from
-  another image; `--no-image-verifier` skips it.
-- Linux twins read what the device is configured to serve (OpenSSH,
-  Dropbear, uhttpd, lighttpd, nginx: ports, TLS / SSH settings) and compare
-  it with what listened. A daemon that needs the vendor's hardware and does
-  not start is reported as not started, and broken or deprecated algorithms
-  in its configuration are findings whether or not it ran.
-- Default Secure Boot keys stored as firmware files (raw signature lists,
-  as Phoenix, Insyde and AMI firmware keep them) are found and enrolled in
-  the Secure Boot twin as PK / KEK / db / dbx defaults; the plan lists them.
-  So are keys in Phoenix SecureCore Technology variable-store records
-  (Lenovo ThinkPads), whose role is read from what they hold.
-- `qw emulate --driver-budget <seconds>` sets the time for driver emulation.
-
-### Fixed
-- Driver emulation restarts the twin when a driver changes how the platform
-  judges images (its own image verifier or variable services), instead of
-  reporting every later driver as refused.
-
 QuantaWatch is pre-1.0. This section summarizes the capabilities on `main`;
 per-release changes are listed below.
 
@@ -93,6 +62,42 @@ per-release changes are listed below.
 - Docker, Helm chart, and Terraform deployment artifacts.
 - CLI: `verify`, `inspect`, `keygen`, `scan`, `posture`, `cbom`,
   `verify-evidence`, `verify-attestation`, `tpm-enroll`, `version`.
+
+## [0.1.21] - 2026-12-12
+
+### Added
+- Secure Boot twins probe the firmware's verifier with LMS (HSS,
+  LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8) and XMSS (XMSS-SHA2_10_256)
+  signatures, the stateful hash-based algorithms CNSA 2.0 requires for
+  firmware signing. A rejection is reported with a firmware-update or
+  replacement recommendation. The signers are QuantaWatch's own (RFC 8554,
+  RFC 8391), with keys for one run; CI verifies their signatures with
+  pyhsslms and the XMSS reference implementation.
+- Secure Boot twins ask the image's own verifier as well: the image's
+  security driver (SecurityStubDxe with the vendor's image verification
+  library) is loaded into the twin and its Security2 `FileAuthentication`
+  judges every control and probe, reported as `imageVerifier` with its own
+  findings. `qw emulate --verifier-from <image>` takes the driver from
+  another image; `--no-image-verifier` skips it.
+- Linux twins read what the device is configured to serve (OpenSSH,
+  Dropbear, uhttpd, lighttpd, nginx: ports, TLS / SSH settings) and compare
+  it with what listened. A daemon that needs the vendor's hardware and does
+  not start is reported as not started, and broken or deprecated algorithms
+  in its configuration are findings whether or not it ran.
+- Default Secure Boot keys stored as firmware files (raw signature lists,
+  as Phoenix, Insyde and AMI firmware keep them) are found and enrolled in
+  the Secure Boot twin as PK / KEK / db / dbx defaults; the plan lists them.
+  So are keys in Phoenix SecureCore Technology variable-store records
+  (Lenovo ThinkPads), whose role is read from what they hold.
+- `qw emulate --driver-budget <seconds>` sets the time for driver emulation.
+- A vendor firmware case study: Lenovo's ThinkPad X1 Carbon 12th Gen system
+  firmware 1.51, downloaded from the LVFS in CI
+  (docs/case-studies/thinkpad-x1-carbon-12th-gen.md).
+
+### Fixed
+- Driver emulation restarts the twin when a driver changes how the platform
+  judges images (its own image verifier or variable services), instead of
+  reporting every later driver as refused.
 
 ## [0.1.20] - 2026-12-11
 

@@ -78,6 +78,8 @@ jobs:
         run: |
           ./target/release/qw emulate fw/firmware.bin --plan --json | tee reports/plan.json
           ./target/release/qw emulate fw/firmware.bin --plan
+          # Lenovo's defaults, from its Phoenix variable store.
+          jq -e '.secureBootVariables == ["KEKDefault", "PKDefault", "dbDefault", "dbxDefault"]' reports/plan.json
 
       - name: Secure Boot twin with the image's keys and verifier
         run: |
@@ -89,12 +91,19 @@ jobs:
             --candidate "$shim" --candidate /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed \
             -o reports/secure-boot.json > reports/secure-boot.txt 2>&1 || true
           cat reports/secure-boot.txt
+          j=reports/secure-boot.json
+          jq -e '.secureBoot.keysSource == "PKDefault, KEKDefault, dbDefault, dbxDefault"' $j
+          jq -e '.secureBoot.enforcing == true and .secureBoot.imageVerifier.installed == true and .secureBoot.imageVerifier.enforcing == true' $j
+          # Lenovo's own verifier: RSA admitted; ECDSA, ML-DSA, LMS, XMSS rejected.
+          jq -e '[.secureBoot.imageVerifier.results[] | select(.kind == "probe") | "\(.algorithm)=\(.admitted)"] == ["RSA-2048=true","RSA-3072=true","RSA-4096=true","ECDSA-P256=false","ECDSA-P384=false","ML-DSA-65=false","LMS=false","XMSS=false"]' $j
 
       - name: Driver emulation
         run: |
           ./target/release/qw emulate fw/firmware.bin --no-secure-boot --max-drivers 450 --driver-budget 4800 \
             -o reports/drivers.json > reports/drivers.txt 2>&1 || true
           tail -n 200 reports/drivers.txt
+          jq -e '[.drivers.drivers[] | select(.outcome == "not-run" or .outcome == "not-loaded")] | length == 0' reports/drivers.json
+          jq -e '[.drivers.drivers[] | select(.outcome == "returned")] | length >= 300' reports/drivers.json
 
       - name: Reports
         if: always()

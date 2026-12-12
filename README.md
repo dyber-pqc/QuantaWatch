@@ -699,8 +699,13 @@ QuantaWatch is pre-1.0. In the interest of being auditable, here is what is
   judge the keys. Linux twins run x86-64, AArch64 and MIPS (32/64-bit, both
   byte orders) devices; PowerPC and RISC-V devices are reported as not
   runnable. Alpine-based test devices and OpenWrt's MIPS release images
-  booted their own init and had their SSH and HTTPS services measured; no
-  vendor device image has been run yet.
+  booted their own init and had their SSH and HTTPS services measured. The
+  published vendor case study runs Lenovo's ThinkPad X1 Carbon 12th Gen
+  firmware 1.51 from the LVFS: with Lenovo's own keys enrolled, Lenovo's
+  own verifier admits RSA and rejects ML-DSA-65, LMS and XMSS, and all 420
+  of its DXE drivers ran
+  ([docs/case-studies](docs/case-studies/thinkpad-x1-carbon-12th-gen.md)).
+  No vendor router or IoT image has been run yet.
 - **The hardware engine says "unknown" rather than guess.** Rules only encode
   facts with a public source, so many devices (e.g. TPM 2.0 below library
   v1.85, BMC firmware) come back unknown until you add facts or overrides.
